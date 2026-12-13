@@ -1,0 +1,83 @@
+// Thin API client. The access token lives in sessionStorage: it is cleared when
+// the browser tab closes. (Phase 1 moves to OIDC with httpOnly refresh cookies.)
+
+const TOKEN_KEY = "enersyntra.token";
+const USER_KEY = "enersyntra.user";
+
+export type User = { email: string; name: string; role: string; tenant: string };
+
+export class ApiError extends Error {
+  constructor(public status: number, message: string, public code?: string) {
+    super(message);
+  }
+}
+
+function read(key: string): string | null {
+  try {
+    return sessionStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+export const session = {
+  token: () => read(TOKEN_KEY),
+  user: (): User | null => {
+    const raw = read(USER_KEY);
+    return raw ? (JSON.parse(raw) as User) : null;
+  },
+  save(token: string, user: User) {
+    try {
+      sessionStorage.setItem(TOKEN_KEY, token);
+      sessionStorage.setItem(USER_KEY, JSON.stringify(user));
+    } catch {
+      /* storage unavailable: the session lasts for this page only */
+    }
+  },
+  clear() {
+    try {
+      sessionStorage.removeItem(TOKEN_KEY);
+      sessionStorage.removeItem(USER_KEY);
+    } catch {
+      /* ignore */
+    }
+  },
+};
+
+export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const headers = new Headers(init.headers);
+  headers.set("Content-Type", "application/json");
+  const token = session.token();
+  if (token) headers.set("Authorization", `Bearer ${token}`);
+  const res = await fetch(path, { ...init, headers });
+  if (res.status === 401 && token) {
+    session.clear();
+    window.location.assign("/login?expired=1");
+  }
+  if (!res.ok) {
+    let message = `Request failed (${res.status})`;
+    let code: string | undefined;
+    try {
+      const body = await res.json();
+      const detail = body.detail;
+      if (typeof detail === "string") message = detail;
+      else if (detail?.message) {
+        message = detail.message;
+        code = detail.code;
+      }
+    } catch {
+      /* non-JSON error body */
+    }
+    throw new ApiError(res.status, message, code);
+  }
+  return res.json() as Promise<T>;
+}
+
+export async function login(email: string, password: string): Promise<User> {
+  const body = await api<{ access_token: string; user: User }>("/api/auth/login", {
+    method: "POST",
+    body: JSON.stringify({ email, password }),
+  });
+  session.save(body.access_token, body.user);
+  return body.user;
+}

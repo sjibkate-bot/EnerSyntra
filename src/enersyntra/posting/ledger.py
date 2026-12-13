@@ -10,7 +10,7 @@ from __future__ import annotations
 from collections import defaultdict
 from dataclasses import dataclass
 from decimal import Decimal
-from typing import Iterable, Mapping
+from typing import Iterable, Mapping, Protocol
 
 from .models import Journal
 
@@ -22,6 +22,19 @@ class ProcessedEvent:
     event_key: str
     fingerprint: str
     journal_id: str | None  # None for non-posting events (e.g. PO approval = commitment only)
+
+
+class Ledger(Protocol):
+    """What the posting engine needs from a journal store (in-memory or PostgreSQL)."""
+
+    def next_journal_id(self, company: str) -> str: ...
+    def record(self, journal: Journal | None, event_key: str, fingerprint: str) -> None: ...
+    def processed(self, event_key: str) -> ProcessedEvent | None: ...
+    def journal(self, journal_id: str) -> Journal: ...
+    def has_journal(self, journal_id: str) -> bool: ...
+    def reversed_by(self, journal_id: str) -> str | None: ...
+    def journals(self, company: str | None = None) -> list[Journal]: ...
+    def trial_balance(self, company: str) -> dict[str, Decimal]: ...
 
 
 class InMemoryLedger:
