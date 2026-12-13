@@ -1,9 +1,10 @@
 import { DragEvent, FormEvent, useMemo, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Dialog, Drawer } from "../../components/Dialog";
+import { Dialog } from "../../components/Dialog";
 import { ApiError, api, session } from "../../lib/api";
-import { HistoryEntry, Opp, useMeta } from "../../lib/crm";
-import { date, inrCompact, kwp } from "../../lib/format";
+import { Opp, useMeta } from "../../lib/crm";
+import { inrCompact, kwp } from "../../lib/format";
 import { LoadError, Loading } from "../Dashboard";
 import { CrmHeader } from "./CrmTabs";
 
@@ -20,7 +21,7 @@ export default function Pipeline() {
   const [dragging, setDragging] = useState<string | null>(null);
   const [over, setOver] = useState<string | null>(null);
   const [pendingClose, setPendingClose] = useState<Move | null>(null);
-  const [open, setOpen] = useState<Opp | null>(null);
+  const navigate = useNavigate();
   const [error, setError] = useState<string | null>(null);
   const canEdit = ["admin", "sales"].includes(session.user()?.role ?? "");
 
@@ -123,7 +124,7 @@ export default function Pipeline() {
                   <article key={o.id} className={`card${dragging === o.id ? " dragging" : ""}`} draggable={canEdit}
                            onDragStart={(e) => { e.dataTransfer.setData("text/plain", o.id); setDragging(o.id); }}
                            onDragEnd={() => setDragging(null)}>
-                    <button className="card-open" onClick={() => setOpen(o)} aria-label={`Open ${o.customer}, ${o.title}`}>
+                    <button className="card-open" onClick={() => navigate(`/app/crm/opportunities/${o.id}`)} aria-label={`Open ${o.customer}, ${o.title}`}>
                       <span className="card-customer">{o.customer}</span>
                       <span className="card-title">{o.title}</span>
                     </button>
@@ -160,7 +161,6 @@ export default function Pipeline() {
         <CloseDialog move={pendingClose} reasons={meta.data.lost_reasons} onCancel={() => setPendingClose(null)}
                      onConfirm={(extra) => { move.mutate({ ...pendingClose, ...extra }); setPendingClose(null); }} />
       )}
-      {open && <OppDrawer opp={opps.data.find((o) => o.id === open.id) ?? open} onClose={() => setOpen(null)} />}
     </div>
   );
 }
@@ -200,33 +200,5 @@ function CloseDialog({ move, reasons, onCancel, onConfirm }: {
         </div>
       </form>
     </Dialog>
-  );
-}
-
-function OppDrawer({ opp, onClose }: { opp: Opp; onClose: () => void }) {
-  const hist = useQuery({ queryKey: ["history", opp.id], queryFn: () => api<HistoryEntry[]>(`/api/crm/opportunities/${opp.id}/history`) });
-  return (
-    <Drawer title={opp.customer} onClose={onClose}>
-      <p className="drawer-sub">{opp.title} · {opp.city} · {opp.segment}</p>
-      <dl className="facts">
-        <div><dt>Stage</dt><dd>{opp.stage_label}</dd></div>
-        <div><dt>Value</dt><dd>{inrCompact(opp.value)}</dd></div>
-        <div><dt>Capacity</dt><dd>{kwp(opp.capacity_kwp)}</dd></div>
-        <div><dt>Weighted</dt><dd>{inrCompact(opp.weighted_value)} ({opp.probability}%)</dd></div>
-        <div><dt>Owner</dt><dd>{opp.owner}</dd></div>
-        <div><dt>Expected close</dt><dd>{opp.expected_close ? date(opp.expected_close) : "Not set"}</dd></div>
-      </dl>
-      <h3 className="drawer-h">Stage history</h3>
-      {hist.isLoading && <div className="skeleton" style={{ height: 80 }} />}
-      <ol className="timeline">
-        {hist.data?.map((h, i) => (
-          <li key={i}>
-            <strong>{h.from_label ? `${h.from_label} → ${h.to_label}` : h.to_label}</strong>
-            <span className="muted">{date(h.changed_at)} · {h.changed_by}</span>
-            {h.note && <span>{h.note}</span>}
-          </li>
-        ))}
-      </ol>
-    </Drawer>
   );
 }

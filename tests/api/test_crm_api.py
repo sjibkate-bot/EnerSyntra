@@ -141,3 +141,44 @@ def test_other_tenant_sees_no_crm_data(client):
     assert client.get("/api/crm/leads", headers=h).json() == []
     assert client.get("/api/crm/opportunities", headers=h).json() == []
     assert client.get("/api/crm/segments", headers=h).json()["customers"] == []
+
+
+# ---- individual (residential) customers --------------------------------------------------------
+
+INDIVIDUAL = {
+    "customer_type": "individual", "company_name": "Meera Nair", "property_type": "villa", "phone": "98200 11122",
+    "gstin": "27ABCPN1234D1Z5", "city": "Pune", "state": "Maharashtra", "source": "website", "tariff_category": "LT",
+    "monthly_bill_inr": "9500", "sanctioned_load_kva": "10", "roof_area_sqm": "120", "owner": "Ananya Kulkarni",
+}
+
+
+def test_individual_lead_needs_no_company_fields(client):
+    h = login(client, "sales@iniksa.com")
+    r = client.post("/api/crm/leads", json=INDIVIDUAL, headers=h)
+    assert r.status_code == 201, r.text
+    lead = r.json()
+    assert lead["customer_type"] == "individual" and lead["industry"] == "Residential"
+    assert lead["contact_name"] == "Meera Nair" and lead["property_label"] == "Villa"
+    assert lead["gstin"] == "27ABCPN1234D1Z5" and lead["estimated_kwp"] == "7.50"
+    opp = client.post(f"/api/crm/leads/{lead['id']}/qualify", json={"title": "Villa rooftop", "capacity_kwp": "7.5"}, headers=h)
+    assert opp.status_code == 200
+    seg = client.get("/api/crm/segments", headers=h).json()
+    assert any(c["name"] == "Meera Nair" and c["industry"] == "Residential" for c in seg["customers"])
+
+
+@pytest.mark.parametrize("payload,message", [
+    ({**INDIVIDUAL, "property_type": None}, "property type"),
+    ({**LEAD, "contact_name": ""}, "contact person"),
+    ({**LEAD, "industry": None}, "industry from the list"),
+])
+def test_required_fields_by_customer_type(client, payload, message):
+    r = client.post("/api/crm/leads", json=payload, headers=login(client))
+    assert r.status_code == 422 and message in r.text
+
+
+def test_individual_duplicates_ignore_name(client):
+    h = login(client)
+    same_name = client.get("/api/crm/duplicates", params={"company": "Rajesh Iyer", "customer_type": "individual"}, headers=h).json()
+    assert same_name == []
+    same_phone = client.get("/api/crm/duplicates", params={"phone": "9881022417", "customer_type": "individual"}, headers=h).json()
+    assert [d["name"] for d in same_phone] == ["Rajesh Iyer"]

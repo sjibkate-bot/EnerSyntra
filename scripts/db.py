@@ -254,6 +254,32 @@ def seed(admin_url: str, app_url: str, tenant_name: str = "Iniksa Demo EPC", use
                 "(:t, :code, :pid, :n, (SELECT city FROM parties WHERE id = :pid), :k, :st, :cv, :bc, :ac, :cc, :etc, :b, :col, :tc)"),
                 {**p, "code": code, "pid": party_ids[party], "n": name, "k": kwp, "st": stage, "cv": contract, "bc": budget,
                  "ac": actual, "cc": committed, "etc": etc, "b": billed, "col": collected, "tc": today + timedelta(days=days)})
+        # Individual (residential) leads: the person's name is the customer name.
+        for name, ptype, phone, email, city, bill, load, roof, owner, days, note in [
+            ("Rajesh Iyer", "villa", "98810 22417", "rajesh.iyer@example.com", "Pune", 9500, 10, 120, "Ananya Kulkarni", 1,
+             "Villa in Baner; wants net metering and a battery for evening load."),
+            ("Kavita Deshpande", "independent_house", "98230 55190", None, "Nagpur", 4200, 5, 60, "Ananya Kulkarni", 2,
+             "Asked about the PM Surya Ghar subsidy."),
+        ]:
+            est = size_estimate(Decimal(bill), Decimal(load), Decimal(roof), "LT")
+            s.execute(text(
+                "INSERT INTO leads (tenant_id, customer_type, property_type, company_name, contact_name, phone, email, city, state, "
+                "industry, source, tariff_category, monthly_bill_inr, sanctioned_load_kva, roof_area_sqm, estimated_kwp, notes, owner, "
+                "created_by, created_at) VALUES (:t, 'individual', :pt, :n, :n, :ph, :em, :c, 'Maharashtra', 'Residential', 'website', "
+                "'LT', :b, :l, :r, :k, :note, :o, 'sales@iniksa.com', :at)"),
+                {**p, "pt": ptype, "n": name, "ph": phone, "em": email, "c": city, "b": bill, "l": load, "r": roof, "k": est.kwp,
+                 "note": note, "o": owner, "at": now - timedelta(days=days, hours=5)})
+        # A few comments so lead and opportunity pages show an activity trail.
+        sample_comments = [
+            ("Pune Precision Gears", "Called Sanjay; he will share the last 12 months of HT bills by Friday.", "Ananya Kulkarni", "sales@iniksa.com", 1),
+            ("Coimbatore Spinning Mills", "Two units, 1.5 MW combined. Asked for an open-access comparison as well as rooftop.", "Kiran Reddy", "kiran@iniksa.com", 3),
+            ("Coimbatore Spinning Mills", "Site visit fixed for next Tuesday with their electrical in-charge.", "Kiran Reddy", "kiran@iniksa.com", 1),
+        ]
+        for company, body, name, email, days in sample_comments:
+            lid = s.execute(text("SELECT id FROM leads WHERE company_name = :c"), {"c": company}).scalar_one()
+            s.execute(text("INSERT INTO record_comments (tenant_id, entity_type, entity_id, kind, body, author, author_name, created_at) "
+                           "VALUES (:t, 'lead', :i, 'comment', :b, :a, :n, :at)"),
+                      {**p, "i": lid, "b": body, "a": email, "n": name, "at": now - timedelta(days=days, hours=1)})
         for i, (sev, plant, device, msg, lost) in enumerate(ALERTS):
             s.execute(text("INSERT INTO energy_alerts (tenant_id, severity, plant, device, message, lost_kwh, raised_at) "
                            "VALUES (:t, :s, :p, :d, :m, :l, :r)"),

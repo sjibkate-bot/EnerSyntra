@@ -14,7 +14,9 @@ RUN pip install .
 COPY migrations ./migrations
 COPY scripts ./scripts
 
-RUN useradd --create-home --uid 10001 enersyntra
+RUN useradd --create-home --uid 10001 enersyntra \
+    && mkdir -p /data/files && chown enersyntra:enersyntra /data/files
+ENV ENERSYNTRA_FILES_DIR=/data/files
 USER enersyntra
 
 EXPOSE 8000

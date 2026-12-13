@@ -25,8 +25,12 @@ export function pct(value: string | number, digits = 1): string {
   return `${Number(value).toFixed(digits)}%`;
 }
 
+const oneDecimal = new Intl.NumberFormat("en-IN", { maximumFractionDigits: 1 });
+
+/** 7.5 kWp for homes and small sites, 1,650 kWp for large ones. */
 export function kwp(value: string | number): string {
-  return `${grouped.format(Number(value))} kWp`;
+  const n = Number(value);
+  return `${n < 20 ? oneDecimal.format(n) : grouped.format(n)} kWp`;
 }
 
 const dateFmt = new Intl.DateTimeFormat("en-IN", { day: "numeric", month: "short", year: "numeric" });

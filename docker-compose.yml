@@ -39,6 +39,8 @@ services:
       ENERSYNTRA_JWT_SECRET: ${ENERSYNTRA_JWT_SECRET:-local-docker-secret-change-me-before-any-real-use}
     ports:
       - "${API_PORT:-8000}:8000"
+    volumes:
+      - files:/data/files
     depends_on:
       setup:
         condition: service_completed_successfully
@@ -54,3 +56,4 @@ services:
 
 volumes:
   pgdata:
+  files:

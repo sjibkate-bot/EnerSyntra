@@ -36,7 +36,7 @@ POSTGRES = _postgres_available()
 
 
 @pytest.fixture(scope="session")
-def client():
+def client(tmp_path_factory):
     if not POSTGRES:
         pytest.skip("PostgreSQL not reachable")
     from fastapi.testclient import TestClient
@@ -44,6 +44,7 @@ def client():
     from enersyntra.api.app import app
     from enersyntra.platform import db
 
+    os.environ["ENERSYNTRA_FILES_DIR"] = str(tmp_path_factory.mktemp("files"))
     dbscript.create_database(ADMIN_URL, drop=True)
     dbscript.migrate(ADMIN_URL)
     dbscript.seed(ADMIN_URL, APP_URL)

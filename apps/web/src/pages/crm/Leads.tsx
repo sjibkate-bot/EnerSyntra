@@ -1,5 +1,5 @@
 import { FormEvent, useMemo, useState } from "react";
-import { useLocation } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CheckIcon } from "../../components/Brand";
 import { Dialog } from "../../components/Dialog";
@@ -71,7 +71,7 @@ export default function Leads() {
             <table className="data">
               <thead>
                 <tr>
-                  <th>Company and contact</th><th>Industry and location</th><th>Source</th><th className="r">Estimated size</th>
+                  <th>Customer and contact</th><th>Type and location</th><th>Source</th><th className="r">Estimated size</th>
                   <th>Owner</th><th>Received</th><th>Status</th>{canEdit && <th><span className="sr-only">Actions</span></th>}
                 </tr>
               </thead>
@@ -79,11 +79,11 @@ export default function Leads() {
                 {rows.map((l) => (
                   <tr key={l.id}>
                     <td>
-                      <strong>{l.company_name}</strong>
-                      <span className="sub">{l.contact_name}{l.designation ? `, ${l.designation}` : ""} · {l.phone ?? l.email}</span>
+                      <Link to={`/app/crm/leads/${l.id}`} className="row-link">{l.company_name}</Link>
+                      <span className="sub">{l.customer_type === "individual" ? "Individual" : `${l.contact_name}${l.designation ? `, ${l.designation}` : ""}`} · {l.phone ?? l.email}</span>
                       {l.notes && <span className="sub note">{l.notes}</span>}
                     </td>
-                    <td>{l.industry}<span className="sub">{l.city}, {l.state}{l.tariff_category ? ` · ${l.tariff_category}` : ""}</span></td>
+                    <td>{l.customer_type === "individual" ? l.property_label : l.industry}<span className="sub">{l.city}, {l.state}{l.tariff_category ? ` · ${l.tariff_category}` : ""}</span></td>
                     <td>{l.source_label}</td>
                     <td className="r">{l.estimated_kwp ? kwp(l.estimated_kwp) : "–"}</td>
                     <td>{l.owner}</td>
@@ -119,10 +119,10 @@ export default function Leads() {
   );
 }
 
-function QualifyDialog({ lead, onClose, onDone }: { lead: Lead; onClose: () => void; onDone: (msg: string) => void }) {
+export function QualifyDialog({ lead, onClose, onDone }: { lead: Lead; onClose: () => void; onDone: (msg: string) => void }) {
   const meta = useMeta();
   const qc = useQueryClient();
-  const [title, setTitle] = useState("Rooftop solar");
+  const [title, setTitle] = useState(lead.customer_type === "individual" ? `${lead.property_label ?? "Home"} rooftop solar` : "Rooftop solar");
   const [capacity, setCapacity] = useState(lead.estimated_kwp ? String(Number(lead.estimated_kwp)) : "");
   const [value, setValue] = useState("");
   const [close, setClose] = useState("");
@@ -193,7 +193,7 @@ function QualifyDialog({ lead, onClose, onDone }: { lead: Lead; onClose: () => v
   );
 }
 
-function DisqualifyDialog({ lead, onClose, onDone }: { lead: Lead; onClose: () => void; onDone: (msg: string) => void }) {
+export function DisqualifyDialog({ lead, onClose, onDone }: { lead: Lead; onClose: () => void; onDone: (msg: string) => void }) {
   const qc = useQueryClient();
   const [reason, setReason] = useState("");
   const [error, setError] = useState<string | null>(null);
