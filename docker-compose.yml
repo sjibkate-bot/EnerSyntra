@@ -1,14 +1,56 @@
-# Local development: PostgreSQL only. Run the API and web app from source (see README).
+# EnerSyntra full stack.
+#
+#   docker compose up --build -d      then open http://localhost:8080
+#
+# Services: db (PostgreSQL 16), setup (one-off: create database, migrate, load demo data),
+# api (FastAPI on :8000), web (nginx serving the React app on :8080 and proxying /api).
+
 services:
   db:
     image: postgres:16
     environment:
-      POSTGRES_PASSWORD: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
       POSTGRES_DB: enersyntra
     ports:
-      - "5432:5432"
+      - "${DB_PORT:-5432}:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d enersyntra"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  setup:
+    build: .
+    command: ["sh", "-c", "python scripts/db.py migrate && python scripts/db.py seed"]
+    environment: &db-env
+      ENERSYNTRA_DATABASE_URL: postgresql+psycopg://enersyntra_app:enersyntra_app@db:5432/enersyntra
+      ENERSYNTRA_ADMIN_DATABASE_URL: postgresql+psycopg://postgres:${POSTGRES_PASSWORD:-postgres}@db:5432/enersyntra
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: "no"
+
+  api:
+    build: .
+    environment:
+      <<: *db-env
+      ENERSYNTRA_JWT_SECRET: ${ENERSYNTRA_JWT_SECRET:-local-docker-secret-change-me-before-any-real-use}
+    ports:
+      - "${API_PORT:-8000}:8000"
+    depends_on:
+      setup:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  web:
+    build: ./apps/web
+    ports:
+      - "${WEB_PORT:-8080}:80"
+    depends_on:
+      - api
+    restart: unless-stopped
 
 volumes:
   pgdata:
