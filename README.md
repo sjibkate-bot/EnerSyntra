@@ -13,7 +13,7 @@ One platform, from lead generation to lifetime energy asset management.
 | Posting engine (versioned rules, maker-checker, idempotency, reversals, simulator) | `src/enersynvra/posting/` | Built, 39 tests |
 | PostgreSQL ledger: journals, lines and event markers in one transaction; posted rows immutable | `src/enersynvra/posting/pg_ledger.py`, `migrations/` | Built |
 | Tenant isolation with PostgreSQL row-level security; app connects as a non-owner role | `migrations/001_init.sql`, `src/enersynvra/platform/db.py` | Built, tested |
-| Login: argon2 password hashes, signed access tokens (JWT); role checks | `src/enersynvra/platform/auth.py`, `src/enersynvra/api/deps.py` | Built (OIDC/Keycloak in Phase 1) |
+| Login: argon2 password hashes, signed access tokens (JWT); role-based module access; Admin-only Settings | `src/enersynvra/platform/auth.py`, `src/enersynvra/api/deps.py` | Built (OIDC/Keycloak in Phase 1) |
 | API: dashboard, CRM, projects, finance (journals, trial balance, simulate, post), energy alerts | `src/enersynvra/api/` | Built, 13 API tests |
 | Web app: landing page, login, dashboard, CRM, projects, ledger, energy preview | `apps/web/` | Built |
 | Survey & engineering, commercial, procurement, asset lifecycle screens | `apps/web` placeholders | Planned (see build plan) |
@@ -47,8 +47,20 @@ npm install
 npm run dev                             # http://localhost:5173  (proxies /api to port 8000)
 ```
 
-Sign in with **demo@iniksa.com** / **EnerSynvra@2026** (admin). Other demo users: `finance@iniksa.com`
-(finance) and `sales@iniksa.com` (sales, cannot post journals); same password.
+Sign in with **demo@iniksa.com** / **EnerSynvra@2026** (Admin, the only role that sees Settings).
+Other demo users, same password, one per role:
+
+| Email | Role | What they see |
+|---|---|---|
+| `sales@iniksa.com` | Sales | Leads and pipeline (edit); projects (view); no finance |
+| `vikram@iniksa.com` | Sales | As Sales, plus Finance raised to View for him only |
+| `projects@iniksa.com` | Projects | Survey, procurement and projects (edit); sales (view) |
+| `service@iniksa.com` | Service | Energy and assets (edit) |
+| `finance@iniksa.com` | Finance | Ledger and reports (manage); sales and projects (view) |
+| `owner@iniksa.com` | Viewer | Everything, read-only |
+
+Access is one role per user plus optional per-module overrides (No access / View / Edit / Manage),
+set by an Admin under Settings and checked by the server on every request.
 
 The demo company, its customers, projects and alerts are fictional sample data.
 

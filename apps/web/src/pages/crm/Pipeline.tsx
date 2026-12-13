@@ -2,7 +2,9 @@ import { DragEvent, FormEvent, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Dialog } from "../../components/Dialog";
-import { ApiError, api, session } from "../../lib/api";
+import { ViewSwitch, useView } from "../../components/ViewSwitch";
+import { ApiError, api } from "../../lib/api";
+import { useCan } from "../../lib/access";
 import { Opp, useMeta } from "../../lib/crm";
 import { inrCompact, kwp } from "../../lib/format";
 import { LoadError, Loading } from "../Dashboard";
@@ -23,7 +25,8 @@ export default function Pipeline() {
   const [pendingClose, setPendingClose] = useState<Move | null>(null);
   const navigate = useNavigate();
   const [error, setError] = useState<string | null>(null);
-  const canEdit = ["admin", "sales"].includes(session.user()?.role ?? "");
+  const canEdit = useCan("acquisition", "edit");
+  const [view, setView] = useView("pipeline", "board");
 
   const move = useMutation({
     mutationFn: (m: Move & { lost_reason?: string; note?: string }) =>
@@ -102,11 +105,46 @@ export default function Pipeline() {
           Won {won.length} ({inrCompact(won.reduce((s, o) => s + Number(o.value), 0))}) · Lost {lost.length}
           {winRate !== null && ` · Win rate ${winRate}%`}
         </span>
+        <ViewSwitch view={view} onChange={setView} />
       </div>
 
       {error && <div className="form-error" role="alert" style={{ marginBottom: 12 }}>{error}</div>}
 
-      <div className="board" role="list" aria-label="Pipeline stages">
+      {view === "list" && (
+        <section className="panel">
+          {openOpps.length === 0 ? <div className="empty">No open opportunities match these filters.</div> : (
+            <div className="table-wrap">
+              <table className="data">
+                <thead><tr><th>Customer and opportunity</th><th>Stage</th><th className="r">Value</th><th className="r">Capacity</th><th>Owner</th><th>In stage</th></tr></thead>
+                <tbody>
+                  {openStages.flatMap((s) => openOpps.filter((o) => o.stage === s.key)).map((o) => (
+                    <tr key={o.id}>
+                      <td><button className="row-link link-like" onClick={() => navigate(`/app/crm/opportunities/${o.id}`)}>{o.customer}</button><span className="sub">{o.title}</span></td>
+                      <td>
+                        {canEdit ? (
+                          <label className="stage-select">
+                            <span className="sr-only">Stage of {o.customer}</span>
+                            <select value={o.stage} onChange={(e) => request(o, e.target.value)}>
+                              {meta.data!.stages.map((x) => <option key={x.key} value={x.key}>{x.label}</option>)}
+                            </select>
+                          </label>
+                        ) : meta.data!.stages.find((x) => x.key === o.stage)?.label}
+                        <span className="sub">{o.probability}% win chance</span>
+                      </td>
+                      <td className="r">{inrCompact(o.value)}</td>
+                      <td className="r">{kwp(o.capacity_kwp)}</td>
+                      <td>{o.owner}</td>
+                      <td className={`nowrap${o.days_in_stage > STALE_DAYS ? " stale" : ""}`}>{o.days_in_stage === 0 ? "Moved today" : `${o.days_in_stage} ${o.days_in_stage === 1 ? "day" : "days"}`}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+      )}
+
+      {view === "board" && <div className="board" role="list" aria-label="Pipeline stages">
         {openStages.map((s) => {
           const cards = openOpps.filter((o) => o.stage === s.key);
           const value = cards.reduce((t, o) => t + Number(o.value), 0);
@@ -155,7 +193,7 @@ export default function Pipeline() {
             </section>
           );
         })}
-      </div>
+      </div>}
 
       {pendingClose && (
         <CloseDialog move={pendingClose} reasons={meta.data.lost_reasons} onCancel={() => setPendingClose(null)}

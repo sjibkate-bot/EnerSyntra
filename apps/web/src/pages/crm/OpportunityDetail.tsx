@@ -5,7 +5,8 @@ import { CheckIcon } from "../../components/Brand";
 import { Dialog } from "../../components/Dialog";
 import { RecordActivity } from "../../components/RecordActivity";
 import { RecordFiles } from "../../components/RecordFiles";
-import { ApiError, api, session } from "../../lib/api";
+import { ApiError, api } from "../../lib/api";
+import { useCan } from "../../lib/access";
 import { HistoryEntry, Lead, Opp, useMeta } from "../../lib/crm";
 import { ActivityEntry } from "../../lib/records";
 import { date, inr, inrCompact, kwp } from "../../lib/format";
@@ -25,7 +26,7 @@ export default function OpportunityDetail() {
   const [closing, setClosing] = useState<"won" | "lost" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const canEdit = ["admin", "sales"].includes(session.user()?.role ?? "");
+  const canEdit = useCan("acquisition", "edit");
 
   const refresh = () => {
     qc.invalidateQueries({ queryKey: ["opp", id] });

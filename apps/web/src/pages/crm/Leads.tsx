@@ -1,10 +1,12 @@
-import { FormEvent, useMemo, useState } from "react";
+import { DragEvent, FormEvent, useMemo, useState } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CheckIcon } from "../../components/Brand";
 import { ContactDialog } from "../../components/ContactDialog";
+import { ViewSwitch, useView } from "../../components/ViewSwitch";
 import { Dialog } from "../../components/Dialog";
-import { ApiError, api, session } from "../../lib/api";
+import { ApiError, api } from "../../lib/api";
+import { useCan } from "../../lib/access";
 import { Duplicate, Lead, statusLabel, useMeta } from "../../lib/crm";
 import { ago, followUp, inrCompact, kwp } from "../../lib/format";
 import { LoadError, Loading } from "../Dashboard";
@@ -27,7 +29,8 @@ export default function Leads() {
   const [disqualifying, setDisqualifying] = useState<Lead | null>(null);
   const [contacting, setContacting] = useState<Lead | null>(null);
   const [notice, setNotice] = useState<string | null>(saved ? `Lead saved: ${saved}.` : null);
-  const canEdit = ["admin", "sales"].includes(session.user()?.role ?? "");
+  const canEdit = useCan("acquisition", "edit");
+  const [view, setView] = useView("leads", "board");
 
   const leads = useQuery({ queryKey: ["leads"], queryFn: () => api<Lead[]>("/api/crm/leads") });
 
@@ -43,21 +46,32 @@ export default function Leads() {
   const openKwp = leads.data.filter((l) => ["new", "contacted"].includes(l.status)).reduce((s, l) => s + Number(l.estimated_kwp ?? 0), 0);
 
   return (
-    <div className="page">
+    <div className={view === "board" ? "page page-wide" : "page"}>
       <CrmHeader title="Customer acquisition"
                  summary={`${counts.open} open leads, about ${kwp(openKwp)} of estimated capacity waiting to be qualified.`} />
 
       {notice && <div className="notice" role="status"><CheckIcon />{notice}<button className="link-btn" onClick={() => setNotice(null)}>Dismiss</button></div>}
 
-      <div className="chips" role="tablist" aria-label="Lead status">
-        {FILTERS.map((x) => (
-          <button key={x.key} role="tab" aria-selected={filter === x.key} className={`chip${filter === x.key ? " on" : ""}`} onClick={() => setFilter(x.key)}>
-            {x.label} <span className="chip-count">{counts[x.key]}</span>
-          </button>
-        ))}
+      <div className="toolbar-row">
+        {view === "list" ? (
+          <div className="chips" role="tablist" aria-label="Lead status">
+            {FILTERS.map((x) => (
+              <button key={x.key} role="tab" aria-selected={filter === x.key} className={`chip${filter === x.key ? " on" : ""}`} onClick={() => setFilter(x.key)}>
+                {x.label} <span className="chip-count">{counts[x.key]}</span>
+              </button>
+            ))}
+          </div>
+        ) : <p className="toolbar-note">{canEdit ? "Drag a lead to the next column, or use Move to on the card." : "Leads by status."}</p>}
+        <ViewSwitch view={view} onChange={setView} />
       </div>
 
-      <section className="panel">
+      {view === "board" && (
+        <LeadBoard leads={leads.data} canEdit={canEdit}
+                   onContact={setContacting} onQualify={setQualifying} onDisqualify={setDisqualifying}
+                   onShowAll={(f) => { setFilter(f); setView("list"); }} />
+      )}
+
+      {view === "list" && <section className="panel">
         {rows.length === 0 ? (
           <div className="empty">No leads here. Capture a lead to start the pipeline.</div>
         ) : (
@@ -106,7 +120,7 @@ export default function Leads() {
             </table>
           </div>
         )}
-      </section>
+      </section>}
 
       {qualifying && <QualifyDialog lead={qualifying} onClose={() => setQualifying(null)}
                                     onDone={(msg) => { setQualifying(null); setNotice(msg); }} />}
@@ -115,6 +129,110 @@ export default function Leads() {
       {disqualifying && <DisqualifyDialog lead={disqualifying} onClose={() => setDisqualifying(null)}
                                           onDone={(msg) => { setDisqualifying(null); setNotice(msg); }} />}
     </div>
+  );
+}
+
+const COLUMNS: { key: Lead["status"]; label: string; empty: string }[] = [
+  { key: "new", label: "New", empty: "No new leads. Capture a lead to start." },
+  { key: "contacted", label: "Contacted", empty: "Drop a lead here after the first call." },
+  { key: "qualified", label: "Qualified", empty: "Drop a lead here to create an opportunity." },
+  { key: "disqualified", label: "Disqualified", empty: "Drop a lead here if it is not a fit." },
+];
+const CLOSED_SHOWN = 6;
+
+/**
+ * Leads as a board. Moving a card always asks for what the step needs: notes of the
+ * conversation for Contacted, the deal details for Qualified, a reason for Disqualified.
+ */
+function LeadBoard({ leads, canEdit, onContact, onQualify, onDisqualify, onShowAll }: {
+  leads: Lead[]; canEdit: boolean;
+  onContact: (l: Lead) => void; onQualify: (l: Lead) => void; onDisqualify: (l: Lead) => void;
+  onShowAll: (filter: string) => void;
+}) {
+  const [dragging, setDragging] = useState<Lead | null>(null);
+  const [over, setOver] = useState<string | null>(null);
+  const [hint, setHint] = useState<string | null>(null);
+
+  function moveTo(l: Lead, to: Lead["status"]) {
+    setHint(null);
+    if (to === "new") { setHint("A lead cannot go back to New once it has been worked."); return; }
+    if (to === "contacted") onContact(l);
+    else if (to === "qualified") onQualify(l);
+    else if (to === "disqualified") onDisqualify(l);
+  }
+  const accepts = (to: Lead["status"]) => !!dragging && to !== "new" && !(to === "contacted" && dragging.status === "contacted") && to !== dragging.status;
+  const onDrop = (to: Lead["status"]) => (e: DragEvent) => {
+    e.preventDefault();
+    setOver(null);
+    const l = dragging;
+    setDragging(null);
+    if (l && accepts(to)) moveTo(l, to);
+    else if (l && to === "new") moveTo(l, to);
+  };
+
+  return (
+    <>
+      {hint && <div className="form-error" role="alert" style={{ marginBottom: 12 }}>{hint}</div>}
+      <div className="board board-4" role="list" aria-label="Leads by status">
+        {COLUMNS.map((c) => {
+          const all = leads.filter((l) => l.status === c.key);
+          const closed = c.key === "qualified" || c.key === "disqualified";
+          const cards = closed ? all.slice(0, CLOSED_SHOWN) : all;
+          const est = all.reduce((s, l) => s + Number(l.estimated_kwp ?? 0), 0);
+          const dropState = dragging ? (accepts(c.key) ? (over === c.key ? " drop" : " can-drop") : " no-drop") : "";
+          return (
+            <section key={c.key} role="listitem" aria-label={c.label} className={`column${closed ? " column-closed" : ""}${dropState}`}
+                     onDragOver={(e) => { if (canEdit && dragging) { e.preventDefault(); e.dataTransfer.dropEffect = accepts(c.key) ? "move" : "none"; setOver(c.key); } }}
+                     onDragLeave={() => setOver(null)} onDrop={onDrop(c.key)}>
+              <header className="column-head">
+                <h2>{c.label} <span className="count">{all.length}</span></h2>
+                <div className="column-value">{est ? `about ${kwp(est)}` : "\u00a0"}</div>
+              </header>
+              <div className="cards">
+                {cards.map((l) => {
+                  const movable = canEdit && (l.status === "new" || l.status === "contacted");
+                  return (
+                    <article key={l.id} className={`card lead-card${dragging?.id === l.id ? " dragging" : ""}${movable ? "" : " static"}`} draggable={movable}
+                             onDragStart={(e) => { e.dataTransfer.setData("text/plain", l.id); e.dataTransfer.effectAllowed = "move"; setDragging(l); setHint(null); }}
+                             onDragEnd={() => { setDragging(null); setOver(null); }}>
+                      <Link to={`/app/crm/leads/${l.id}`} className="card-open">
+                        <span className="card-customer">{l.company_name}</span>
+                        <span className="card-title">{l.customer_type === "individual" ? l.property_label : l.industry} · {l.city}</span>
+                      </Link>
+                      <div className="card-figures">
+                        <span className="card-value">{l.estimated_kwp ? kwp(l.estimated_kwp) : "Size unknown"}</span>
+                        <span>{l.source_label}</span>
+                      </div>
+                      <div className="card-meta">
+                        <span>{l.owner}</span>
+                        <span>{l.status === "disqualified" ? "" : ago(l.created_at)}</span>
+                      </div>
+                      <ContactStatus lead={l} />
+                      {l.status === "disqualified" && l.disqualify_reason && <span className="sub">{l.disqualify_reason}</span>}
+                      {movable && (
+                        <label className="card-move">
+                          <span className="sr-only">Move {l.company_name} to</span>
+                          <select value="" onChange={(e) => e.target.value && moveTo(l, e.target.value as Lead["status"])}>
+                            <option value="">Move to…</option>
+                            <option value="contacted">{l.status === "new" ? "Contacted" : "Contacted (log another contact)"}</option>
+                            <option value="qualified">Qualified</option>
+                            <option value="disqualified">Disqualified</option>
+                          </select>
+                        </label>
+                      )}
+                    </article>
+                  );
+                })}
+                {all.length === 0 && <p className="column-empty">{canEdit ? c.empty : "No leads"}</p>}
+                {all.length > cards.length && (
+                  <button className="link-btn column-more" onClick={() => onShowAll(c.key)}>Show all {all.length} in the list</button>
+                )}
+              </div>
+            </section>
+          );
+        })}
+      </div>
+    </>
   );
 }
 

@@ -4,7 +4,21 @@
 const TOKEN_KEY = "enersynvra.token";
 const USER_KEY = "enersynvra.user";
 
-export type User = { email: string; name: string; role: string; tenant: string };
+export type Level = "none" | "view" | "edit" | "manage";
+export type ModuleKey = "acquisition" | "engineering" | "commercial" | "supply" | "projects" | "energy" | "assets" | "finance";
+
+export type User = {
+  email: string;
+  name: string;
+  role: string;
+  role_label: string;
+  tenant: string;
+  company_line: string;
+  is_admin: boolean;
+  must_change_password: boolean;
+  access: Record<ModuleKey, Level>;
+  modules: { key: ModuleKey; label: string; level: Level; level_label: string }[];
+};
 
 export class ApiError extends Error {
   constructor(public status: number, message: string, public code?: string) {
@@ -32,6 +46,13 @@ export const session = {
       sessionStorage.setItem(USER_KEY, JSON.stringify(user));
     } catch {
       /* storage unavailable: the session lasts for this page only */
+    }
+  },
+  setUser(user: User) {
+    try {
+      sessionStorage.setItem(USER_KEY, JSON.stringify(user));
+    } catch {
+      /* ignore */
     }
   },
   clear() {

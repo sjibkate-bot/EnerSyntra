@@ -20,7 +20,7 @@ from ..posting.models import Account, AccountType, Journal, PostingEvent
 from ..posting.pg_ledger import PostgresLedger
 from ..posting.simulator import simulate
 from ..posting.templates import india_epc
-from .deps import current_user, require_roles, tenant_db
+from .deps import require_access, tenant_db
 
 router = APIRouter(prefix="/api/finance", tags=["finance"])
 COMPANY = india_epc.COMPANY
@@ -70,7 +70,7 @@ class EventIn(BaseModel):
 
 
 @router.get("/journals")
-def journals(limit: int = 50, user: Principal = Depends(current_user), s: Session = Depends(tenant_db)) -> list[dict[str, Any]]:
+def journals(limit: int = 50, user: Principal = Depends(require_access("finance", "view")), s: Session = Depends(tenant_db)) -> list[dict[str, Any]]:
     eng = engine_for(s, user)
     names = {a.code: a.name for a in eng.chart}
     assert isinstance(eng.ledger, PostgresLedger)
@@ -78,7 +78,7 @@ def journals(limit: int = 50, user: Principal = Depends(current_user), s: Sessio
 
 
 @router.get("/trial-balance")
-def trial_balance(user: Principal = Depends(current_user), s: Session = Depends(tenant_db)) -> dict[str, Any]:
+def trial_balance(user: Principal = Depends(require_access("finance", "view")), s: Session = Depends(tenant_db)) -> dict[str, Any]:
     eng = engine_for(s, user)
     tb = eng.ledger.trial_balance(COMPANY)
     rows = [{"account": a.code, "name": a.name, "type": a.type.value, "balance": str(tb.get(a.code, Decimal("0.00")))}
@@ -87,7 +87,7 @@ def trial_balance(user: Principal = Depends(current_user), s: Session = Depends(
 
 
 @router.post("/simulate")
-def simulate_event(body: EventIn, user: Principal = Depends(current_user), s: Session = Depends(tenant_db)) -> dict[str, Any]:
+def simulate_event(body: EventIn, user: Principal = Depends(require_access("finance", "view")), s: Session = Depends(tenant_db)) -> dict[str, Any]:
     eng = engine_for(s, user)
     names = {a.code: a.name for a in eng.chart}
     sim = simulate(eng, body.to_event())
@@ -101,7 +101,7 @@ def simulate_event(body: EventIn, user: Principal = Depends(current_user), s: Se
 
 
 @router.post("/events")
-def post_event(body: EventIn, user: Principal = Depends(require_roles("admin", "finance")),
+def post_event(body: EventIn, user: Principal = Depends(require_access("finance", "edit")),
                s: Session = Depends(tenant_db)) -> dict[str, Any]:
     eng = engine_for(s, user)
     try:

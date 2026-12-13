@@ -13,18 +13,15 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from ..crm import pipeline, segments, sizing
+from ..crm import pipeline, segments, setup, sizing
 from ..platform.auth import Principal
-from .deps import current_user, require_roles, tenant_db
+from ..platform.access import allows, effective
+from .deps import require_access, tenant_db
 from .records import CONTACT_CHANNELS, log_activity
 
-router = APIRouter(prefix="/api/crm", tags=["crm"])
-SELLERS = ("admin", "sales")
+router = APIRouter(prefix="/api/crm", tags=["crm"], dependencies=[Depends(require_access("acquisition", "view"))])
+EDIT = require_access("acquisition", "edit")
 
-SOURCES = {
-    "website": "Website enquiry", "referral": "Customer referral", "channel_partner": "Channel partner",
-    "exhibition": "Exhibition", "cold_call": "Outbound call", "whatsapp": "WhatsApp", "existing_customer": "Existing customer",
-}
 INDUSTRIES = (
     "Auto components", "Building materials", "Cold storage", "Dairy", "Education", "Food processing", "Foundry",
     "Healthcare", "Hospitality", "Pharma packaging", "Plastics", "Rubber goods", "Seafood", "Textiles", "Warehousing", "Other",
@@ -57,20 +54,36 @@ def norm_name(n: str) -> str:
 
 # ---- reference data -------------------------------------------------------------------------
 
+def owner_names(s: Session) -> list[str]:
+    """People who can own leads and deals: active users with Edit access to Customer acquisition."""
+    overrides: dict[str, dict[str, str]] = {}
+    for uid, module, level in s.execute(text("SELECT user_id, module, level FROM user_module_access")):
+        overrides.setdefault(str(uid), {})[module] = level
+    return [name for uid, name, role in s.execute(text("SELECT id, full_name, role FROM users WHERE active ORDER BY full_name"))
+            if allows(effective(role, overrides.get(str(uid))), "acquisition", "edit")]
+
+
+def _check_source(s: Session, key: str, current: str | None = None) -> None:
+    """New leads need an active source; an edited lead may keep a source that was switched off since."""
+    if key == current:
+        return
+    if not any(x["key"] == key and x["active"] for x in setup.load(s).sources):
+        raise HTTPException(422, "Choose a lead source from the list.")
+
+
 @router.get("/meta")
 def meta(s: Session = Depends(tenant_db)) -> dict[str, Any]:
-    owners = [r[0] for r in s.execute(text(
-        "SELECT full_name FROM users WHERE active AND role IN ('admin', 'sales') ORDER BY full_name"))]
+    cfg = setup.load(s)
     return {
-        "stages": [{"key": k, "label": pipeline.STAGE_LABELS[k], "probability": pipeline.STAGE_PROBABILITY[k],
+        "stages": [{"key": k, "label": pipeline.STAGE_LABELS[k], "probability": cfg.probability[k],
                     "open": k in pipeline.OPEN_STAGES} for k in pipeline.ALL_STAGES],
-        "sources": [{"key": k, "label": v} for k, v in SOURCES.items()],
+        "sources": cfg.sources,
         "industries": list(INDUSTRIES),
         "property_types": [{"key": k, "label": v} for k, v in PROPERTY_TYPES.items()],
         "states": list(STATES),
-        "lost_reasons": list(pipeline.LOST_REASONS),
+        "lost_reasons": cfg.lost_reasons,
         "size_tiers": [{"key": k, "label": label} for k, label, _lo, _hi in segments.SIZE_TIERS],
-        "owners": owners,
+        "owners": owner_names(s),
         "contact_channels": [{"key": k, "label": v} for k, v in CONTACT_CHANNELS.items()],
     }
 
@@ -85,7 +98,7 @@ class EstimateIn(BaseModel):
 
 
 @router.post("/estimate")
-def estimate(body: EstimateIn, _: Principal = Depends(current_user)) -> dict[str, object]:
+def estimate(body: EstimateIn, _: Principal = Depends(require_access("acquisition", "view"))) -> dict[str, object]:
     return sizing.estimate(body.monthly_bill_inr, body.sanctioned_load_kva, body.roof_area_sqm, body.tariff_category).as_dict()
 
 
@@ -149,7 +162,7 @@ class LeadIn(BaseModel):
     city: str = Field(min_length=2, max_length=80)
     state: str = Field(min_length=2)
     industry: str | None = None
-    source: Literal["website", "referral", "channel_partner", "exhibition", "cold_call", "whatsapp", "existing_customer"]
+    source: str = Field(min_length=1, max_length=40)
     tariff_category: Literal["HT", "LT"] | None = None
     monthly_bill_inr: Decimal | None = Field(default=None, ge=0)
     sanctioned_load_kva: Decimal | None = Field(default=None, ge=0)
@@ -211,7 +224,7 @@ class LeadIn(BaseModel):
         return v
 
 
-def _lead_json(r: Any) -> dict[str, Any]:
+def _lead_json(s: Session, r: Any) -> dict[str, Any]:
     m = r._mapping
     return {
         "id": str(m["id"]), "customer_type": m["customer_type"], "property_type": m["property_type"],
@@ -219,7 +232,7 @@ def _lead_json(r: Any) -> dict[str, Any]:
         "company_name": m["company_name"], "contact_name": m["contact_name"],
         "designation": m["designation"], "phone": m["phone"], "email": m["email"], "gstin": m["gstin"],
         "city": m["city"], "state": m["state"], "industry": m["industry"], "source": m["source"],
-        "source_label": SOURCES[m["source"]], "tariff_category": m["tariff_category"],
+        "source_label": setup.load(s).source_label(m["source"]), "tariff_category": m["tariff_category"],
         "monthly_bill_inr": _d(m["monthly_bill_inr"]), "sanctioned_load_kva": _d(m["sanctioned_load_kva"]),
         "roof_area_sqm": _d(m["roof_area_sqm"]), "estimated_kwp": _d(m["estimated_kwp"]), "notes": m["notes"],
         "owner": m["owner"], "status": m["status"], "disqualify_reason": m["disqualify_reason"],
@@ -243,7 +256,7 @@ def list_leads(status: str | None = Query(default=None), s: Session = Depends(te
         sql += " WHERE status = ANY(:st)"
         params["st"] = status.split(",")
     sql += " ORDER BY array_position(ARRAY['new','contacted','qualified','disqualified'], status), created_at DESC"
-    return [_lead_json(r) for r in s.execute(text(sql), params)]
+    return [_lead_json(s, r) for r in s.execute(text(sql), params)]
 
 
 def _get_lead(s: Session, lead_id: UUID, lock: bool = False) -> Any:
@@ -254,7 +267,8 @@ def _get_lead(s: Session, lead_id: UUID, lock: bool = False) -> Any:
 
 
 @router.post("/leads", status_code=201)
-def create_lead(body: LeadIn, user: Principal = Depends(require_roles(*SELLERS)), s: Session = Depends(tenant_db)) -> dict[str, Any]:
+def create_lead(body: LeadIn, user: Principal = Depends(EDIT), s: Session = Depends(tenant_db)) -> dict[str, Any]:
+    _check_source(s, body.source)
     est = sizing.estimate(body.monthly_bill_inr, body.sanctioned_load_kva, body.roof_area_sqm, body.tariff_category)
     new_id: UUID = s.execute(text(
         "INSERT INTO leads (tenant_id, customer_type, property_type, company_name, contact_name, designation, phone, email, gstin, "
@@ -265,7 +279,7 @@ def create_lead(body: LeadIn, user: Principal = Depends(require_roles(*SELLERS))
          "email": body.email, "gstin": body.gstin, "city": body.city, "state": body.state, "industry": body.industry,
          "source": body.source, "tariff": body.tariff_category, "bill": body.monthly_bill_inr, "load": body.sanctioned_load_kva,
          "roof": body.roof_area_sqm, "kwp": est.kwp, "notes": body.notes, "owner": body.owner, "by": user.email}).scalar_one()
-    return _lead_json(_get_lead(s, new_id))
+    return _lead_json(s, _get_lead(s, new_id))
 
 
 LEAD_FIELD_LABELS = {
@@ -299,19 +313,20 @@ def _changes(old: dict[str, Any], new: dict[str, Any], labels: dict[str, str]) -
 
 @router.get("/leads/{lead_id}")
 def get_lead(lead_id: UUID, s: Session = Depends(tenant_db)) -> dict[str, Any]:
-    return _lead_json(_get_lead(s, lead_id))
+    return _lead_json(s, _get_lead(s, lead_id))
 
 
 @router.put("/leads/{lead_id}")
-def update_lead(lead_id: UUID, body: LeadIn, user: Principal = Depends(require_roles(*SELLERS)),
+def update_lead(lead_id: UUID, body: LeadIn, user: Principal = Depends(EDIT),
                 s: Session = Depends(tenant_db)) -> dict[str, Any]:
     lead = _get_lead(s, lead_id, lock=True)
     if lead.status not in ("new", "contacted"):
         raise HTTPException(409, f"This lead is {lead.status}; edit the opportunity or customer instead.")
+    _check_source(s, body.source, current=lead.source)
     new = body.model_dump()
     changes = _changes(dict(lead._mapping), new, LEAD_FIELD_LABELS)
     if not changes:
-        return _lead_json(lead)
+        return _lead_json(s, lead)
     est = sizing.estimate(body.monthly_bill_inr, body.sanctioned_load_kva, body.roof_area_sqm, body.tariff_category)
     s.execute(text(
         "UPDATE leads SET customer_type = :customer_type, property_type = :property_type, company_name = :company_name, contact_name = :contact_name, designation = :designation, phone = :phone, "
@@ -320,7 +335,7 @@ def update_lead(lead_id: UUID, body: LeadIn, user: Principal = Depends(require_r
         "roof_area_sqm = :roof_area_sqm, estimated_kwp = :kwp, owner = :owner, notes = :notes, updated_at = now() WHERE id = :id"),
         {**new, "kwp": est.kwp, "id": lead_id})
     log_activity(s, "lead", lead_id, "change", "; ".join(changes), user)
-    return _lead_json(_get_lead(s, lead_id))
+    return _lead_json(s, _get_lead(s, lead_id))
 
 
 MIN_CONTACT_NOTES = 10
@@ -352,7 +367,7 @@ class ContactIn(BaseModel):
 
 
 @router.post("/leads/{lead_id}/contacted")
-def log_contact(lead_id: UUID, body: ContactIn, user: Principal = Depends(require_roles(*SELLERS)),
+def log_contact(lead_id: UUID, body: ContactIn, user: Principal = Depends(EDIT),
                 s: Session = Depends(tenant_db)) -> dict[str, Any]:
     """Record a contact with the customer. The first contact moves a new lead to Contacted;
     every contact, first or later, is kept in the lead's history and can never be edited."""
@@ -363,7 +378,7 @@ def log_contact(lead_id: UUID, body: ContactIn, user: Principal = Depends(requir
     s.execute(text(
         "UPDATE leads SET status = 'contacted', last_contacted_at = now(), next_follow_up_on = :f, updated_at = now() "
         "WHERE id = :i"), {"i": lead_id, "f": body.follow_up_on})
-    return _lead_json(_get_lead(s, lead_id))
+    return _lead_json(s, _get_lead(s, lead_id))
 
 
 class DisqualifyIn(BaseModel):
@@ -371,14 +386,14 @@ class DisqualifyIn(BaseModel):
 
 
 @router.post("/leads/{lead_id}/disqualify")
-def disqualify(lead_id: UUID, body: DisqualifyIn, _: Principal = Depends(require_roles(*SELLERS)),
+def disqualify(lead_id: UUID, body: DisqualifyIn, _: Principal = Depends(EDIT),
                s: Session = Depends(tenant_db)) -> dict[str, Any]:
     lead = _get_lead(s, lead_id, lock=True)
     if lead.status not in ("new", "contacted"):
         raise HTTPException(409, f"This lead is already {lead.status}.")
     s.execute(text("UPDATE leads SET status = 'disqualified', disqualify_reason = :r, updated_at = now() WHERE id = :i"),
               {"i": lead_id, "r": body.reason.strip()})
-    return _lead_json(_get_lead(s, lead_id))
+    return _lead_json(s, _get_lead(s, lead_id))
 
 
 class QualifyIn(BaseModel):
@@ -391,7 +406,7 @@ class QualifyIn(BaseModel):
 
 
 @router.post("/leads/{lead_id}/qualify")
-def qualify(lead_id: UUID, body: QualifyIn, user: Principal = Depends(require_roles(*SELLERS)),
+def qualify(lead_id: UUID, body: QualifyIn, user: Principal = Depends(EDIT),
             s: Session = Depends(tenant_db)) -> dict[str, Any]:
     lead = _get_lead(s, lead_id, lock=True)
     if lead.status not in ("new", "contacted"):
@@ -414,14 +429,14 @@ def qualify(lead_id: UUID, body: QualifyIn, user: Principal = Depends(require_ro
         "INSERT INTO opportunities (tenant_id, party_id, title, stage, capacity_kwp, value_inr, probability, owner, expected_close) "
         "VALUES (current_setting('app.tenant_id')::uuid, :p, :t, 'lead', :k, :v, :pr, :o, :ec) RETURNING id"),
         {"p": party_id, "t": body.title.strip(), "k": body.capacity_kwp, "v": value,
-         "pr": pipeline.STAGE_PROBABILITY["lead"], "o": owner, "ec": body.expected_close}).scalar_one()
+         "pr": setup.load(s).probability["lead"], "o": owner, "ec": body.expected_close}).scalar_one()
     s.execute(text(
         "INSERT INTO opportunity_stage_history (tenant_id, opportunity_id, from_stage, to_stage, note, changed_by) "
         "VALUES (current_setting('app.tenant_id')::uuid, :o, NULL, 'lead', :n, :by)"),
-        {"o": opp_id, "n": f"Qualified from lead ({SOURCES[lead.source].lower()})", "by": user.email})
+        {"o": opp_id, "n": f"Qualified from lead ({setup.load(s).source_label(lead.source).lower()})", "by": user.email})
     s.execute(text("UPDATE leads SET status = 'qualified', party_id = :p, opportunity_id = :o, updated_at = now() WHERE id = :i"),
               {"i": lead_id, "p": party_id, "o": opp_id})
-    return {"lead": _lead_json(_get_lead(s, lead_id)), "opportunity_id": str(opp_id)}
+    return {"lead": _lead_json(s, _get_lead(s, lead_id)), "opportunity_id": str(opp_id)}
 
 
 # ---- pipeline -------------------------------------------------------------------------------------
@@ -463,7 +478,7 @@ def get_opportunity(opp_id: UUID, s: Session = Depends(tenant_db)) -> dict[str, 
         raise HTTPException(404, "Opportunity not found.")
     out = _opp_json(row, datetime.now(timezone.utc))
     lead = s.execute(text(f"SELECT {LEAD_COLS} FROM leads WHERE opportunity_id = :o"), {"o": opp_id}).first()
-    out["lead"] = _lead_json(lead) if lead else None
+    out["lead"] = _lead_json(s, lead) if lead else None
     return out
 
 
@@ -480,7 +495,7 @@ OPP_FIELD_LABELS = {"title": "Title", "capacity_kwp": "Capacity (kWp)", "value_i
 
 
 @router.put("/opportunities/{opp_id}")
-def update_opportunity(opp_id: UUID, body: OppEdit, user: Principal = Depends(require_roles(*SELLERS)),
+def update_opportunity(opp_id: UUID, body: OppEdit, user: Principal = Depends(EDIT),
                        s: Session = Depends(tenant_db)) -> dict[str, Any]:
     cur = s.execute(text("SELECT title, capacity_kwp, value_inr, expected_close, owner, stage FROM opportunities "
                          "WHERE id = :i FOR UPDATE"), {"i": opp_id}).first()
@@ -503,7 +518,7 @@ class StageMoveIn(BaseModel):
 
 
 @router.post("/opportunities/{opp_id}/stage")
-def move_stage(opp_id: UUID, body: StageMoveIn, user: Principal = Depends(require_roles(*SELLERS)),
+def move_stage(opp_id: UUID, body: StageMoveIn, user: Principal = Depends(EDIT),
                s: Session = Depends(tenant_db)) -> dict[str, Any]:
     current = s.execute(text("SELECT stage FROM opportunities WHERE id = :i FOR UPDATE"), {"i": opp_id}).scalar_one_or_none()
     if current is None:
@@ -514,7 +529,7 @@ def move_stage(opp_id: UUID, body: StageMoveIn, user: Principal = Depends(requir
         raise HTTPException(409, str(err)) from None
     s.execute(text(
         "UPDATE opportunities SET stage = :st, probability = :pr, stage_changed_at = now(), lost_reason = :lr WHERE id = :i"),
-        {"i": opp_id, "st": body.to_stage, "pr": pipeline.STAGE_PROBABILITY[body.to_stage],
+        {"i": opp_id, "st": body.to_stage, "pr": setup.load(s).probability[body.to_stage],
          "lr": body.lost_reason.strip() if body.to_stage == "lost" and body.lost_reason else None})
     note = body.note.strip()
     if body.to_stage == "lost" and body.lost_reason:

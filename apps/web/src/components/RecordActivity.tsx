@@ -1,6 +1,7 @@
 import { FormEvent, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ApiError, api, session } from "../lib/api";
+import { ApiError, api } from "../lib/api";
+import { useCan } from "../lib/access";
 import { ActivityEntry, EntityType } from "../lib/records";
 import { ago, calendarDate } from "../lib/format";
 
@@ -14,7 +15,7 @@ export function RecordActivity({ entity, id, extra }: { entity: EntityType; id: 
   const q = useQuery({ queryKey: key, queryFn: () => api<ActivityEntry[]>(`/api/records/${entity}/${id}/activity`) });
   const [body, setBody] = useState("");
   const [error, setError] = useState<string | null>(null);
-  const canComment = session.user()?.role !== "viewer";
+  const canComment = useCan("acquisition", "view");
 
   const add = useMutation({
     mutationFn: () => api(`/api/records/${entity}/${id}/comments`, { method: "POST", body: JSON.stringify({ body }) }),

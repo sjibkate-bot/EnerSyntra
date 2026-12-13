@@ -13,7 +13,7 @@ export default function LeadCapture() {
   const navigate = useNavigate();
   const qc = useQueryClient();
   const me = session.user();
-  const [f, setF] = useState<LeadForm>({ ...EMPTY_LEAD, owner: me?.role === "sales" ? me.name : "" });
+  const [f, setF] = useState<LeadForm>({ ...EMPTY_LEAD, owner: me && !me.is_admin && me.access?.acquisition === "edit" ? me.name : "" });
   const [error, setError] = useState<string | null>(null);
   const [tried, setTried] = useState(false); // show field errors only after the first save attempt
   const errors: LeadErrors = tried ? validateLead(f) : {};

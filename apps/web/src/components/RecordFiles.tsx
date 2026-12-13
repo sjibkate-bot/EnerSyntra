@@ -1,6 +1,7 @@
 import { DragEvent, useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, session } from "../lib/api";
+import { useCan } from "../lib/access";
 import { Attachment, EntityType, FileCategory, fileLink, fileSize, uploadFile } from "../lib/records";
 import { date } from "../lib/format";
 import { Dialog } from "./Dialog";
@@ -19,6 +20,7 @@ export function RecordFiles({ entity, id, canEdit }: { entity: EntityType; id: s
   const [viewing, setViewing] = useState<Attachment | null>(null);
   const input = useRef<HTMLInputElement>(null);
   const me = session.user();
+  const canManage = useCan("acquisition", "manage");
 
   const remove = useMutation({
     mutationFn: (a: Attachment) => api(`/api/attachments/${a.id}`, { method: "DELETE" }),
@@ -107,7 +109,7 @@ export function RecordFiles({ entity, id, canEdit }: { entity: EntityType; id: s
                     <span className="muted">{fileSize(a.size_bytes)} · {date(a.uploaded_at)}{a.from_lead ? " · from lead" : ""}</span>
                     <span className="file-actions">
                       <button type="button" className="link-btn" onClick={() => downloadFile(a)}>Download</button>
-                      {canEdit && !a.from_lead && (a.uploaded_by === me?.email || me?.role === "admin") && (
+                      {canEdit && !a.from_lead && (a.uploaded_by === me?.email || canManage) && (
                         <button type="button" className="link-btn" onClick={() => confirm(`Remove ${a.filename}?`) && remove.mutate(a)}>Remove</button>
                       )}
                     </span>

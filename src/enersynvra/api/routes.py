@@ -11,8 +11,10 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from ..platform import db
-from ..platform.auth import Principal, issue_token, verify_password
-from .deps import current_user, tenant_db
+from ..platform import tenant_config
+from ..platform.access import LEVEL_LABELS, MODULES, ROLE_LABELS, allows
+from ..platform.auth import Principal, hash_password, issue_token, verify_password
+from .deps import UserContext, current_user, load_context, require_access, signed_in, tenant_db, user_context
 from ..posting.pg_ledger import PostgresLedger
 from .finance import COMPANY, engine_for, journal_json
 
@@ -34,25 +36,69 @@ class LoginIn(BaseModel):
     password: str = Field(min_length=1, max_length=256)
 
 
+def user_payload(s: Session, ctx: UserContext) -> dict[str, Any]:
+    """Who the user is and what they may open; the web app shapes its menu and buttons from this."""
+    p = ctx.principal
+    tenant: str = s.execute(text("SELECT name FROM tenants WHERE id = :t"), {"t": str(p.tenant_id)}).scalar_one()
+    company = tenant_config.get(s, "company.profile", {})
+    return {"email": p.email, "name": p.full_name, "role": p.role, "role_label": ROLE_LABELS[p.role],
+            "tenant": tenant, "company_line": " · ".join(x for x in ("IN01", company.get("state", "Maharashtra")) if x),
+            "is_admin": ctx.is_admin, "must_change_password": ctx.must_change_password,
+            "access": ctx.levels,
+            "modules": [{"key": k, "label": label, "level": ctx.levels[k], "level_label": LEVEL_LABELS[ctx.levels[k]]}
+                        for k, label in MODULES]}
+
+
 @router.post("/auth/login")
 def login(body: LoginIn) -> dict[str, Any]:
     with db.session() as s:
         row = s.execute(text("SELECT user_id, tenant_id, password_hash, active FROM auth_lookup(:e)"), {"e": body.email}).first()
     ok = verify_password(row[2] if row else None, body.password)
-    if not row or not ok or not row[3]:
+    if not row or not ok:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Email or password is incorrect.")
+    if not row[3]:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "This account has been deactivated. Ask your administrator.")
     with db.tenant_session(row[1]) as s:
         u = s.execute(text("SELECT id, email, full_name, role FROM users WHERE id = :i"), {"i": row[0]}).one()
-        tenant: str = s.execute(text("SELECT name FROM tenants WHERE id = :t"), {"t": row[1]}).scalar_one()
-    p = Principal(u[0], row[1], u[1], u[2], u[3])
-    return {"access_token": issue_token(p), "token_type": "bearer",
-            "user": {"email": p.email, "name": p.full_name, "role": p.role, "tenant": tenant}}
+        p = Principal(u[0], row[1], u[1], u[2], u[3])
+        ctx = load_context(s, p)
+        assert ctx is not None
+        s.execute(text("UPDATE users SET last_sign_in_at = now() WHERE id = :i"), {"i": row[0]})
+        user = user_payload(s, ctx)
+    return {"access_token": issue_token(p), "token_type": "bearer", "user": user}
 
 
 @router.get("/me")
-def me(user: Principal = Depends(current_user), s: Session = Depends(tenant_db)) -> dict[str, Any]:
-    tenant: str = s.execute(text("SELECT name FROM tenants WHERE id = :t"), {"t": str(user.tenant_id)}).scalar_one()
-    return {"email": user.email, "name": user.full_name, "role": user.role, "tenant": tenant}
+def me(ctx: UserContext = Depends(user_context), s: Session = Depends(tenant_db)) -> dict[str, Any]:
+    return user_payload(s, ctx)
+
+
+MIN_PASSWORD = 10
+
+
+class PasswordIn(BaseModel):
+    current_password: str = Field(min_length=1, max_length=256)
+    new_password: str = Field(max_length=256)
+
+
+@router.post("/auth/change-password")
+def change_password(body: PasswordIn, ctx: UserContext = Depends(user_context), s: Session = Depends(tenant_db)) -> dict[str, Any]:
+    """Any signed-in user, including one who must replace a temporary password."""
+    current: str = s.execute(text("SELECT password_hash FROM users WHERE id = :i"), {"i": ctx.principal.user_id}).scalar_one()
+    if not verify_password(current, body.current_password):
+        raise HTTPException(422, "Your current password is incorrect.")
+    new = body.new_password
+    if len(new) < MIN_PASSWORD:
+        raise HTTPException(422, f"Use at least {MIN_PASSWORD} characters for the new password.")
+    if new == body.current_password:
+        raise HTTPException(422, "Choose a password different from the current one.")
+    if new.lower() in (ctx.principal.email.lower(), ctx.principal.email.split("@")[0].lower()):
+        raise HTTPException(422, "The password cannot be your email address.")
+    s.execute(text("UPDATE users SET password_hash = :h, must_change_password = false WHERE id = :i"),
+              {"h": hash_password(new), "i": ctx.principal.user_id})
+    fresh = load_context(s, ctx.principal)
+    assert fresh is not None
+    return user_payload(s, fresh)
 
 
 # ---- projects -------------------------------------------------------------------------
@@ -82,7 +128,7 @@ def _projects(s: Session) -> list[dict[str, Any]]:
 
 
 @router.get("/projects")
-def projects(s: Session = Depends(tenant_db)) -> list[dict[str, Any]]:
+def projects(_: Principal = Depends(require_access("projects", "view")), s: Session = Depends(tenant_db)) -> list[dict[str, Any]]:
     return _projects(s)
 
 
@@ -98,14 +144,16 @@ def _alerts(s: Session) -> list[dict[str, Any]]:
 
 
 @router.get("/energy/alerts")
-def alerts(s: Session = Depends(tenant_db)) -> list[dict[str, Any]]:
+def alerts(_: Principal = Depends(require_access("energy", "view")), s: Session = Depends(tenant_db)) -> list[dict[str, Any]]:
     return _alerts(s)
 
 
 # ---- dashboard ---------------------------------------------------------------------------
 
 @router.get("/dashboard")
-def dashboard(user: Principal = Depends(current_user), s: Session = Depends(tenant_db)) -> dict[str, Any]:
+def dashboard(user: Principal = Depends(signed_in), ctx: UserContext = Depends(user_context),
+              s: Session = Depends(tenant_db)) -> dict[str, Any]:
+    """The home page. Each section is included only if the user may see its module."""
     stage_rows = s.execute(text(
         "SELECT stage, COUNT(*), COALESCE(SUM(value_inr), 0), COALESCE(SUM(value_inr * probability / 100.0), 0), "
         "COALESCE(SUM(capacity_kwp), 0) FROM opportunities WHERE stage = ANY(:st) GROUP BY stage"
@@ -131,25 +179,29 @@ def dashboard(user: Principal = Depends(current_user), s: Session = Depends(tena
     recent = [journal_json(j, names) for j in reversed(eng.ledger.journals(limit=6))]
     alerts = _alerts(s)
 
+    see = {"pipeline": allows(ctx.levels, "acquisition", "view"), "projects": allows(ctx.levels, "projects", "view"),
+           "finance": allows(ctx.levels, "finance", "view"), "energy": allows(ctx.levels, "energy", "view")}
+    kpis: dict[str, Any] = {}
+    if see["pipeline"]:
+        kpis.update(pipeline_value=_d(pipeline_value), pipeline_weighted=_d(weighted),
+                    pipeline_count=sum(int(str(p["count"])) for p in pipeline))
+    if see["projects"]:
+        kpis.update(active_projects=len(active),
+                    active_capacity_kwp=_d(sum((Decimal(p["capacity_kwp"]) for p in active), Decimal(0))),
+                    forecast_margin_pct=_d(fm / contract * 100) if contract else "0.00",
+                    budget_margin_pct=_d(bm / contract * 100) if contract else "0.00",
+                    projects_at_risk=sum(1 for p in active if p["at_risk"]))
+    if see["finance"]:
+        kpis.update(receivables=_d(receivable), bank_balance=_d(tb.get("110100", Decimal(0))))
+    if see["energy"]:
+        kpis.update(open_alerts=len(alerts), lost_kwh_today=_d(sum((Decimal(a["lost_kwh"]) for a in alerts), Decimal(0))))
     return {
         "user": {"name": user.full_name},
-        "kpis": {
-            "pipeline_value": _d(pipeline_value),
-            "pipeline_weighted": _d(weighted),
-            "pipeline_count": sum(p["count"] for p in pipeline),
-            "active_projects": len(active),
-            "active_capacity_kwp": _d(sum((Decimal(p["capacity_kwp"]) for p in active), Decimal(0))),
-            "forecast_margin_pct": _d(fm / contract * 100) if contract else "0.00",
-            "budget_margin_pct": _d(bm / contract * 100) if contract else "0.00",
-            "receivables": _d(receivable),
-            "projects_at_risk": sum(1 for p in active if p["at_risk"]),
-            "open_alerts": len(alerts),
-            "lost_kwh_today": _d(sum((Decimal(a["lost_kwh"]) for a in alerts), Decimal(0))),
-            "bank_balance": _d(tb.get("110100", Decimal(0))),
-        },
-        "pipeline": pipeline,
-        "projects": projs,
-        "alerts": alerts[:4],
-        "recent_journals": recent,
-        "ledger_balanced": sum(tb.values(), Decimal(0)) == 0,
+        "sections": see,
+        "kpis": kpis,
+        "pipeline": pipeline if see["pipeline"] else [],
+        "projects": projs if see["projects"] else [],
+        "alerts": alerts[:4] if see["energy"] else [],
+        "recent_journals": recent if see["finance"] else [],
+        "ledger_balanced": sum(tb.values(), Decimal(0)) == 0 if see["finance"] else None,
     }

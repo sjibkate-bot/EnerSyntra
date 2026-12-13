@@ -4,7 +4,13 @@ import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import "@fontsource-variable/schibsted-grotesk";
 import "./styles.css";
-import AppShell from "./components/AppShell";
+import AppShell, { RequireAdmin, RequireModule } from "./components/AppShell";
+import ChangePassword from "./pages/ChangePassword";
+import Users from "./pages/settings/Users";
+import UserDetail from "./pages/settings/UserDetail";
+import Company from "./pages/settings/Company";
+import SalesSetup from "./pages/settings/SalesSetup";
+import History from "./pages/settings/History";
 import Dashboard from "./pages/Dashboard";
 import Landing from "./pages/Landing";
 import Login from "./pages/Login";
@@ -27,16 +33,22 @@ createRoot(document.getElementById("root")!).render(
           <Route path="/login" element={<Login />} />
           <Route path="/app" element={<AppShell />}>
             <Route index element={<Dashboard />} />
-            <Route path="crm" element={<Pipeline />} />
-            <Route path="crm/leads" element={<Leads />} />
-            <Route path="crm/leads/new" element={<LeadCapture />} />
-            <Route path="crm/leads/:id" element={<LeadDetail />} />
-            <Route path="crm/opportunities/:id" element={<OpportunityDetail />} />
-            <Route path="crm/segments" element={<Segments />} />
-            <Route path="projects" element={<Projects />} />
-            <Route path="finance" element={<Finance />} />
-            <Route path="energy" element={<Energy />} />
+            <Route path="crm" element={<RequireModule module="acquisition"><Pipeline /></RequireModule>} />
+            <Route path="crm/leads" element={<RequireModule module="acquisition"><Leads /></RequireModule>} />
+            <Route path="crm/leads/new" element={<RequireModule module="acquisition"><LeadCapture /></RequireModule>} />
+            <Route path="crm/leads/:id" element={<RequireModule module="acquisition"><LeadDetail /></RequireModule>} />
+            <Route path="crm/opportunities/:id" element={<RequireModule module="acquisition"><OpportunityDetail /></RequireModule>} />
+            <Route path="crm/segments" element={<RequireModule module="acquisition"><Segments /></RequireModule>} />
+            <Route path="projects" element={<RequireModule module="projects"><Projects /></RequireModule>} />
+            <Route path="finance" element={<RequireModule module="finance"><Finance /></RequireModule>} />
+            <Route path="energy" element={<RequireModule module="energy"><Energy /></RequireModule>} />
             <Route path="module/:slug" element={<Planned />} />
+            <Route path="account" element={<ChangePassword />} />
+            <Route path="settings" element={<RequireAdmin><Users /></RequireAdmin>} />
+            <Route path="settings/users/:id" element={<RequireAdmin><UserDetail /></RequireAdmin>} />
+            <Route path="settings/company" element={<RequireAdmin><Company /></RequireAdmin>} />
+            <Route path="settings/sales" element={<RequireAdmin><SalesSetup /></RequireAdmin>} />
+            <Route path="settings/history" element={<RequireAdmin><History /></RequireAdmin>} />
           </Route>
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>

@@ -66,9 +66,11 @@ export type Journal = {
   lines: JournalLine[];
 };
 
+/** Home page. A section and its figures are present only if the user may see that module. */
 export type Dashboard = {
   user: { name: string };
-  kpis: {
+  sections: { pipeline: boolean; projects: boolean; finance: boolean; energy: boolean };
+  kpis: Partial<{
     pipeline_value: string;
     pipeline_weighted: string;
     pipeline_count: number;
@@ -81,12 +83,12 @@ export type Dashboard = {
     open_alerts: number;
     lost_kwh_today: string;
     bank_balance: string;
-  };
+  }>;
   pipeline: { stage: string; count: number; value: string; capacity_kwp: string }[];
   projects: Project[];
   alerts: Alert[];
   recent_journals: Journal[];
-  ledger_balanced: boolean;
+  ledger_balanced: boolean | null;
 };
 
 export type TrialBalance = {

@@ -6,7 +6,8 @@ import { ContactDialog } from "../../components/ContactDialog";
 import { LeadFields, LeadForm, focusFirstError, leadBody, leadToForm, validateLead } from "../../components/LeadFields";
 import { RecordActivity } from "../../components/RecordActivity";
 import { RecordFiles } from "../../components/RecordFiles";
-import { ApiError, api, session } from "../../lib/api";
+import { ApiError, api } from "../../lib/api";
+import { useCan } from "../../lib/access";
 import { Lead, statusLabel, useMeta } from "../../lib/crm";
 import { ago, date, followUp, inr, kwp } from "../../lib/format";
 import { LoadError, Loading } from "../Dashboard";
@@ -25,7 +26,7 @@ export default function LeadDetail() {
   const [notice, setNotice] = useState<string | null>(null);
   const [dialog, setDialog] = useState<"qualify" | "disqualify" | "contact" | null>(null);
   const [tried, setTried] = useState(false);
-  const canEdit = ["admin", "sales"].includes(session.user()?.role ?? "");
+  const canEdit = useCan("acquisition", "edit");
 
   const save = useMutation({
     mutationFn: (f: LeadForm) => api<Lead>(`/api/crm/leads/${id}`, { method: "PUT", body: JSON.stringify(leadBody(f)) }),

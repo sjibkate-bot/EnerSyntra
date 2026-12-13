@@ -6,7 +6,7 @@ import { api } from "./api";
 export type Stage = { key: string; label: string; probability: number; open: boolean };
 export type CrmMeta = {
   stages: Stage[];
-  sources: { key: string; label: string }[];
+  sources: { key: string; label: string; active: boolean }[];
   industries: string[];
   property_types: { key: string; label: string }[];
   states: string[];

@@ -20,12 +20,14 @@ from sqlalchemy.orm import Session
 from ..platform import db, files
 from ..platform.auth import Principal
 from ..platform.config import settings
-from .deps import current_user, require_roles, tenant_db
+from ..platform.access import allows
+from .deps import UserContext, require_access, signed_in, tenant_db, user_context
 
 router = APIRouter(prefix="/api", tags=["records"])
 Entity = Literal["lead", "opportunity"]
-EDITORS = ("admin", "sales")
-COMMENTERS = ("admin", "sales", "finance", "projects", "service")
+# Leads and opportunities both belong to Customer acquisition.
+VIEW = require_access("acquisition", "view")
+EDIT = require_access("acquisition", "edit")
 LINK_TTL = timedelta(minutes=10)
 # How a salesperson reached the customer; recorded on every contact entry.
 CONTACT_CHANNELS = {"call": "Phone call", "visit": "Site visit", "meeting": "Meeting", "whatsapp": "WhatsApp", "email": "Email"}
@@ -62,7 +64,7 @@ class CommentIn(BaseModel):
 
 
 @router.get("/records/{entity}/{entity_id}/activity")
-def activity(entity: Entity, entity_id: UUID, s: Session = Depends(tenant_db)) -> list[dict[str, Any]]:
+def activity(entity: Entity, entity_id: UUID, _: Principal = Depends(VIEW), s: Session = Depends(tenant_db)) -> list[dict[str, Any]]:
     _require_entity(s, entity, entity_id)
     out = []
     for src_type, src_id in _sources(s, entity, entity_id):
@@ -77,7 +79,7 @@ def activity(entity: Entity, entity_id: UUID, s: Session = Depends(tenant_db)) -
 
 
 @router.post("/records/{entity}/{entity_id}/comments", status_code=201)
-def add_comment(entity: Entity, entity_id: UUID, body: CommentIn, user: Principal = Depends(require_roles(*COMMENTERS)),
+def add_comment(entity: Entity, entity_id: UUID, body: CommentIn, user: Principal = Depends(VIEW),
                 s: Session = Depends(tenant_db)) -> dict[str, str]:
     _require_entity(s, entity, entity_id)
     if not body.body.strip():
@@ -95,13 +97,13 @@ def _attachment_json(r: Any, from_lead: bool) -> dict[str, Any]:
 
 
 @router.get("/files/categories")
-def categories(_: Principal = Depends(current_user)) -> list[dict[str, Any]]:
+def categories(_: Principal = Depends(signed_in)) -> list[dict[str, Any]]:
     return [{"key": k, "label": v["label"], "types": list(v["types"]), "max_mb": int(v["max_bytes"]) // files.MB}  # type: ignore[call-overload]
             for k, v in files.CATEGORIES.items()]
 
 
 @router.get("/records/{entity}/{entity_id}/attachments")
-def list_attachments(entity: Entity, entity_id: UUID, s: Session = Depends(tenant_db)) -> list[dict[str, Any]]:
+def list_attachments(entity: Entity, entity_id: UUID, _: Principal = Depends(VIEW), s: Session = Depends(tenant_db)) -> list[dict[str, Any]]:
     _require_entity(s, entity, entity_id)
     out = []
     for src_type, src_id in _sources(s, entity, entity_id):
@@ -115,7 +117,7 @@ def list_attachments(entity: Entity, entity_id: UUID, s: Session = Depends(tenan
 
 @router.post("/records/{entity}/{entity_id}/attachments", status_code=201)
 def upload(entity: Entity, entity_id: UUID, category: str = Form(...), file: UploadFile = File(...),
-           user: Principal = Depends(require_roles(*EDITORS)), s: Session = Depends(tenant_db)) -> dict[str, Any]:
+           user: Principal = Depends(EDIT), s: Session = Depends(tenant_db)) -> dict[str, Any]:
     _require_entity(s, entity, entity_id)
     name = (file.filename or "file").replace("/", "_").replace("\\", "_")[:200]
     try:
@@ -133,13 +135,14 @@ def upload(entity: Entity, entity_id: UUID, category: str = Form(...), file: Upl
 
 
 @router.delete("/attachments/{attachment_id}")
-def remove(attachment_id: UUID, user: Principal = Depends(require_roles(*EDITORS)), s: Session = Depends(tenant_db)) -> dict[str, str]:
+def remove(attachment_id: UUID, user: Principal = Depends(EDIT), ctx: UserContext = Depends(user_context),
+           s: Session = Depends(tenant_db)) -> dict[str, str]:
     r = s.execute(text("SELECT entity_type, entity_id, filename, uploaded_by FROM record_attachments "
                        "WHERE id = :i AND deleted_at IS NULL"), {"i": attachment_id}).first()
     if not r:
         raise HTTPException(404, "File not found.")
-    if r[3] != user.email and user.role != "admin":
-        raise HTTPException(403, "Only the person who uploaded a file, or an administrator, can remove it.")
+    if r[3] != user.email and not allows(ctx.levels, "acquisition", "manage"):
+        raise HTTPException(403, "Only the person who uploaded a file, or someone with Manage access, can remove it.")
     s.execute(text("UPDATE record_attachments SET deleted_at = now(), deleted_by = :u WHERE id = :i"),
               {"i": attachment_id, "u": user.email})
     log_activity(s, r[0], r[1], "file", f"Removed file: {r[2]}", user)
@@ -147,7 +150,7 @@ def remove(attachment_id: UUID, user: Principal = Depends(require_roles(*EDITORS
 
 
 @router.get("/attachments/{attachment_id}/link")
-def link(attachment_id: UUID, user: Principal = Depends(current_user), s: Session = Depends(tenant_db)) -> dict[str, str]:
+def link(attachment_id: UUID, user: Principal = Depends(VIEW), s: Session = Depends(tenant_db)) -> dict[str, str]:
     """A short-lived URL for viewing a file in the browser (image, video or PDF) without sending the login token."""
     if not s.execute(text("SELECT 1 FROM record_attachments WHERE id = :i AND deleted_at IS NULL"), {"i": attachment_id}).first():
         raise HTTPException(404, "File not found.")

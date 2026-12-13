@@ -155,7 +155,12 @@ USERS = [
     ("rahul@iniksa.com", "Rahul Menon", "sales"),
     ("kiran@iniksa.com", "Kiran Reddy", "sales"),
     ("vikram@iniksa.com", "Vikram Shekhawat", "sales"),
+    ("projects@iniksa.com", "Meera Kulkarni", "projects"),
+    ("service@iniksa.com", "Arjun Patil", "service"),
+    ("owner@iniksa.com", "Suresh Joshi", "viewer"),
 ]
+# Per-user exceptions to the role defaults: Vikram, a sales manager, also sees Finance.
+ACCESS_OVERRIDES = [("vikram@iniksa.com", "finance", "view")]
 
 
 def _extra_events() -> list:
@@ -199,6 +204,10 @@ def seed(admin_url: str, app_url: str, tenant_name: str = "Iniksa Demo EPC", use
         for email, name, role in users:
             s.execute(text("INSERT INTO users (tenant_id, email, full_name, role, password_hash) VALUES (:t, :e, :n, :r, :h)"),
                       {**p, "e": email, "n": name, "r": role, "h": hash_password(DEMO_PASSWORD)})
+        if users is USERS:
+            for email, module, level in ACCESS_OVERRIDES:
+                s.execute(text("INSERT INTO user_module_access (tenant_id, user_id, module, level) "
+                               "SELECT :t, id, :m, :l FROM users WHERE email = :e"), {**p, "e": email, "m": module, "l": level})
         s.execute(text("INSERT INTO companies (tenant_id, code, name, gstin) VALUES (:t, :c, :n, :g)"),
                   {**p, "c": t.COMPANY, "n": f"{tenant_name} Pvt Ltd", "g": "27AAGCI5501N1Z3"})
         for a in t.ACCOUNTS:

@@ -196,7 +196,7 @@ export function LeadFields({ f, setF, meta, errors = {}, autoFocus = false }: {
         <legend>Source and ownership</legend>
         <div className="form-grid">
           <Field label="Lead source" required error={errors.source} k="source">
-            <select {...input("source")}>{m?.sources.map((s) => <option key={s.key} value={s.key}>{s.label}</option>)}</select>
+            <select {...input("source")}>{m?.sources.filter((s) => s.active || s.key === f.source).map((s) => <option key={s.key} value={s.key}>{s.label}</option>)}</select>
           </Field>
           <Field label="Owner" required error={errors.owner} k="owner">
             <select {...input("owner")}>
