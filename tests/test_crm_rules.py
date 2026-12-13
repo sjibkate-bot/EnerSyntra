@@ -45,3 +45,8 @@ def test_size_tiers():
     assert segments.size_tier(Decimal("250")) == "mid"
     assert segments.size_tier(Decimal("1000")) == "large"
     assert segments.size_tier(None) is None
+
+
+def test_small_systems_round_to_half_kwp():
+    home = sizing.estimate(Decimal("4200"), Decimal("5"), Decimal("60"), "LT")
+    assert home.kwp == Decimal("3.50") and home.limited_by == "consumption"

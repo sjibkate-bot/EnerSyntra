@@ -9,7 +9,7 @@ from typing import Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
@@ -33,6 +33,11 @@ STATES = (
     "Andhra Pradesh", "Gujarat", "Karnataka", "Kerala", "Madhya Pradesh", "Maharashtra", "Rajasthan", "Tamil Nadu",
     "Telangana", "Uttar Pradesh",
 )
+RESIDENTIAL = "Residential"  # industry recorded for individual customers
+PROPERTY_TYPES = {
+    "independent_house": "Independent house", "villa": "Villa", "apartment": "Apartment or flat",
+    "farmhouse": "Farmhouse", "other": "Other residence",
+}
 GSTIN_RE = re.compile(r"^\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]$")
 NAME_SUFFIXES = re.compile(r"\b(private|pvt|limited|ltd|llp|co|company|inc)\b\.?", re.I)
 
@@ -61,6 +66,7 @@ def meta(s: Session = Depends(tenant_db)) -> dict[str, Any]:
                     "open": k in pipeline.OPEN_STAGES} for k in pipeline.ALL_STAGES],
         "sources": [{"key": k, "label": v} for k, v in SOURCES.items()],
         "industries": list(INDUSTRIES),
+        "property_types": [{"key": k, "label": v} for k, v in PROPERTY_TYPES.items()],
         "states": list(STATES),
         "lost_reasons": list(pipeline.LOST_REASONS),
         "size_tiers": [{"key": k, "label": label} for k, label, _lo, _hi in segments.SIZE_TIERS],
@@ -84,12 +90,15 @@ def estimate(body: EstimateIn, _: Principal = Depends(current_user)) -> dict[str
 
 @router.get("/duplicates")
 def duplicates(gstin: str | None = None, phone: str | None = None, email: str | None = None, company: str | None = None,
-               s: Session = Depends(tenant_db)) -> list[dict[str, Any]]:
-    """Existing customers and open leads that look like the same business."""
+               customer_type: str = "business", s: Session = Depends(tenant_db)) -> list[dict[str, Any]]:
+    """Existing customers and open leads that look like the same business or person.
+
+    Names are compared only for businesses: two people with the same name are common.
+    """
     g = (gstin or "").strip().upper() or None
     ph = norm_phone(phone)
     em = (email or "").strip().lower() or None
-    nm = norm_name(company) if company and len(company.strip()) >= 3 else None
+    nm = norm_name(company) if company and len(company.strip()) >= 3 and customer_type != "individual" else None
     if not any((g, ph, em, nm)):
         return []
     found: list[dict[str, Any]] = []
@@ -128,15 +137,17 @@ def duplicates(gstin: str | None = None, phone: str | None = None, email: str | 
 # ---- leads ----------------------------------------------------------------------------------------
 
 class LeadIn(BaseModel):
-    company_name: str = Field(min_length=2, max_length=200)
-    contact_name: str = Field(min_length=2, max_length=120)
+    customer_type: Literal["business", "individual"] = "business"
+    company_name: str = Field(min_length=2, max_length=200)  # the company, or the person's full name
+    property_type: Literal["independent_house", "villa", "apartment", "farmhouse", "other"] | None = None
+    contact_name: str | None = Field(default=None, max_length=120)
     designation: str | None = Field(default=None, max_length=120)
     phone: str | None = Field(default=None, max_length=30)
     email: str | None = Field(default=None, max_length=254)
     gstin: str | None = Field(default=None, max_length=15)
     city: str = Field(min_length=2, max_length=80)
-    state: str
-    industry: str
+    state: str = Field(min_length=2)
+    industry: str | None = None
     source: Literal["website", "referral", "channel_partner", "exhibition", "cold_call", "whatsapp", "existing_customer"]
     tariff_category: Literal["HT", "LT"] | None = None
     monthly_bill_inr: Decimal | None = Field(default=None, ge=0)
@@ -145,10 +156,29 @@ class LeadIn(BaseModel):
     owner: str = Field(min_length=2, max_length=120)
     notes: str = Field(default="", max_length=2000)
 
-    @field_validator("company_name", "contact_name", "city", "owner")
+    @field_validator("company_name", "city", "owner")
     @classmethod
     def _strip(cls, v: str) -> str:
         return v.strip()
+
+    @model_validator(mode="after")
+    def _by_customer_type(self) -> "LeadIn":
+        contact = (self.contact_name or "").strip()
+        if self.customer_type == "individual":
+            if not self.property_type:
+                raise ValueError("Choose the property type for an individual customer.")
+            self.industry = RESIDENTIAL
+            self.contact_name = contact or self.company_name
+        else:
+            if self.industry not in INDUSTRIES:
+                raise ValueError("Choose an industry from the list.")
+            if len(contact) < 2:
+                raise ValueError("Enter the contact person at the company.")
+            self.contact_name = contact
+            self.property_type = None
+        if not self.phone and not self.email:
+            raise ValueError("Add a phone number or an email address so the lead can be contacted.")
+        return self
 
     @field_validator("phone")
     @classmethod
@@ -183,7 +213,9 @@ class LeadIn(BaseModel):
 def _lead_json(r: Any) -> dict[str, Any]:
     m = r._mapping
     return {
-        "id": str(m["id"]), "company_name": m["company_name"], "contact_name": m["contact_name"],
+        "id": str(m["id"]), "customer_type": m["customer_type"], "property_type": m["property_type"],
+        "property_label": PROPERTY_TYPES.get(m["property_type"] or "", None),
+        "company_name": m["company_name"], "contact_name": m["contact_name"],
         "designation": m["designation"], "phone": m["phone"], "email": m["email"], "gstin": m["gstin"],
         "city": m["city"], "state": m["state"], "industry": m["industry"], "source": m["source"],
         "source_label": SOURCES[m["source"]], "tariff_category": m["tariff_category"],
@@ -195,7 +227,7 @@ def _lead_json(r: Any) -> dict[str, Any]:
     }
 
 
-LEAD_COLS = ("id, company_name, contact_name, designation, phone, email, gstin, city, state, industry, source, "
+LEAD_COLS = ("id, customer_type, property_type, company_name, contact_name, designation, phone, email, gstin, city, state, industry, source, "
              "tariff_category, monthly_bill_inr, sanctioned_load_kva, roof_area_sqm, estimated_kwp, notes, owner, "
              "status, disqualify_reason, opportunity_id, created_by, created_at")
 
@@ -220,17 +252,13 @@ def _get_lead(s: Session, lead_id: UUID, lock: bool = False) -> Any:
 
 @router.post("/leads", status_code=201)
 def create_lead(body: LeadIn, user: Principal = Depends(require_roles(*SELLERS)), s: Session = Depends(tenant_db)) -> dict[str, Any]:
-    if not body.phone and not body.email:
-        raise HTTPException(422, "Add a phone number or an email address so the lead can be contacted.")
-    if body.industry not in INDUSTRIES:
-        raise HTTPException(422, "Choose an industry from the list.")
     est = sizing.estimate(body.monthly_bill_inr, body.sanctioned_load_kva, body.roof_area_sqm, body.tariff_category)
     new_id: UUID = s.execute(text(
-        "INSERT INTO leads (tenant_id, company_name, contact_name, designation, phone, email, gstin, city, state, industry, "
-        "source, tariff_category, monthly_bill_inr, sanctioned_load_kva, roof_area_sqm, estimated_kwp, notes, owner, created_by) "
-        "VALUES (current_setting('app.tenant_id')::uuid, :company, :contact, :desig, :phone, :email, :gstin, :city, :state, "
-        ":industry, :source, :tariff, :bill, :load, :roof, :kwp, :notes, :owner, :by) RETURNING id"),
-        {"company": body.company_name, "contact": body.contact_name, "desig": body.designation, "phone": body.phone,
+        "INSERT INTO leads (tenant_id, customer_type, property_type, company_name, contact_name, designation, phone, email, gstin, "
+        "city, state, industry, source, tariff_category, monthly_bill_inr, sanctioned_load_kva, roof_area_sqm, estimated_kwp, notes, "
+        "owner, created_by) VALUES (current_setting('app.tenant_id')::uuid, :ctype, :ptype, :company, :contact, :desig, :phone, "
+        ":email, :gstin, :city, :state, :industry, :source, :tariff, :bill, :load, :roof, :kwp, :notes, :owner, :by) RETURNING id"),
+        {"ctype": body.customer_type, "ptype": body.property_type, "company": body.company_name, "contact": body.contact_name, "desig": body.designation, "phone": body.phone,
          "email": body.email, "gstin": body.gstin, "city": body.city, "state": body.state, "industry": body.industry,
          "source": body.source, "tariff": body.tariff_category, "bill": body.monthly_bill_inr, "load": body.sanctioned_load_kva,
          "roof": body.roof_area_sqm, "kwp": est.kwp, "notes": body.notes, "owner": body.owner, "by": user.email}).scalar_one()
@@ -238,7 +266,7 @@ def create_lead(body: LeadIn, user: Principal = Depends(require_roles(*SELLERS))
 
 
 LEAD_FIELD_LABELS = {
-    "company_name": "Company", "contact_name": "Contact", "designation": "Designation", "phone": "Phone", "email": "Email",
+    "customer_type": "Customer type", "property_type": "Property", "company_name": "Name", "contact_name": "Contact", "designation": "Designation", "phone": "Phone", "email": "Email",
     "gstin": "GSTIN", "city": "City", "state": "State", "industry": "Industry", "source": "Source",
     "tariff_category": "Connection", "monthly_bill_inr": "Monthly bill", "sanctioned_load_kva": "Sanctioned load",
     "roof_area_sqm": "Roof area", "owner": "Owner", "notes": "Notes",
@@ -277,17 +305,13 @@ def update_lead(lead_id: UUID, body: LeadIn, user: Principal = Depends(require_r
     lead = _get_lead(s, lead_id, lock=True)
     if lead.status not in ("new", "contacted"):
         raise HTTPException(409, f"This lead is {lead.status}; edit the opportunity or customer instead.")
-    if not body.phone and not body.email:
-        raise HTTPException(422, "Add a phone number or an email address so the lead can be contacted.")
-    if body.industry not in INDUSTRIES:
-        raise HTTPException(422, "Choose an industry from the list.")
     new = body.model_dump()
     changes = _changes(dict(lead._mapping), new, LEAD_FIELD_LABELS)
     if not changes:
         return _lead_json(lead)
     est = sizing.estimate(body.monthly_bill_inr, body.sanctioned_load_kva, body.roof_area_sqm, body.tariff_category)
     s.execute(text(
-        "UPDATE leads SET company_name = :company_name, contact_name = :contact_name, designation = :designation, phone = :phone, "
+        "UPDATE leads SET customer_type = :customer_type, property_type = :property_type, company_name = :company_name, contact_name = :contact_name, designation = :designation, phone = :phone, "
         "email = :email, gstin = :gstin, city = :city, state = :state, industry = :industry, source = :source, "
         "tariff_category = :tariff_category, monthly_bill_inr = :monthly_bill_inr, sanctioned_load_kva = :sanctioned_load_kva, "
         "roof_area_sqm = :roof_area_sqm, estimated_kwp = :kwp, owner = :owner, notes = :notes, updated_at = now() WHERE id = :id"),
@@ -342,11 +366,11 @@ def qualify(lead_id: UUID, body: QualifyIn, user: Principal = Depends(require_ro
     else:
         party_id = s.execute(text(
             "INSERT INTO parties (tenant_id, name, gstin, city, state, segment, tariff_category, sanctioned_load_kva, "
-            "monthly_bill_inr, phone, email, contact_name) VALUES (current_setting('app.tenant_id')::uuid, :n, :g, :c, :st, "
-            ":seg, :t, :l, :b, :ph, :em, :cn) RETURNING id"),
+            "monthly_bill_inr, phone, email, contact_name, customer_type, property_type) VALUES "
+            "(current_setting('app.tenant_id')::uuid, :n, :g, :c, :st, :seg, :t, :l, :b, :ph, :em, :cn, :ct, :pt) RETURNING id"),
             {"n": lead.company_name, "g": lead.gstin, "c": lead.city, "st": lead.state, "seg": lead.industry,
              "t": lead.tariff_category, "l": lead.sanctioned_load_kva, "b": lead.monthly_bill_inr, "ph": lead.phone,
-             "em": lead.email, "cn": lead.contact_name}).scalar_one()
+             "em": lead.email, "cn": lead.contact_name, "ct": lead.customer_type, "pt": lead.property_type}).scalar_one()
     value = body.value_inr or (body.capacity_kwp * sizing.INDICATIVE_COST_INR_PER_KWP)
     owner = body.owner or lead.owner
     opp_id: UUID = s.execute(text(

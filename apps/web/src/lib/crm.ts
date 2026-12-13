@@ -8,6 +8,7 @@ export type CrmMeta = {
   stages: Stage[];
   sources: { key: string; label: string }[];
   industries: string[];
+  property_types: { key: string; label: string }[];
   states: string[];
   lost_reasons: string[];
   size_tiers: { key: string; label: string }[];
@@ -16,6 +17,9 @@ export type CrmMeta = {
 
 export type Lead = {
   id: string;
+  customer_type: "business" | "individual";
+  property_type: string | null;
+  property_label: string | null;
   company_name: string;
   contact_name: string;
   designation: string | null;

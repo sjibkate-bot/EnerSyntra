@@ -514,3 +514,11 @@ table.data td .note { font-style: italic; }
 @media (max-width: 640px) {
   .facts-3 { grid-template-columns: 1fr 1fr; }
 }
+
+/* required fields and validation */
+.req { color: var(--critical); font-weight: 700; }
+.req-either { color: var(--slate); font-weight: 400; font-size: var(--t-xs); }
+.form-legend { font-size: var(--t-xs); color: var(--slate); margin: -4px 0 -4px; }
+.field-error { font-size: var(--t-xs); color: var(--critical); font-weight: 600; }
+.field.has-error input, .field.has-error select, .field.has-error textarea { border-color: var(--critical); background: #fffafa; }
+.field.has-error input:focus, .field.has-error select:focus { outline-color: var(--critical-wash); }

@@ -50,8 +50,9 @@ class SizeEstimate:
 
 
 def _round5(v: Decimal) -> Decimal:
-    """Round to the nearest 5 kWp, as systems are quoted."""
-    return ((v / 5).quantize(Decimal("1"), rounding=ROUND_HALF_UP) * 5).quantize(Decimal("0.01"))
+    """Round as systems are quoted: to 0.5 kWp for homes and small sites (under 20 kWp), else to 5 kWp."""
+    step = Decimal("0.5") if v < 20 else Decimal("5")
+    return ((v / step).quantize(Decimal("1"), rounding=ROUND_HALF_UP) * step).quantize(Decimal("0.01"))
 
 
 def estimate(monthly_bill_inr: Decimal | None, sanctioned_load_kva: Decimal | None, roof_area_sqm: Decimal | None,

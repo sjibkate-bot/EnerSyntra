@@ -5,7 +5,7 @@ import { SeverityIcon } from "../../components/Brand";
 import { ApiError, api, session } from "../../lib/api";
 import { Duplicate, Estimate, Lead, limitLabel, useDebounced, useMeta } from "../../lib/crm";
 import { inrCompact, kwp } from "../../lib/format";
-import { EMPTY_LEAD, LeadFields, LeadForm, leadBody, num } from "../../components/LeadFields";
+import { EMPTY_LEAD, LeadErrors, LeadFields, LeadForm, focusFirstError, leadBody, num, validateLead } from "../../components/LeadFields";
 
 
 export default function LeadCapture() {
@@ -15,6 +15,8 @@ export default function LeadCapture() {
   const me = session.user();
   const [f, setF] = useState<LeadForm>({ ...EMPTY_LEAD, owner: me?.role === "sales" ? me.name : "" });
   const [error, setError] = useState<string | null>(null);
+  const [tried, setTried] = useState(false); // show field errors only after the first save attempt
+  const errors: LeadErrors = tried ? validateLead(f) : {};
 
   // Live size estimate from the energy profile.
   const energy = useDebounced({ b: num(f.monthly_bill_inr), l: num(f.sanctioned_load_kva), r: num(f.roof_area_sqm), t: f.tariff_category });
@@ -28,8 +30,13 @@ export default function LeadCapture() {
   });
 
   // Live duplicate check on identity fields.
-  const identity = useDebounced({ gstin: f.gstin.trim(), phone: f.phone.trim(), email: f.email.trim(), company: f.company_name.trim() }, 500);
-  const dupParams = useMemo(() => new URLSearchParams(Object.entries(identity).filter(([, v]) => v.length >= 3)).toString(), [identity]);
+  const identity = useDebounced({ gstin: f.gstin.trim(), phone: f.phone.trim(), email: f.email.trim(), company: f.company_name.trim(),
+                                  customer_type: f.customer_type }, 500);
+  const dupParams = useMemo(() => {
+    const { customer_type, ...keys } = identity;
+    const filled = Object.entries(keys).filter(([, v]) => v.length >= 3);
+    return filled.length ? new URLSearchParams([...filled, ["customer_type", customer_type]]).toString() : "";
+  }, [identity]);
   const dups = useQuery({
     queryKey: ["dups", dupParams],
     queryFn: () => api<Duplicate[]>(`/api/crm/duplicates?${dupParams}`),
@@ -51,7 +58,14 @@ export default function LeadCapture() {
   function submit(e: FormEvent) {
     e.preventDefault();
     setError(null);
-    if (!f.phone.trim() && !f.email.trim()) return setError("Add a phone number or an email address so the lead can be contacted.");
+    setTried(true);
+    const found = validateLead(f);
+    const n = Object.keys(found).length;
+    if (n) {
+      setError(`The lead was not saved. Complete the ${n === 1 ? "highlighted field" : `${n} highlighted fields`} first.`);
+      focusFirstError(found);
+      return;
+    }
     save.mutate();
   }
 
@@ -70,7 +84,8 @@ export default function LeadCapture() {
 
       <form className="capture" onSubmit={submit} noValidate>
         <div className="capture-main">
-          <LeadFields f={f} setF={setF} meta={meta.data} autoFocus />
+          <p className="form-legend"><span className="req">*</span> Required</p>
+          <LeadFields f={f} setF={setF} meta={meta.data} errors={errors} autoFocus />
 
           {error && <div className="form-error" role="alert">{error}</div>}
           <div className="form-actions">

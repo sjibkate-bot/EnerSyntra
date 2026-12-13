@@ -2,7 +2,7 @@ import { FormEvent, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CheckIcon } from "../../components/Brand";
-import { LeadFields, LeadForm, leadBody, leadToForm } from "../../components/LeadFields";
+import { LeadFields, LeadForm, focusFirstError, leadBody, leadToForm, validateLead } from "../../components/LeadFields";
 import { RecordActivity } from "../../components/RecordActivity";
 import { RecordFiles } from "../../components/RecordFiles";
 import { ApiError, api, session } from "../../lib/api";
@@ -23,6 +23,7 @@ export default function LeadDetail() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [dialog, setDialog] = useState<"qualify" | "disqualify" | null>(null);
+  const [tried, setTried] = useState(false);
   const canEdit = ["admin", "sales"].includes(session.user()?.role ?? "");
 
   const save = useMutation({
@@ -46,7 +47,16 @@ export default function LeadDetail() {
   function submit(e: FormEvent) {
     e.preventDefault();
     setError(null);
-    if (editing) save.mutate(editing);
+    if (!editing) return;
+    setTried(true);
+    const found = validateLead(editing);
+    const n = Object.keys(found).length;
+    if (n) {
+      setError(`The changes were not saved. Complete the ${n === 1 ? "highlighted field" : `${n} highlighted fields`} first.`);
+      focusFirstError(found);
+      return;
+    }
+    save.mutate(editing);
   }
 
   return (
@@ -55,11 +65,11 @@ export default function LeadDetail() {
       <div className="page-head">
         <div>
           <h1>{l.company_name} <span className={`pill ${statusPill[l.status]}`}>{statusLabel[l.status]}</span></h1>
-          <p>{l.industry} · {l.city}, {l.state} · {source} · received {date(l.created_at)}</p>
+          <p>{l.customer_type === "individual" ? `Individual · ${l.property_label ?? "Residence"}` : l.industry} · {l.city}, {l.state} · {source} · received {date(l.created_at)}</p>
         </div>
         <div className="head-actions">
           {l.opportunity_id && <Link className="btn btn-primary" to={`/app/crm/opportunities/${l.opportunity_id}`}>Open opportunity</Link>}
-          {canEdit && open && !editing && <button className="btn btn-ghost" onClick={() => { setNotice(null); setEditing(leadToForm(l)); }}>Edit details</button>}
+          {canEdit && open && !editing && <button className="btn btn-ghost" onClick={() => { setNotice(null); setTried(false); setEditing(leadToForm(l)); }}>Edit details</button>}
           {canEdit && open && <button className="btn btn-primary" onClick={() => setDialog("qualify")}>Qualify</button>}
           {canEdit && open && <button className="btn btn-quiet" onClick={() => setDialog("disqualify")}>Disqualify</button>}
         </div>
@@ -72,7 +82,9 @@ export default function LeadDetail() {
         <div className="record-main">
           {editing ? (
             <form className="capture-main" onSubmit={submit} noValidate>
-              <LeadFields f={editing} setF={(u) => setEditing((p) => (p ? u(p) : p))} meta={meta.data} />
+              <p className="form-legend"><span className="req">*</span> Required</p>
+              <LeadFields f={editing} setF={(u) => setEditing((p) => (p ? u(p) : p))} meta={meta.data}
+                          errors={tried ? validateLead(editing) : {}} />
               {error && <div className="form-error" role="alert">{error}</div>}
               <div className="form-actions">
                 <button className="btn btn-primary" type="submit" disabled={save.isPending}>{save.isPending ? "Saving…" : "Save changes"}</button>
@@ -84,7 +96,8 @@ export default function LeadDetail() {
               <div className="panel-head"><h2 id="lead-details">Details</h2></div>
               <div className="panel-body">
                 <dl className="facts facts-3">
-                  <Fact k="Contact" v={`${l.contact_name}${l.designation ? `, ${l.designation}` : ""}`} />
+                  {l.customer_type === "business" && <Fact k="Contact" v={`${l.contact_name}${l.designation ? `, ${l.designation}` : ""}`} />}
+                  {l.customer_type === "individual" && <Fact k="Property" v={l.property_label} />}
                   <Fact k="Phone" v={l.phone} />
                   <Fact k="Email" v={l.email} />
                   <Fact k="GSTIN" v={l.gstin} />
