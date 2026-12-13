@@ -44,7 +44,8 @@ def test_dashboard_figures(client):
 def test_trial_balance_balances(client):
     tb = client.get("/api/finance/trial-balance", headers=login(client)).json()
     assert tb["total"] == "0.00"
-    assert {r["account"]: r["balance"] for r in tb["rows"]}["110100"] == "3485980.00"
+    # Golden scenario and extra events (34,85,980) plus the demo finance story's receipts and payments.
+    assert {r["account"]: r["balance"] for r in tb["rows"]}["110100"] == "7036480.00"
 
 
 # ---- tenant isolation (row-level security) ------------------------------------------------

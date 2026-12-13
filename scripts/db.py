@@ -22,6 +22,7 @@ from sqlalchemy.engine import make_url
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from enersynvra.platform import db  # noqa: E402
 from enersynvra.platform.auth import hash_password  # noqa: E402
@@ -328,6 +329,9 @@ def seed(admin_url: str, app_url: str, tenant_name: str = "Iniksa Demo EPC", use
         engine = PostingEngine(t.chart(), t.rule_book(), ledger=PostgresLedger(s, tid, t.COMPANY))
         for event in t.golden_scenario() + _extra_events():
             engine.post(event, by="finance@iniksa.com")
+        if users is USERS:
+            from demo_finance import seed_finance  # noqa: E402  (same folder as this script)
+            seed_finance(s, engine)
         tb = engine.ledger.trial_balance(t.COMPANY)
         assert sum(tb.values(), Decimal(0)) == 0, "seeded ledger does not balance"
     print(f"seeded tenant '{tenant_name}' ({tid}); sign in as {DEMO_EMAIL} / {DEMO_PASSWORD}")

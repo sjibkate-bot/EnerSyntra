@@ -10,9 +10,9 @@ const BUDGET = "#9aa8a1";
 const CRITICAL = "#c6342c";
 
 /** A tooltip anchored at a point given as a percentage of the chart's width and height. */
-type Tip = { xPct: number; yPct: number; title: string; lines: string[] } | null;
+export type Tip = { xPct: number; yPct: number; title: string; lines: string[] } | null;
 
-function Tooltip({ tip }: { tip: Tip }) {
+export function Tooltip({ tip }: { tip: Tip }) {
   if (!tip) return null;
   return (
     <div className="tooltip" style={{ left: `${tip.xPct}%`, top: `${tip.yPct}%` }} role="status">

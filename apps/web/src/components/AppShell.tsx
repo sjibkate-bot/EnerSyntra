@@ -16,7 +16,7 @@ const MODULES: NavItem[] = [
   { key: "projects", no: "05", label: "Project execution", to: "/app/projects" },
   { key: "energy", no: "06", label: "Energy intelligence", to: "/app/energy", tag: "Preview" },
   { key: "assets", no: "07", label: "Asset lifecycle", to: "/app/module/assets", tag: "R2" },
-  { key: "finance", no: "08", label: "Business intelligence", to: "/app/finance" },
+  { key: "finance", no: "08", label: "Business intelligence", to: "/app/insights" },
 ];
 
 export default function AppShell() {
@@ -37,7 +37,10 @@ export default function AppShell() {
   if (user.must_change_password) return <ChangePassword forced onSignOut={signOut} />;
 
   const initials = user.name.split(" ").map((p) => p[0]).slice(0, 2).join("");
-  const visible = MODULES.filter((m) => allows(user, m.key, "view"));
+  // Business intelligence shows whatever the role can see, so it is listed for anyone with sales, projects or finance.
+  const visible = MODULES.filter((m) => m.no === "08"
+    ? (["acquisition", "projects", "finance"] as ModuleKey[]).some((k) => allows(user, k, "view"))
+    : allows(user, m.key, "view"));
 
   return (
     <div className="shell">
@@ -54,9 +57,18 @@ export default function AppShell() {
             <NavLink key={m.to} to={m.to}>
               <span className="no">{m.no}</span>
               <span>{m.label}</span>
-              {m.tag ? <span className="tag">{m.tag}</span> : user.access[m.key] === "view" && <span className="tag">View only</span>}
+              {m.tag ? <span className="tag">{m.tag}</span> : m.no !== "08" && user.access[m.key] === "view" && <span className="tag">View only</span>}
             </NavLink>
           ))}
+          {allows(user, "finance", "view") && (
+            <>
+              <div className="nav-group">Back office</div>
+              <NavLink to="/app/finance">
+                <span className="no" aria-hidden="true">₹</span><span>Finance</span>
+                {user.access.finance === "view" && <span className="tag">View only</span>}
+              </NavLink>
+            </>
+          )}
           {user.is_admin && (
             <>
               <div className="nav-group">Administration</div>

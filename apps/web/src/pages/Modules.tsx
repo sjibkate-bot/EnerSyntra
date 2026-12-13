@@ -1,10 +1,9 @@
-import { Fragment, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useParams } from "react-router-dom";
-import { CheckIcon, SeverityIcon } from "../components/Brand";
+import { SeverityIcon } from "../components/Brand";
 import { api } from "../lib/api";
-import { ago, date, dayMonth, eventLabel, inr, inr2, inrCompact, kwp, pct, stageLabel } from "../lib/format";
-import type { Alert, Journal, Project, TrialBalance } from "../lib/types";
+import { ago, date, inrCompact, kwp, pct, stageLabel } from "../lib/format";
+import type { Alert, Project } from "../lib/types";
 import { LoadError, Loading } from "./Dashboard";
 
 export function Projects() {
@@ -49,97 +48,6 @@ export function Projects() {
           </table>
         </div>
       </section>
-    </div>
-  );
-}
-
-export function Finance() {
-  const tb = useQuery({ queryKey: ["tb"], queryFn: () => api<TrialBalance>("/api/finance/trial-balance") });
-  const js = useQuery({ queryKey: ["journals"], queryFn: () => api<Journal[]>("/api/finance/journals?limit=100") });
-  const [open, setOpen] = useState<string | null>(null);
-  if (tb.isLoading || js.isLoading) return <Loading />;
-  if (tb.error || js.error || !tb.data || !js.data) return <LoadError message={((tb.error ?? js.error) as Error)?.message ?? ""} />;
-  const balanced = Number(tb.data.total) === 0;
-  const debit = tb.data.rows.reduce((s, r) => s + Math.max(Number(r.balance), 0), 0);
-  const credit = tb.data.rows.reduce((s, r) => s + Math.max(-Number(r.balance), 0), 0);
-
-  return (
-    <div className="page">
-      <div className="page-head">
-        <div>
-          <h1>Business intelligence: ledger</h1>
-          <p>Every journal below was produced by the posting engine from a business event, through an approved rule.</p>
-        </div>
-        {balanced && <span className="status-ok"><CheckIcon />Trial balance agrees</span>}
-      </div>
-
-      <div className="grid-2 even" style={{ marginTop: 0 }}>
-        <section className="panel" aria-labelledby="tb-h">
-          <div className="panel-head"><h2 id="tb-h">Trial balance, {tb.data.company}</h2></div>
-          <div className="panel-body table-wrap">
-            <table className="data">
-              <thead><tr><th>Account</th><th className="r">Debit</th><th className="r">Credit</th></tr></thead>
-              <tbody>
-                {tb.data.rows.map((r) => {
-                  const b = Number(r.balance);
-                  return (
-                    <tr key={r.account}>
-                      <td>{r.name}<span className="sub">{r.account}</span></td>
-                      <td className="r">{b > 0 ? inr2(b) : b === 0 ? <span className="sub">settled</span> : ""}</td>
-                      <td className="r">{b < 0 ? inr2(-b) : ""}</td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-              <tfoot><tr><td>Total</td><td className="r">{inr2(debit)}</td><td className="r">{inr2(credit)}</td></tr></tfoot>
-            </table>
-          </div>
-        </section>
-
-        <section className="panel" aria-labelledby="j-h">
-          <div className="panel-head"><h2 id="j-h">Journals</h2><span className="aside">{js.data.length} posted, newest first</span></div>
-          <div className="panel-body table-wrap">
-            <table className="data">
-              <thead><tr><th>Journal</th><th>Date</th><th className="r">Amount</th></tr></thead>
-              <tbody>
-                {js.data.map((j) => (
-                  <Fragment key={j.journal_id}>
-                    <tr>
-                      <td>
-                        <button className="link-btn" style={{ padding: 0, color: "var(--ink)", textDecoration: "none", fontWeight: 600, textAlign: "left" }}
-                                aria-expanded={open === j.journal_id} onClick={() => setOpen(open === j.journal_id ? null : j.journal_id)}>
-                          {open === j.journal_id ? "▾" : "▸"} {eventLabel(j.event_type)}
-                        </button>
-                        <span className="sub">{j.journal_id} · {j.source_document} · rule {j.rule}</span>
-                      </td>
-                      <td className="nowrap">{dayMonth(j.date)}</td>
-                      <td className="r">{inr(j.total)}</td>
-                    </tr>
-                    {open === j.journal_id && (
-                      <tr>
-                        <td colSpan={3} style={{ background: "var(--mist)" }}>
-                          <table className="lines">
-                            <colgroup><col /><col style={{ width: "22%" }} /><col style={{ width: "22%" }} /></colgroup>
-                            <tbody>
-                              {j.lines.map((l) => (
-                                <tr key={l.line}>
-                                  <td>{l.account} {l.account_name}{l.dimensions.project ? ` · ${l.dimensions.project}` : ""}</td>
-                                  <td className="r">{l.side === "debit" ? inr2(l.amount) : ""}</td>
-                                  <td className="r">{l.side === "credit" ? inr2(l.amount) : ""}</td>
-                                </tr>
-                              ))}
-                            </tbody>
-                          </table>
-                        </td>
-                      </tr>
-                    )}
-                  </Fragment>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </section>
-      </div>
     </div>
   );
 }

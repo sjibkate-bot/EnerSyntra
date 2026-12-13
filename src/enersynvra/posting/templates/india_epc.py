@@ -94,6 +94,13 @@ def rules() -> list[PostingRule]:
             RuleLine(CR, _fixed("240200"), "tds", "TDS deducted"),
             RuleLine(CR, _fixed("210100"), "payable", "Vendor payable"),
         ], description="Vendor bill matched to receipt; TDS line drops out when zero"),
+        _rule("AP-BILL-SERVICE", "VENDOR_BILL_POSTED", [
+            RuleLine(DR, _fixed("131000"), "goods", "Subcontract work to project"),
+            RuleLine(DR, _fixed("140100"), "input_gst", "Input GST"),
+            RuleLine(CR, _fixed("240200"), "tds", "TDS deducted"),
+            RuleLine(CR, _fixed("210100"), "payable", "Vendor payable"),
+        ], selectors={"bill_type": "SERVICE"}, required_dimensions=frozenset({"project"}),
+            description="Subcontractor or service bill charged straight to the project"),
         _rule("AP-PAYMENT", "SUPPLIER_PAYMENT", [
             RuleLine(DR, _fixed("210100"), "amount", "Settle payable"),
             RuleLine(CR, BANK, "amount", "Paid"),

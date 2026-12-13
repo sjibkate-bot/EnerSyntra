@@ -16,7 +16,9 @@ import RoleEditor from "./pages/settings/RoleEditor";
 import Dashboard from "./pages/Dashboard";
 import Landing from "./pages/Landing";
 import Login from "./pages/Login";
-import { Energy, Finance, Planned, Projects } from "./pages/Modules";
+import { Energy, Planned, Projects } from "./pages/Modules";
+import { FinanceBooks, FinanceOverview, FinancePayables, FinanceProfitLoss, FinanceReceivables } from "./pages/finance/FinancePages";
+import Insights from "./pages/Insights";
 import LeadCapture from "./pages/crm/LeadCapture";
 import Leads from "./pages/crm/Leads";
 import Pipeline from "./pages/crm/Pipeline";
@@ -42,7 +44,12 @@ createRoot(document.getElementById("root")!).render(
             <Route path="crm/opportunities/:id" element={<RequireModule module="acquisition"><OpportunityDetail /></RequireModule>} />
             <Route path="crm/segments" element={<RequireModule module="acquisition"><Segments /></RequireModule>} />
             <Route path="projects" element={<RequireModule module="projects"><Projects /></RequireModule>} />
-            <Route path="finance" element={<RequireModule module="finance"><Finance /></RequireModule>} />
+            <Route path="finance" element={<RequireModule module="finance"><FinanceOverview /></RequireModule>} />
+            <Route path="finance/receivables" element={<RequireModule module="finance"><FinanceReceivables /></RequireModule>} />
+            <Route path="finance/payables" element={<RequireModule module="finance"><FinancePayables /></RequireModule>} />
+            <Route path="finance/profit-and-loss" element={<RequireModule module="finance"><FinanceProfitLoss /></RequireModule>} />
+            <Route path="finance/books" element={<RequireModule module="finance"><FinanceBooks /></RequireModule>} />
+            <Route path="insights" element={<Insights />} />
             <Route path="energy" element={<RequireModule module="energy"><Energy /></RequireModule>} />
             <Route path="module/:slug" element={<Planned />} />
             <Route path="account" element={<ChangePassword />} />

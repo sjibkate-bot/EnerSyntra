@@ -1,0 +1,315 @@
+"""Finance documents: what an EPC bills, collects, owes and pays.
+
+Each document posts exactly one journal through the posting engine; the event key is
+the document id, so a retried request can never post twice. Payments and advances are
+allocated to invoices and bills, and what is still owed is the document total less its
+allocations. Nothing here writes ledger lines directly: the posting rules decide the
+accounts, so the books follow the company's approved rules.
+
+Amounts are Decimal rupees, rounded half-up to paise. GST rates are entered per document
+and must be confirmed by the company's CA; this module does not decide tax treatment.
+"""
+
+from __future__ import annotations
+
+import uuid
+from dataclasses import dataclass
+from datetime import date, timedelta
+from decimal import Decimal
+from typing import Any
+
+from sqlalchemy import text
+from sqlalchemy.orm import Session
+
+from ..posting.engine import PostingEngine
+from ..posting.errors import PostingError
+from ..posting.money import fmt, to_money
+from ..posting.models import PostingEvent
+
+COMPANY = "IN01"
+BANK = {"bank_account": "110100"}
+PREFIX = {"customer_invoice": "INV", "customer_receipt": "RCPT", "customer_advance": "RCPT",
+          "vendor_bill": "BILL", "supplier_payment": "PAY", "advance_applied": "ADJ"}
+ZERO = Decimal("0.00")
+
+
+class FinanceError(Exception):
+    """A request the books cannot accept, with a message for the person who made it."""
+
+    def __init__(self, message: str, status: int = 422) -> None:
+        super().__init__(message)
+        self.message, self.status = message, status
+
+
+def money(v: Decimal | int | str | float) -> Decimal:
+    return to_money(str(v) if isinstance(v, float) else v)
+
+
+def gst_on(taxable: Decimal, rate: Decimal) -> Decimal:
+    return money(taxable * rate / Decimal(100))
+
+
+def next_number(s: Session, prefix: str) -> str:
+    n: Any = s.execute(text(
+        "INSERT INTO document_counters (tenant_id, prefix, last_no) VALUES (current_setting('app.tenant_id')::uuid, :p, 1) "
+        "ON CONFLICT (tenant_id, prefix) DO UPDATE SET last_no = document_counters.last_no + 1 RETURNING last_no"),
+        {"p": prefix}).scalar_one()
+    return f"{prefix}-{int(n):04d}"
+
+
+def bump_counter(s: Session, prefix: str, at_least: int) -> None:
+    """Keep numbering above documents created outside this module (seed data, imports)."""
+    s.execute(text(
+        "INSERT INTO document_counters (tenant_id, prefix, last_no) VALUES (current_setting('app.tenant_id')::uuid, :p, :n) "
+        "ON CONFLICT (tenant_id, prefix) DO UPDATE SET last_no = GREATEST(document_counters.last_no, EXCLUDED.last_no)"),
+        {"p": prefix, "n": at_least})
+
+
+@dataclass
+class Poster:
+    """Posts events through the engine as one user, turning engine errors into readable ones."""
+    engine: PostingEngine
+    by: str
+
+    def post(self, key: str, event_type: str, on: date, doc: str, amounts: dict[str, Decimal],
+             attributes: dict[str, str] | None = None, dimensions: dict[str, str] | None = None) -> str:
+        event = PostingEvent.of(key, COMPANY, event_type, on, doc, amounts, attributes, dimensions)
+        try:
+            result = self.engine.post(event, by=self.by)
+        except PostingError as err:
+            raise FinanceError(f"The books could not accept this: {err.message}") from None
+        if result.journal is None:
+            raise FinanceError("The posting rules produced no journal for this document.")
+        return result.journal.journal_id
+
+
+def _insert(s: Session, doc_id: str, doc_type: str, number: str, on: date, *, total: Decimal, journal_id: str, by: str,
+            due: date | None = None, party_id: Any = None, vendor_id: Any = None, project: str | None = None,
+            bill_kind: str | None = None, description: str = "", reference: str = "",
+            taxable: Decimal = ZERO, gst: Decimal = ZERO, tds: Decimal = ZERO) -> None:
+    s.execute(text(
+        "INSERT INTO finance_documents (id, tenant_id, company, doc_type, number, doc_date, due_date, party_id, vendor_id, "
+        "project_code, bill_kind, description, reference, taxable, gst, tds, total, journal_id, created_by) VALUES "
+        "(:id, current_setting('app.tenant_id')::uuid, :co, :t, :n, :d, :due, :p, :v, :prj, :bk, :desc, :ref, :tx, :g, :tds, :tot, :j, :by)"),
+        {"id": doc_id, "co": COMPANY, "t": doc_type, "n": number, "d": on, "due": due, "p": party_id, "v": vendor_id,
+         "prj": project, "bk": bill_kind, "desc": description, "ref": reference, "tx": taxable, "g": gst, "tds": tds,
+         "tot": total, "j": journal_id, "by": by})
+
+
+def _allocate(s: Session, payment_id: str, target_id: str, amount: Decimal, journal_id: str | None = None) -> None:
+    s.execute(text(
+        "INSERT INTO finance_allocations (tenant_id, payment_id, target_id, amount, journal_id) "
+        "VALUES (current_setting('app.tenant_id')::uuid, :p, :t, :a, :j)"),
+        {"p": payment_id, "t": target_id, "a": amount, "j": journal_id})
+
+
+def _lock(s: Session, *doc_ids: Any) -> None:
+    """Serialise payments against the same documents. Documents are immutable, so the app has no
+    UPDATE right to lock their rows; a transaction-scoped advisory lock does the same job."""
+    for i in sorted(str(x) for x in doc_ids):
+        s.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))"), {"k": f"finance-doc:{i}"})
+
+
+def outstanding(s: Session, doc_id: Any) -> Decimal:
+    row = s.execute(text(
+        "SELECT d.total - COALESCE((SELECT SUM(amount) FROM finance_allocations a WHERE a.target_id = d.id), 0) "
+        "FROM finance_documents d WHERE d.id = :i"), {"i": doc_id}).scalar_one_or_none()
+    return money(row) if row is not None else ZERO
+
+
+def unapplied(s: Session, payment_id: Any) -> Decimal:
+    """What is left of an advance after it has been applied to invoices."""
+    return outstanding_payment(s, payment_id)
+
+
+def outstanding_payment(s: Session, payment_id: Any) -> Decimal:
+    row = s.execute(text(
+        "SELECT d.total - COALESCE((SELECT SUM(amount) FROM finance_allocations a WHERE a.payment_id = d.id), 0) "
+        "FROM finance_documents d WHERE d.id = :i"), {"i": payment_id}).scalar_one_or_none()
+    return money(row) if row is not None else ZERO
+
+
+def _project(s: Session, code: str) -> tuple[Any, str]:
+    row = s.execute(text("SELECT p.party_id, pa.name FROM projects p JOIN parties pa ON pa.id = p.party_id WHERE p.code = :c"),
+                    {"c": code}).first()
+    if not row:
+        raise FinanceError("Choose a project from the list.")
+    return row[0], row[1]
+
+
+def _check_amount(amount: Decimal, what: str) -> Decimal:
+    amount = money(amount)
+    if amount <= 0:
+        raise FinanceError(f"Enter {what} greater than zero.")
+    return amount
+
+
+def _check_date(on: date) -> None:
+    if on > date.today() + timedelta(days=1):
+        raise FinanceError("The document date cannot be in the future.")
+
+
+# ---- customers --------------------------------------------------------------------------------
+
+def raise_invoice(s: Session, poster: Poster, *, project: str, description: str, taxable: Decimal, gst_rate: Decimal,
+                  on: date, due: date) -> str:
+    """A milestone invoice to the project's customer: receivable, revenue and output GST."""
+    taxable = _check_amount(taxable, "the invoice amount")
+    _check_date(on)
+    if due < on:
+        raise FinanceError("The due date cannot be before the invoice date.")
+    party_id, _ = _project(s, project)
+    gst = gst_on(taxable, gst_rate)
+    total = taxable + gst
+    doc_id, number = str(uuid.uuid4()), next_number(s, PREFIX["customer_invoice"])
+    jid = poster.post(f"DOC-{doc_id}", "CUSTOMER_INVOICE_POSTED", on, number,
+                      {"receivable": total, "revenue": taxable, "output_gst": gst}, {}, {"project": project})
+    _insert(s, doc_id, "customer_invoice", number, on, due=due, party_id=party_id, project=project, description=description,
+            taxable=taxable, gst=gst, total=total, journal_id=jid, by=poster.by)
+    return doc_id
+
+
+def receive_payment(s: Session, poster: Poster, *, invoice_id: Any, amount: Decimal, on: date, reference: str = "") -> str:
+    """Money received against an invoice: bank up, receivable down."""
+    amount = _check_amount(amount, "the amount received")
+    _check_date(on)
+    _lock(s, invoice_id)
+    inv = s.execute(text("SELECT id, party_id, project_code, number, doc_date FROM finance_documents "
+                         "WHERE id = :i AND doc_type = 'customer_invoice'"), {"i": invoice_id}).first()
+    if not inv:
+        raise FinanceError("Invoice not found.", 404)
+    due = outstanding(s, inv.id)
+    if due <= 0:
+        raise FinanceError(f"{inv.number} is already fully paid.", 409)
+    if amount > due:
+        raise FinanceError(f"{inv.number} has only ₹{fmt(due)} outstanding. Record the rest as an advance.")
+    if on < inv.doc_date:
+        raise FinanceError("The payment date cannot be before the invoice date.")
+    doc_id, number = str(uuid.uuid4()), next_number(s, PREFIX["customer_receipt"])
+    dims = {"project": inv.project_code} if inv.project_code else {}
+    jid = poster.post(f"DOC-{doc_id}", "CUSTOMER_RECEIPT", on, number, {"amount": amount}, BANK, dims)
+    _insert(s, doc_id, "customer_receipt", number, on, party_id=inv.party_id, project=inv.project_code,
+            description=f"Payment for {inv.number}", reference=reference, total=amount, journal_id=jid, by=poster.by)
+    _allocate(s, doc_id, str(inv.id), amount)
+    return doc_id
+
+
+def receive_advance(s: Session, poster: Poster, *, project: str, amount: Decimal, on: date, reference: str = "",
+                    description: str = "Advance on order") -> str:
+    amount = _check_amount(amount, "the advance")
+    _check_date(on)
+    party_id, _ = _project(s, project)
+    doc_id, number = str(uuid.uuid4()), next_number(s, PREFIX["customer_advance"])
+    jid = poster.post(f"DOC-{doc_id}", "CUSTOMER_ADVANCE_RECEIVED", on, number, {"amount": amount}, BANK, {"project": project})
+    _insert(s, doc_id, "customer_advance", number, on, party_id=party_id, project=project, description=description,
+            reference=reference, total=amount, journal_id=jid, by=poster.by)
+    return doc_id
+
+
+def apply_advance(s: Session, poster: Poster, *, advance_id: Any, invoice_id: Any, amount: Decimal, on: date) -> None:
+    amount = _check_amount(amount, "the amount to apply")
+    _lock(s, advance_id, invoice_id)
+    adv = s.execute(text("SELECT id, party_id, number FROM finance_documents WHERE id = :i AND doc_type = 'customer_advance'"),
+                    {"i": advance_id}).first()
+    inv = s.execute(text("SELECT id, party_id, number, project_code FROM finance_documents WHERE id = :i AND doc_type = 'customer_invoice'"),
+                    {"i": invoice_id}).first()
+    if not adv or not inv:
+        raise FinanceError("Advance or invoice not found.", 404)
+    if adv.party_id != inv.party_id:
+        raise FinanceError("An advance can only be applied to the same customer's invoice.")
+    if amount > outstanding_payment(s, adv.id) or amount > outstanding(s, inv.id):
+        raise FinanceError("That is more than the advance left or the invoice outstanding.")
+    number = next_number(s, PREFIX["advance_applied"])
+    dims = {"project": inv.project_code} if inv.project_code else {}
+    jid = poster.post(f"ALLOC-{adv.id}-{inv.id}-{number}", "CUSTOMER_ADVANCE_APPLIED", on, number, {"amount": amount}, {}, dims)
+    _allocate(s, str(adv.id), str(inv.id), amount, jid)
+
+
+# ---- vendors ----------------------------------------------------------------------------------
+
+def grni_balance(s: Session) -> Decimal:
+    """Goods received and not yet billed (credit balance of the GRNI account)."""
+    v: Any = s.execute(text("SELECT COALESCE(SUM(CASE WHEN side = 'credit' THEN amount ELSE -amount END), 0) FROM journal_lines "
+                       "WHERE company = :c AND account = '210200'"), {"c": COMPANY}).scalar_one()
+    return money(v)
+
+
+def record_bill(s: Session, poster: Poster, *, vendor_id: Any, kind: str, project: str | None, description: str,
+                taxable: Decimal, gst_rate: Decimal, tds: Decimal, on: date, due: date | None, reference: str) -> str:
+    """A supplier's bill. Goods bills clear goods received; service bills are charged to the project."""
+    taxable = _check_amount(taxable, "the bill amount before GST")
+    tds = money(tds)
+    _check_date(on)
+    v = s.execute(text("SELECT id, name, payment_days FROM vendors WHERE id = :i"), {"i": vendor_id}).first()
+    if not v:
+        raise FinanceError("Choose a supplier from the list.")
+    if not reference.strip():
+        raise FinanceError("Enter the supplier's invoice number, so the bill can be matched later.")
+    if kind not in ("goods", "service"):
+        raise FinanceError("Choose whether the bill is for goods received or for a service.")
+    if kind == "service" and not project:
+        raise FinanceError("A service bill must be charged to a project.")
+    if project:
+        _project(s, project)
+    if kind == "goods":
+        open_grni = grni_balance(s)
+        if taxable > open_grni:
+            raise FinanceError(f"The goods value is more than what has been received and not yet billed (₹{fmt(open_grni)}). "
+                               "Record the goods receipt first, or check the amount.")
+    gst = gst_on(taxable, gst_rate)
+    if tds < 0 or tds > taxable:
+        raise FinanceError("TDS must be between zero and the amount before GST.")
+    payable = taxable + gst - tds
+    due = due or on + timedelta(days=int(v.payment_days))
+    doc_id, number = str(uuid.uuid4()), next_number(s, PREFIX["vendor_bill"])
+    attrs = {"bill_type": "SERVICE"} if kind == "service" else {}
+    dims = {"project": project} if project else {}
+    jid = poster.post(f"DOC-{doc_id}", "VENDOR_BILL_POSTED", on, number,
+                      {"goods": taxable, "input_gst": gst, "tds": tds, "payable": payable}, attrs, dims)
+    _insert(s, doc_id, "vendor_bill", number, on, due=due, vendor_id=v.id, project=project, bill_kind=kind,
+            description=description, reference=reference.strip(), taxable=taxable, gst=gst, tds=tds, total=payable,
+            journal_id=jid, by=poster.by)
+    return doc_id
+
+
+def pay_supplier(s: Session, poster: Poster, *, bill_id: Any, amount: Decimal, on: date, reference: str = "") -> str:
+    amount = _check_amount(amount, "the amount paid")
+    _check_date(on)
+    _lock(s, bill_id)
+    bill = s.execute(text("SELECT id, vendor_id, number, project_code, doc_date FROM finance_documents "
+                          "WHERE id = :i AND doc_type = 'vendor_bill'"), {"i": bill_id}).first()
+    if not bill:
+        raise FinanceError("Bill not found.", 404)
+    due = outstanding(s, bill.id)
+    if due <= 0:
+        raise FinanceError(f"{bill.number} is already fully paid.", 409)
+    if amount > due:
+        raise FinanceError(f"{bill.number} has only ₹{fmt(due)} left to pay.")
+    if on < bill.doc_date:
+        raise FinanceError("The payment date cannot be before the bill date.")
+    doc_id, number = str(uuid.uuid4()), next_number(s, PREFIX["supplier_payment"])
+    jid = poster.post(f"DOC-{doc_id}", "SUPPLIER_PAYMENT", on, number, {"amount": amount}, BANK, {})
+    _insert(s, doc_id, "supplier_payment", number, on, vendor_id=bill.vendor_id, project=bill.project_code,
+            description=f"Payment for {bill.number}", reference=reference, total=amount, journal_id=jid, by=poster.by)
+    _allocate(s, doc_id, str(bill.id), amount)
+    return doc_id
+
+
+# ---- registering documents for journals posted before this module existed ---------------------
+
+def register_existing(s: Session, *, doc_type: str, number: str, on: date, journal_id: str, total: Decimal, by: str,
+                      due: date | None = None, party_id: Any = None, vendor_id: Any = None, project: str | None = None,
+                      bill_kind: str | None = None, description: str = "", taxable: Decimal = ZERO, gst: Decimal = ZERO,
+                      tds: Decimal = ZERO) -> str:
+    doc_id = str(uuid.uuid4())
+    _insert(s, doc_id, doc_type, number, on, due=due, party_id=party_id, vendor_id=vendor_id, project=project,
+            bill_kind=bill_kind, description=description, taxable=taxable, gst=gst, tds=tds, total=money(total),
+            journal_id=journal_id, by=by)
+    prefix, _, n = number.partition("-")
+    if n.isdigit():
+        bump_counter(s, prefix, int(n))
+    return doc_id
+
+
+def register_allocation(s: Session, payment_id: str, target_id: str, amount: Decimal, journal_id: str | None = None) -> None:
+    _allocate(s, payment_id, target_id, money(amount), journal_id)
