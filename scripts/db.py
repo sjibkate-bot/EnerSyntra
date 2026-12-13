@@ -271,15 +271,33 @@ def seed(admin_url: str, app_url: str, tenant_name: str = "Iniksa Demo EPC", use
                  "note": note, "o": owner, "at": now - timedelta(days=days, hours=5)})
         # A few comments so lead and opportunity pages show an activity trail.
         sample_comments = [
-            ("Pune Precision Gears", "Called Sanjay; he will share the last 12 months of HT bills by Friday.", "Ananya Kulkarni", "sales@iniksa.com", 1),
-            ("Coimbatore Spinning Mills", "Two units, 1.5 MW combined. Asked for an open-access comparison as well as rooftop.", "Kiran Reddy", "kiran@iniksa.com", 3),
-            ("Coimbatore Spinning Mills", "Site visit fixed for next Tuesday with their electrical in-charge.", "Kiran Reddy", "kiran@iniksa.com", 1),
+            ("Pune Precision Gears", "Sanjay prefers WhatsApp for documents; keep calls for decisions.", "Ananya Kulkarni", "sales@iniksa.com", 1),
         ]
         for company, body, name, email, days in sample_comments:
             lid = s.execute(text("SELECT id FROM leads WHERE company_name = :c"), {"c": company}).scalar_one()
             s.execute(text("INSERT INTO record_comments (tenant_id, entity_type, entity_id, kind, body, author, author_name, created_at) "
                            "VALUES (:t, 'lead', :i, 'comment', :b, :a, :n, :at)"),
                       {**p, "i": lid, "b": body, "a": email, "n": name, "at": now - timedelta(days=days, hours=1)})
+        # Contact history for every contacted lead: how the customer was reached and what was discussed.
+        sample_contacts = [
+            ("Coimbatore Spinning Mills", "call", "Spoke to Mr Senthil. Two units, 1.5 MW combined; wants an open-access comparison as well as rooftop.",
+             "Kiran Reddy", "kiran@iniksa.com", 3, None),
+            ("Coimbatore Spinning Mills", "meeting", "Met Mr Senthil and their electrical in-charge at the Peelamedu unit. Agreed on a site survey of both roofs; they will send 12 months of HT bills.",
+             "Kiran Reddy", "kiran@iniksa.com", 1, 4),
+            ("Bharat Cold Logistics", "call", "Prakash confirmed the 350 kVA sanctioned load and a 4,400 m² roof. Interested in reducing evening peak charges; asked for a budgetary price.",
+             "Ananya Kulkarni", "sales@iniksa.com", 2, 3),
+            ("Indore Agro Foods", "call", "Pankaj (CFO) wants payback under four years. Roof area is limited; asked whether ground space next to the warehouse can be used.",
+             "Vikram Shekhawat", "vikram@iniksa.com", 2, 2),
+        ]
+        for company, channel, body, name, email, days, follow in sample_contacts:
+            lid = s.execute(text("SELECT id FROM leads WHERE company_name = :c"), {"c": company}).scalar_one()
+            at = now - timedelta(days=days, hours=2)
+            fu = (now + timedelta(days=follow)).date() if follow else None
+            s.execute(text("INSERT INTO record_comments (tenant_id, entity_type, entity_id, kind, body, author, author_name, "
+                           "contact_channel, follow_up_on, created_at) VALUES (:t, 'lead', :i, 'contact', :b, :a, :n, :c, :f, :at)"),
+                      {**p, "i": lid, "b": body, "a": email, "n": name, "c": channel, "f": fu, "at": at})
+            s.execute(text("UPDATE leads SET last_contacted_at = :at, next_follow_up_on = :f WHERE id = :i"),
+                      {"i": lid, "at": at, "f": fu})
         for i, (sev, plant, device, msg, lost) in enumerate(ALERTS):
             s.execute(text("INSERT INTO energy_alerts (tenant_id, severity, plant, device, message, lost_kwh, raised_at) "
                            "VALUES (:t, :s, :p, :d, :m, :l, :r)"),

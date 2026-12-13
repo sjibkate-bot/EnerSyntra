@@ -2,9 +2,10 @@ import { FormEvent, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ApiError, api, session } from "../lib/api";
 import { ActivityEntry, EntityType } from "../lib/records";
-import { ago } from "../lib/format";
+import { ago, calendarDate } from "../lib/format";
 
-const KIND_LABEL = { comment: "Comment", change: "Edited", file: "File", stage: "Stage" } as const;
+const KIND_LABEL = { comment: "Comment", change: "Edited", file: "File", stage: "Stage", contact: "Contact" } as const;
+const initials = (name: string) => name.split(" ").map((p) => p[0]).slice(0, 2).join("");
 
 /** Comments plus the automatic log of edits and files, newest first. */
 export function RecordActivity({ entity, id, extra }: { entity: EntityType; id: string; extra?: ActivityEntry[] }) {
@@ -40,7 +41,7 @@ export function RecordActivity({ entity, id, extra }: { entity: EntityType; id: 
           <form onSubmit={submit} className="comment-form">
             <label className="sr-only" htmlFor={`c-${id}`}>Add a comment</label>
             <textarea id={`c-${id}`} rows={3} value={body} onChange={(e) => setBody(e.target.value)}
-                      placeholder="Add a comment: a call, a site visit, what the customer asked for…"
+                      placeholder={entity === "lead" ? "Add a note for the team. To record a call, visit or meeting, use Log contact." : "Add a comment: a call, a site visit, what the customer asked for…"}
                       onKeyDown={(e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) submit(e); }} />
             {error && <div className="form-error" role="alert">{error}</div>}
             <div className="comment-actions">
@@ -56,14 +57,16 @@ export function RecordActivity({ entity, id, extra }: { entity: EntityType; id: 
           {entries.map((a) => (
             <li key={a.id} className={`act-${a.kind}`}>
               <span className="act-avatar" aria-hidden="true">
-                {a.kind === "comment" ? a.author_name.split(" ").map((p) => p[0]).slice(0, 2).join("") : a.kind === "file" ? "⎘" : a.kind === "stage" ? "→" : "✎"}
+                {a.kind === "comment" || a.kind === "contact" ? initials(a.author_name) : a.kind === "file" ? "⎘" : a.kind === "stage" ? "→" : "✎"}
               </span>
               <div>
                 <div className="act-head">
                   <strong>{a.author_name}</strong>
-                  <span className="muted">{a.kind === "comment" ? "" : `${KIND_LABEL[a.kind]} · `}{ago(a.created_at)}{a.from_lead ? " · on the lead" : ""}</span>
+                  {a.kind === "contact" && <span className="act-tag">{a.channel_label ?? "Contact"}</span>}
+                  <span className="muted">{a.kind === "comment" || a.kind === "contact" ? "" : `${KIND_LABEL[a.kind]} · `}{ago(a.created_at)}{a.from_lead ? " · on the lead" : ""}</span>
                 </div>
                 <p className="act-body">{a.body}</p>
+                {a.follow_up_on && <p className="act-follow">Next follow-up: {calendarDate(a.follow_up_on)}</p>}
               </div>
             </li>
           ))}

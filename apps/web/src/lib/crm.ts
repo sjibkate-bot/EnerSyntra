@@ -13,7 +13,10 @@ export type CrmMeta = {
   lost_reasons: string[];
   size_tiers: { key: string; label: string }[];
   owners: string[];
+  contact_channels: { key: ContactChannel; label: string }[];
 };
+
+export type ContactChannel = "call" | "visit" | "meeting" | "whatsapp" | "email";
 
 export type Lead = {
   id: string;
@@ -43,6 +46,8 @@ export type Lead = {
   opportunity_id: string | null;
   created_by: string;
   created_at: string;
+  last_contacted_at: string | null;
+  next_follow_up_on: string | null;
 };
 
 export type Opp = {

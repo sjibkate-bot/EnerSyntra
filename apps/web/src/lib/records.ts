@@ -5,12 +5,15 @@ export type EntityType = "lead" | "opportunity";
 
 export type ActivityEntry = {
   id: string;
-  kind: "comment" | "change" | "file" | "stage";
+  kind: "comment" | "change" | "file" | "stage" | "contact";
   body: string;
   author: string;
   author_name: string;
   created_at: string;
   from_lead: boolean;
+  channel?: string | null;
+  channel_label?: string | null;
+  follow_up_on?: string | null;
 };
 
 export type Attachment = {

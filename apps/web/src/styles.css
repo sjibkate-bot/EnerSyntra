@@ -526,3 +526,14 @@ table.data td .note { font-style: italic; }
 .field.has-error input, .field.has-error select, .field.has-error textarea { border-color: var(--critical); background: #fffafa; }
 .field.has-error input:focus, .field.has-error select:focus { outline-color: var(--critical-wash); }
 .login-form .field { margin-top: 20px; }
+
+/* Contact log */
+.segmented-wrap { flex-wrap: wrap; height: auto; gap: 1px; background: var(--line-strong); }
+.segmented-wrap label { flex: 1 0 auto; padding: 9px 12px; white-space: nowrap; background: var(--paper, #fff); }
+.segmented-wrap label + label { border-left: 0; }
+.act-contact .act-avatar { background: var(--navy); }
+.act-tag { font-size: var(--t-xs); font-weight: 650; color: var(--navy); background: var(--mist); border: 1px solid var(--line); border-radius: 999px; padding: 1px 8px; }
+.act-follow { margin-top: 4px; font-size: var(--t-xs); color: var(--canopy-deep); font-weight: 600; }
+.sub.follow { color: var(--canopy-deep); font-weight: 600; }
+.sub.follow.overdue, .contact-line.overdue { color: var(--critical, #b42318); }
+.contact-line { margin: -8px 0 16px; font-size: var(--t-s); color: var(--slate); }

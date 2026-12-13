@@ -6,7 +6,7 @@ from, so the electricity bill and site photos captured at enquiry stay with the 
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Literal
 from uuid import UUID
 
@@ -27,6 +27,8 @@ Entity = Literal["lead", "opportunity"]
 EDITORS = ("admin", "sales")
 COMMENTERS = ("admin", "sales", "finance", "projects", "service")
 LINK_TTL = timedelta(minutes=10)
+# How a salesperson reached the customer; recorded on every contact entry.
+CONTACT_CHANNELS = {"call": "Phone call", "visit": "Site visit", "meeting": "Meeting", "whatsapp": "WhatsApp", "email": "Email"}
 
 
 def _require_entity(s: Session, entity: str, entity_id: UUID) -> None:
@@ -45,11 +47,12 @@ def _sources(s: Session, entity: str, entity_id: UUID) -> list[tuple[str, UUID]]
     return out
 
 
-def log_activity(s: Session, entity: str, entity_id: UUID, kind: str, body: str, user: Principal) -> None:
+def log_activity(s: Session, entity: str, entity_id: UUID, kind: str, body: str, user: Principal,
+                 channel: str | None = None, follow_up_on: date | None = None) -> None:
     s.execute(text(
-        "INSERT INTO record_comments (tenant_id, entity_type, entity_id, kind, body, author, author_name) "
-        "VALUES (current_setting('app.tenant_id')::uuid, :e, :i, :k, :b, :a, :n)"),
-        {"e": entity, "i": entity_id, "k": kind, "b": body, "a": user.email, "n": user.full_name})
+        "INSERT INTO record_comments (tenant_id, entity_type, entity_id, kind, body, author, author_name, contact_channel, follow_up_on) "
+        "VALUES (current_setting('app.tenant_id')::uuid, :e, :i, :k, :b, :a, :n, :c, :f)"),
+        {"e": entity, "i": entity_id, "k": kind, "b": body, "a": user.email, "n": user.full_name, "c": channel, "f": follow_up_on})
 
 
 # ---- comments and activity -------------------------------------------------------------------
@@ -64,10 +67,12 @@ def activity(entity: Entity, entity_id: UUID, s: Session = Depends(tenant_db)) -
     out = []
     for src_type, src_id in _sources(s, entity, entity_id):
         for r in s.execute(text(
-            "SELECT id, kind, body, author, author_name, created_at FROM record_comments "
+            "SELECT id, kind, body, author, author_name, created_at, contact_channel, follow_up_on FROM record_comments "
             "WHERE entity_type = :e AND entity_id = :i"), {"e": src_type, "i": src_id}):
             out.append({"id": str(r[0]), "kind": r[1], "body": r[2], "author": r[3], "author_name": r[4],
-                        "created_at": r[5].isoformat(), "from_lead": src_type != entity})
+                        "created_at": r[5].isoformat(), "from_lead": src_type != entity,
+                        "channel": r[6], "channel_label": CONTACT_CHANNELS.get(r[6] or ""),
+                        "follow_up_on": r[7].isoformat() if r[7] else None})
     return sorted(out, key=lambda x: x["created_at"], reverse=True)
 
 

@@ -2,12 +2,13 @@ import { FormEvent, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CheckIcon } from "../../components/Brand";
+import { ContactDialog } from "../../components/ContactDialog";
 import { LeadFields, LeadForm, focusFirstError, leadBody, leadToForm, validateLead } from "../../components/LeadFields";
 import { RecordActivity } from "../../components/RecordActivity";
 import { RecordFiles } from "../../components/RecordFiles";
 import { ApiError, api, session } from "../../lib/api";
 import { Lead, statusLabel, useMeta } from "../../lib/crm";
-import { date, inr, kwp } from "../../lib/format";
+import { ago, date, followUp, inr, kwp } from "../../lib/format";
 import { LoadError, Loading } from "../Dashboard";
 import { DisqualifyDialog, QualifyDialog } from "./Leads";
 
@@ -22,7 +23,7 @@ export default function LeadDetail() {
   const [editing, setEditing] = useState<LeadForm | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [dialog, setDialog] = useState<"qualify" | "disqualify" | null>(null);
+  const [dialog, setDialog] = useState<"qualify" | "disqualify" | "contact" | null>(null);
   const [tried, setTried] = useState(false);
   const canEdit = ["admin", "sales"].includes(session.user()?.role ?? "");
 
@@ -69,6 +70,7 @@ export default function LeadDetail() {
         </div>
         <div className="head-actions">
           {l.opportunity_id && <Link className="btn btn-primary" to={`/app/crm/opportunities/${l.opportunity_id}`}>Open opportunity</Link>}
+          {canEdit && open && <button className="btn btn-ghost" onClick={() => setDialog("contact")}>{l.status === "new" ? "Mark contacted" : "Log contact"}</button>}
           {canEdit && open && !editing && <button className="btn btn-ghost" onClick={() => { setNotice(null); setTried(false); setEditing(leadToForm(l)); }}>Edit details</button>}
           {canEdit && open && <button className="btn btn-primary" onClick={() => setDialog("qualify")}>Qualify</button>}
           {canEdit && open && <button className="btn btn-quiet" onClick={() => setDialog("disqualify")}>Disqualify</button>}
@@ -76,6 +78,13 @@ export default function LeadDetail() {
       </div>
 
       {notice && <div className="notice" role="status"><CheckIcon />{notice}<button className="link-btn" onClick={() => setNotice(null)}>Dismiss</button></div>}
+      {open && (l.last_contacted_at || l.next_follow_up_on) && (
+        <p className={`contact-line${l.next_follow_up_on && followUp(l.next_follow_up_on).overdue ? " overdue" : ""}`}>
+          {l.last_contacted_at && <>Last contact {ago(l.last_contacted_at)}</>}
+          {l.last_contacted_at && l.next_follow_up_on && " · "}
+          {l.next_follow_up_on && followUp(l.next_follow_up_on).text}
+        </p>
+      )}
       {l.status === "disqualified" && <div className="form-error" style={{ marginBottom: 16 }}>Disqualified: {l.disqualify_reason}</div>}
 
       <div className="record">
@@ -128,6 +137,9 @@ export default function LeadDetail() {
             if (fresh?.opportunity_id) navigate(`/app/crm/opportunities/${fresh.opportunity_id}`);
           });
         }} />
+      )}
+      {dialog === "contact" && (
+        <ContactDialog lead={l} onClose={() => setDialog(null)} onDone={(msg) => { setDialog(null); setNotice(msg); }} />
       )}
       {dialog === "disqualify" && (
         <DisqualifyDialog lead={l} onClose={() => setDialog(null)} onDone={(msg) => {

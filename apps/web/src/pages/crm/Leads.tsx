@@ -2,10 +2,11 @@ import { FormEvent, useMemo, useState } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CheckIcon } from "../../components/Brand";
+import { ContactDialog } from "../../components/ContactDialog";
 import { Dialog } from "../../components/Dialog";
 import { ApiError, api, session } from "../../lib/api";
 import { Duplicate, Lead, statusLabel, useMeta } from "../../lib/crm";
-import { ago, inrCompact, kwp } from "../../lib/format";
+import { ago, followUp, inrCompact, kwp } from "../../lib/format";
 import { LoadError, Loading } from "../Dashboard";
 import { CrmHeader } from "./CrmTabs";
 
@@ -24,18 +25,11 @@ export default function Leads() {
   const [filter, setFilter] = useState("open");
   const [qualifying, setQualifying] = useState<Lead | null>(null);
   const [disqualifying, setDisqualifying] = useState<Lead | null>(null);
+  const [contacting, setContacting] = useState<Lead | null>(null);
   const [notice, setNotice] = useState<string | null>(saved ? `Lead saved: ${saved}.` : null);
-  const qc = useQueryClient();
   const canEdit = ["admin", "sales"].includes(session.user()?.role ?? "");
 
   const leads = useQuery({ queryKey: ["leads"], queryFn: () => api<Lead[]>("/api/crm/leads") });
-  const contacted = useMutation({
-    mutationFn: (l: Lead) => api<Lead>(`/api/crm/leads/${l.id}/contacted`, { method: "POST" }),
-    onSuccess: (l) => {
-      qc.invalidateQueries({ queryKey: ["leads"] });
-      setNotice(`${l.company_name} marked as contacted.`);
-    },
-  });
 
   const rows = useMemo(() => {
     const st = FILTERS.find((x) => x.key === filter)!.statuses;
@@ -91,10 +85,13 @@ export default function Leads() {
                     <td>
                       <span className={`pill ${statusPill[l.status]}`}>{statusLabel[l.status]}</span>
                       {l.disqualify_reason && <span className="sub">{l.disqualify_reason}</span>}
+                      <ContactStatus lead={l} />
                     </td>
                     {canEdit && (
                       <td className="row-actions"><div className="row-actions-inner">
-                        {l.status === "new" && <button className="btn btn-small btn-ghost" onClick={() => contacted.mutate(l)}>Mark contacted</button>}
+                        {["new", "contacted"].includes(l.status) && (
+                          <button className="btn btn-small btn-ghost" onClick={() => setContacting(l)}>{l.status === "new" ? "Mark contacted" : "Log contact"}</button>
+                        )}
                         {["new", "contacted"].includes(l.status) && (
                           <>
                             <button className="btn btn-small btn-primary" onClick={() => setQualifying(l)}>Qualify</button>
@@ -113,10 +110,22 @@ export default function Leads() {
 
       {qualifying && <QualifyDialog lead={qualifying} onClose={() => setQualifying(null)}
                                     onDone={(msg) => { setQualifying(null); setNotice(msg); }} />}
+      {contacting && <ContactDialog lead={contacting} onClose={() => setContacting(null)}
+                                    onDone={(msg) => { setContacting(null); setNotice(msg); }} />}
       {disqualifying && <DisqualifyDialog lead={disqualifying} onClose={() => setDisqualifying(null)}
                                           onDone={(msg) => { setDisqualifying(null); setNotice(msg); }} />}
     </div>
   );
+}
+
+/** Last contact and the next follow-up, under the status of an open lead. */
+export function ContactStatus({ lead }: { lead: Lead }) {
+  if (!["new", "contacted"].includes(lead.status)) return null;
+  if (lead.next_follow_up_on) {
+    const f = followUp(lead.next_follow_up_on);
+    return <span className={`sub follow${f.overdue ? " overdue" : ""}`}>{f.text}</span>;
+  }
+  return lead.last_contacted_at ? <span className="sub">Last contact {ago(lead.last_contacted_at)}</span> : null;
 }
 
 export function QualifyDialog({ lead, onClose, onDone }: { lead: Lead; onClose: () => void; onDone: (msg: string) => void }) {

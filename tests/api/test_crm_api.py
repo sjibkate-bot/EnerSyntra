@@ -182,3 +182,71 @@ def test_individual_duplicates_ignore_name(client):
     assert same_name == []
     same_phone = client.get("/api/crm/duplicates", params={"phone": "9881022417", "customer_type": "individual"}, headers=h).json()
     assert [d["name"] for d in same_phone] == ["Rajesh Iyer"]
+
+
+def _new_lead(client, h, name, phone):
+    return client.post("/api/crm/leads", json={**LEAD, "company_name": name, "phone": phone,
+                                               "email": f"{phone[-4:]}@contact.example"}, headers=h).json()
+
+
+@pytest.mark.parametrize("payload, message", [
+    ({"channel": "call", "notes": ""}, "what was discussed"),
+    ({"channel": "call", "notes": "   "}, "what was discussed"),
+    ({"channel": "call", "notes": "ok"}, "at least 10 characters"),
+    ({"notes": "Discussed the roof and the bills."}, "channel"),
+    ({"channel": "fax", "notes": "Discussed the roof and the bills."}, "channel"),
+    ({"channel": "call", "notes": "Discussed the roof and the bills.", "follow_up_on": "2020-01-01"}, "in the past"),
+])
+def test_contact_needs_channel_and_discussion(client, payload, message):
+    h = login(client, "sales@iniksa.com")
+    lead = _new_lead(client, h, "Contact Check Ltd", "98230 00101")
+    r = client.post(f"/api/crm/leads/{lead['id']}/contacted", json=payload, headers=h)
+    assert r.status_code == 422 and message in r.text
+    assert client.get(f"/api/crm/leads/{lead['id']}", headers=h).json()["status"] == "new"
+    # Nothing is recorded when the contact is refused.
+    assert not [a for a in client.get(f"/api/records/lead/{lead['id']}/activity", headers=h).json() if a["kind"] == "contact"]
+
+
+def test_contacts_are_kept_as_history(client):
+    h = login(client, "sales@iniksa.com")
+    lead = _new_lead(client, h, "History Hotels", "98230 00202")
+    first = client.post(f"/api/crm/leads/{lead['id']}/contacted", headers=h, json={
+        "channel": "call", "notes": "Spoke to Asha; she will send the last 12 months of bills.", "follow_up_on": "2099-01-15"})
+    assert first.status_code == 200, first.text
+    assert first.json()["status"] == "contacted" and first.json()["next_follow_up_on"] == "2099-01-15"
+    assert first.json()["last_contacted_at"]
+    # A second contact is added to the history; the lead stays Contacted and the follow-up moves.
+    second = client.post(f"/api/crm/leads/{lead['id']}/contacted", headers=h, json={
+        "channel": "visit", "notes": "Site visit done; roof is RCC, about 3,000 m² usable."}).json()
+    assert second["status"] == "contacted" and second["next_follow_up_on"] is None
+    contacts = [a for a in client.get(f"/api/records/lead/{lead['id']}/activity", headers=h).json() if a["kind"] == "contact"]
+    assert [(c["channel_label"], c["follow_up_on"]) for c in contacts] == [("Site visit", None), ("Phone call", "2099-01-15")]
+    assert contacts[1]["body"].startswith("Spoke to Asha") and contacts[0]["author_name"] == "Ananya Kulkarni"
+
+
+def test_contact_history_follows_lead_to_opportunity(client):
+    h = login(client, "sales@iniksa.com")
+    lead = _new_lead(client, h, "Follow Through Foods", "98230 00303")
+    client.post(f"/api/crm/leads/{lead['id']}/contacted", headers=h, json={"channel": "meeting", "notes": "Met the director at their office."})
+    opp = client.post(f"/api/crm/leads/{lead['id']}/qualify", headers=h, json={"title": "Rooftop", "capacity_kwp": "250"}).json()
+    acts = client.get(f"/api/records/opportunity/{opp['opportunity_id']}/activity", headers=h).json()
+    assert any(a["kind"] == "contact" and a["from_lead"] and a["channel_label"] == "Meeting" for a in acts)
+    # A qualified lead takes no more lead contacts.
+    late = client.post(f"/api/crm/leads/{lead['id']}/contacted", headers=h, json={"channel": "call", "notes": "Called again about the price."})
+    assert late.status_code == 409
+
+
+def test_contact_needs_sales_role(client):
+    h = login(client, "sales@iniksa.com")
+    lead = _new_lead(client, h, "Role Check Ltd", "98230 00404")
+    r = client.post(f"/api/crm/leads/{lead['id']}/contacted", headers=login(client, "finance@iniksa.com"),
+                    json={"channel": "call", "notes": "Finance should not log sales calls."})
+    assert r.status_code == 403
+
+
+def test_contact_entries_cannot_be_changed():
+    eng = create_engine(ADMIN_URL)
+    with pytest.raises(DBAPIError, match="immutable"):
+        with eng.begin() as c:
+            c.execute(text("UPDATE record_comments SET body = 'rewritten' WHERE kind = 'contact'"))
+    eng.dispose()

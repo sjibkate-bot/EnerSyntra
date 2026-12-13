@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any, Literal
 from uuid import UUID
@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 from ..crm import pipeline, segments, sizing
 from ..platform.auth import Principal
 from .deps import current_user, require_roles, tenant_db
-from .records import log_activity
+from .records import CONTACT_CHANNELS, log_activity
 
 router = APIRouter(prefix="/api/crm", tags=["crm"])
 SELLERS = ("admin", "sales")
@@ -71,6 +71,7 @@ def meta(s: Session = Depends(tenant_db)) -> dict[str, Any]:
         "lost_reasons": list(pipeline.LOST_REASONS),
         "size_tiers": [{"key": k, "label": label} for k, label, _lo, _hi in segments.SIZE_TIERS],
         "owners": owners,
+        "contact_channels": [{"key": k, "label": v} for k, v in CONTACT_CHANNELS.items()],
     }
 
 
@@ -224,12 +225,14 @@ def _lead_json(r: Any) -> dict[str, Any]:
         "owner": m["owner"], "status": m["status"], "disqualify_reason": m["disqualify_reason"],
         "opportunity_id": str(m["opportunity_id"]) if m["opportunity_id"] else None,
         "created_by": m["created_by"], "created_at": m["created_at"].isoformat(),
+        "last_contacted_at": m["last_contacted_at"].isoformat() if m["last_contacted_at"] else None,
+        "next_follow_up_on": m["next_follow_up_on"].isoformat() if m["next_follow_up_on"] else None,
     }
 
 
 LEAD_COLS = ("id, customer_type, property_type, company_name, contact_name, designation, phone, email, gstin, city, state, industry, source, "
              "tariff_category, monthly_bill_inr, sanctioned_load_kva, roof_area_sqm, estimated_kwp, notes, owner, "
-             "status, disqualify_reason, opportunity_id, created_by, created_at")
+             "status, disqualify_reason, opportunity_id, created_by, created_at, last_contacted_at, next_follow_up_on")
 
 
 @router.get("/leads")
@@ -320,12 +323,46 @@ def update_lead(lead_id: UUID, body: LeadIn, user: Principal = Depends(require_r
     return _lead_json(_get_lead(s, lead_id))
 
 
+MIN_CONTACT_NOTES = 10
+
+
+class ContactIn(BaseModel):
+    channel: Literal["call", "visit", "meeting", "whatsapp", "email"]
+    notes: str = Field(max_length=4000)
+    follow_up_on: date | None = None
+
+    @field_validator("notes")
+    @classmethod
+    def _notes(cls, v: str) -> str:
+        v = v.strip()
+        if not v:
+            raise ValueError("Write what was discussed with the customer.")
+        if len(v) < MIN_CONTACT_NOTES:
+            raise ValueError(f"Add a little more about what was discussed (at least {MIN_CONTACT_NOTES} characters).")
+        return v
+
+    @field_validator("follow_up_on")
+    @classmethod
+    def _follow_up(cls, v: date | None) -> date | None:
+        # The browser enforces "today or later" in the user's own time zone; here we only reject
+        # dates that are in the past everywhere (UTC-12), so no time zone is wrongly refused.
+        if v is not None and v < (datetime.now(timezone.utc) - timedelta(hours=12)).date():
+            raise ValueError("The follow-up date cannot be in the past.")
+        return v
+
+
 @router.post("/leads/{lead_id}/contacted")
-def mark_contacted(lead_id: UUID, _: Principal = Depends(require_roles(*SELLERS)), s: Session = Depends(tenant_db)) -> dict[str, Any]:
+def log_contact(lead_id: UUID, body: ContactIn, user: Principal = Depends(require_roles(*SELLERS)),
+                s: Session = Depends(tenant_db)) -> dict[str, Any]:
+    """Record a contact with the customer. The first contact moves a new lead to Contacted;
+    every contact, first or later, is kept in the lead's history and can never be edited."""
     lead = _get_lead(s, lead_id, lock=True)
-    if lead.status != "new":
-        raise HTTPException(409, f"Only new leads can be marked as contacted; this lead is {lead.status}.")
-    s.execute(text("UPDATE leads SET status = 'contacted', updated_at = now() WHERE id = :i"), {"i": lead_id})
+    if lead.status not in ("new", "contacted"):
+        raise HTTPException(409, f"This lead is {lead.status}; record contacts on the opportunity instead.")
+    log_activity(s, "lead", lead_id, "contact", body.notes, user, channel=body.channel, follow_up_on=body.follow_up_on)
+    s.execute(text(
+        "UPDATE leads SET status = 'contacted', last_contacted_at = now(), next_follow_up_on = :f, updated_at = now() "
+        "WHERE id = :i"), {"i": lead_id, "f": body.follow_up_on})
     return _lead_json(_get_lead(s, lead_id))
 
 
