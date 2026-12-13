@@ -1,0 +1,43 @@
+[
+  {
+    "event_key": "S01",
+    "event_type": "GRN_POSTED",
+    "event_date": "2026-07-10",
+    "source_document": "GRN-0101",
+    "amounts": {"value": "480000"},
+    "attributes": {"document_type": "PO", "item_class": "SOLAR_PANEL"},
+    "dimensions": {"project": "PRJ-002", "warehouse": "WH-01"}
+  },
+  {
+    "event_key": "S02",
+    "event_type": "GRN_POSTED",
+    "event_date": "2026-07-11",
+    "source_document": "GRN-0102",
+    "amounts": {"value": "62500"},
+    "attributes": {"document_type": "PO", "item_class": "CABLE"},
+    "dimensions": {"project": "PRJ-002", "warehouse": "WH-01"}
+  },
+  {
+    "event_key": "S03",
+    "event_type": "VENDOR_BILL_POSTED",
+    "event_date": "2026-07-15",
+    "source_document": "BILL-0101",
+    "amounts": {"goods": "480000", "input_gst": "86400", "tds": "480", "payable": "565920"}
+  },
+  {
+    "event_key": "S04",
+    "event_type": "VENDOR_BILL_POSTED",
+    "event_date": "2026-07-16",
+    "source_document": "BILL-0102 (keying error)",
+    "amounts": {"goods": "62500", "input_gst": "11250", "tds": "0", "payable": "73570"}
+  },
+  {
+    "event_key": "S05",
+    "event_type": "GRN_POSTED",
+    "event_date": "2026-07-18",
+    "source_document": "STO-0007 (no rule for stock transfers yet)",
+    "amounts": {"value": "15000"},
+    "attributes": {"document_type": "STOCK_TRANSFER", "item_class": "INVERTER"},
+    "dimensions": {"warehouse": "WH-02"}
+  }
+]
