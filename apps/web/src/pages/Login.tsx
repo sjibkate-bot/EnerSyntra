@@ -21,7 +21,7 @@ export default function Login() {
       await login(email.trim(), password);
       navigate("/app", { replace: true });
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "EnerSyntra could not be reached. Check your connection and try again.");
+      setError(err instanceof ApiError ? err.message : "EnerSynvra could not be reached. Check your connection and try again.");
     } finally {
       setBusy(false);
     }
@@ -30,7 +30,7 @@ export default function Login() {
   return (
     <div className="login">
       <aside className="login-brand">
-        <Wordmark onDark />
+        <Wordmark onDark height={36} />
         <div>
           <blockquote>Every project, from enquiry to its twenty-fifth year, on one record.</blockquote>
           <div className="mini-trace" aria-hidden="true">
@@ -42,7 +42,7 @@ export default function Login() {
 
       <main className="login-form-wrap">
         <form className="login-form" onSubmit={submit} noValidate>
-          <h1>Sign in to EnerSyntra</h1>
+          <h1>Sign in to EnerSynvra</h1>
           <p>Use the email your company administrator invited.</p>
 
           <div className="field">
@@ -63,7 +63,7 @@ export default function Login() {
           </button>
 
           <div className="demo-hint">
-            Demo company: <code>demo@iniksa.com</code> with password <code>EnerSyntra@2026</code>
+            Demo company: <code>demo@iniksa.com</code> with password <code>EnerSynvra@2026</code>
           </div>
         </form>
       </main>

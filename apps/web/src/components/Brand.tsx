@@ -1,21 +1,16 @@
 import { Link } from "react-router-dom";
 
-/** The mark: a sun arc rising over the horizon line. */
-export function Mark({ size = 28, onDark = false }: { size?: number; onDark?: boolean }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 32 32" aria-hidden="true">
-      <rect width="32" height="32" rx="7" fill={onDark ? "#ffffff" : "#0E5A3A"} />
-      <path d="M7 21a9 9 0 0 1 18 0" fill="none" stroke="#E59A12" strokeWidth="3" strokeLinecap="round" />
-      <path d="M5 24.5h22" stroke={onDark ? "#0E5A3A" : "#ffffff"} strokeWidth="2.5" strokeLinecap="round" />
-    </svg>
-  );
+/** The EnerSynvra mark on its own (for small spaces). */
+export function Mark({ size = 28 }: { size?: number }) {
+  return <img src="/brand/enersynvra-mark.png" width={size} height={size} alt="" />;
 }
 
-export function Wordmark({ to = "/", onDark = false }: { to?: string; onDark?: boolean }) {
+/** The full EnerSynvra logo. Use `onDark` on navy or photo backgrounds. */
+export function Wordmark({ to = "/", onDark = false, height = 32 }: { to?: string; onDark?: boolean; height?: number }) {
   return (
-    <Link to={to} className="wordmark" aria-label="EnerSyntra home">
-      <Mark onDark={onDark} />
-      <span className="wordmark-text">EnerSyntra</span>
+    <Link to={to} className="wordmark" aria-label="EnerSynvra home">
+      <img src={onDark ? "/brand/enersynvra-logo-white.png" : "/brand/enersynvra-logo.png"} alt="EnerSynvra"
+           height={height} width={Math.round(height * 4.42)} />
     </Link>
   );
 }

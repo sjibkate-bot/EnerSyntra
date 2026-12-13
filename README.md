@@ -1,4 +1,4 @@
-# EnerSyntra
+# EnerSynvra
 
 **The Intelligent Operating System for Renewable Energy**
 ERP · EPC · AI · IoT · Predictive Maintenance
@@ -47,7 +47,7 @@ npm install
 npm run dev                             # http://localhost:5173  (proxies /api to port 8000)
 ```
 
-Sign in with **demo@iniksa.com** / **EnerSyntra@2026** (admin). Other demo users: `finance@iniksa.com`
+Sign in with **demo@iniksa.com** / **EnerSynvra@2026** (admin). Other demo users: `finance@iniksa.com`
 (finance) and `sales@iniksa.com` (sales, cannot post journals); same password.
 
 The demo company, its customers, projects and alerts are fictional sample data.

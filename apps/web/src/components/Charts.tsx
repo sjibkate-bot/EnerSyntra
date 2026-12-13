@@ -2,10 +2,10 @@ import { useState } from "react";
 import type { Project } from "../lib/types";
 import { inrCompact, pct, stageLabel } from "../lib/format";
 
-const INK = "#13201a";
-const SLATE = "#56675e";
-const GRID = "#e6ebe8";
-const BRAND = "#0e5a3a";
+const INK = "#0b1a2b";
+const SLATE = "#55626f";
+const GRID = "#e6eaee";
+const BRAND = "#007a32";
 const BUDGET = "#9aa8a1";
 const CRITICAL = "#c6342c";
 
