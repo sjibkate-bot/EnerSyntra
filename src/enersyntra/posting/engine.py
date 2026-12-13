@@ -27,7 +27,7 @@ from .errors import (
     ReversalError,
     Unbalanced,
 )
-from .ledger import InMemoryLedger
+from .ledger import InMemoryLedger, Ledger
 from .models import Journal, JournalLine, PostingEvent, PostingRule, Side
 from .money import ZERO
 from .rules import RuleBook
@@ -83,13 +83,13 @@ class PostingEngine:
         chart: ChartOfAccounts,
         rules: RuleBook,
         periods: PeriodCalendar | None = None,
-        ledger: InMemoryLedger | None = None,
+        ledger: Ledger | None = None,
         clock: Callable[[], datetime] = _utcnow,
     ) -> None:
         self.chart = chart
         self.rules = rules
         self.periods = periods or PeriodCalendar()
-        self.ledger = ledger or InMemoryLedger()
+        self.ledger: Ledger = ledger or InMemoryLedger()
         self.exceptions = ExceptionQueue()
         self.clock = clock
 
