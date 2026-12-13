@@ -11,6 +11,8 @@ import UserDetail from "./pages/settings/UserDetail";
 import Company from "./pages/settings/Company";
 import SalesSetup from "./pages/settings/SalesSetup";
 import History from "./pages/settings/History";
+import Roles from "./pages/settings/Roles";
+import RoleEditor from "./pages/settings/RoleEditor";
 import Dashboard from "./pages/Dashboard";
 import Landing from "./pages/Landing";
 import Login from "./pages/Login";
@@ -46,6 +48,8 @@ createRoot(document.getElementById("root")!).render(
             <Route path="account" element={<ChangePassword />} />
             <Route path="settings" element={<RequireAdmin><Users /></RequireAdmin>} />
             <Route path="settings/users/:id" element={<RequireAdmin><UserDetail /></RequireAdmin>} />
+            <Route path="settings/roles" element={<RequireAdmin><Roles /></RequireAdmin>} />
+            <Route path="settings/roles/:key" element={<RequireAdmin><RoleEditor /></RequireAdmin>} />
             <Route path="settings/company" element={<RequireAdmin><Company /></RequireAdmin>} />
             <Route path="settings/sales" element={<RequireAdmin><SalesSetup /></RequireAdmin>} />
             <Route path="settings/history" element={<RequireAdmin><History /></RequireAdmin>} />

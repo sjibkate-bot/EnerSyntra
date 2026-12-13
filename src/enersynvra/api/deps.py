@@ -17,7 +17,8 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from ..platform import db
-from ..platform.access import LEVEL_LABELS, MODULE_LABELS, allows, effective
+from ..platform import roles
+from ..platform.access import LEVEL_LABELS, MODULE_LABELS, allows
 from ..platform.auth import Principal, read_token
 
 _bearer = HTTPBearer(auto_error=False)
@@ -53,7 +54,7 @@ def load_context(s: Session, p: Principal) -> UserContext | None:
     overrides: dict[str, str] = dict(s.execute(text("SELECT module, level FROM user_module_access WHERE user_id = :i"),
                                {"i": p.user_id}).all())
     principal = Principal(p.user_id, p.tenant_id, row[0], row[1], row[2])
-    return UserContext(principal, effective(row[2], overrides), bool(row[4]))
+    return UserContext(principal, roles.effective(roles.get(s, row[2]), overrides), bool(row[4]))
 
 
 def user_context(p: Principal = Depends(current_user)) -> UserContext:

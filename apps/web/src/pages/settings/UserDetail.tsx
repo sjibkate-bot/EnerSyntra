@@ -95,14 +95,14 @@ export default function UserDetail() {
       <div className="record">
         <div className="record-main">
           <section className="panel" aria-labelledby="role-h">
-            <div className="panel-head"><h2 id="role-h">Role</h2></div>
+            <div className="panel-head"><h2 id="role-h">Role</h2><Link to="/app/settings/roles" className="aside">Manage roles</Link></div>
             <div className="panel-body">
               <div className="role-cards" role="radiogroup" aria-labelledby="role-h">
-                {R.roles.map((r) => (
+                {R.roles.filter((r) => r.active || r.key === u.role).map((r) => (
                   <label key={r.key} className={`role-card${draft.role === r.key ? " on" : ""}${isSelf && u.role === "admin" && r.key !== "admin" ? " disabled" : ""}`}>
                     <input type="radio" name="role" value={r.key} checked={draft.role === r.key} disabled={!u.active || (isSelf && u.role === "admin" && r.key !== "admin")}
                            onChange={() => { setNotice(null); setDraft({ role: r.key, access: {} }); }} />
-                    <strong>{r.label}</strong>
+                    <strong>{r.label}{!r.builtin && <em className="role-tag">{r.active ? "Custom" : "Archived"}</em>}</strong>
                     <span>{r.description}</span>
                   </label>
                 ))}
@@ -126,7 +126,7 @@ export default function UserDetail() {
                       <tr key={m.key} className={changed ? "changed" : undefined}>
                         <th scope="row">
                           {m.label}
-                          <span className="sub">{changed ? <>Changed for this person · <button type="button" className="link-btn" onClick={() => setLevel(m.key, defaults[m.key])}>use role default ({R.levels.find((l) => l.key === defaults[m.key])!.label})</button></> : `${draft.role === "admin" ? "Admin" : R.roles.find((r) => r.key === draft.role)!.label} default`}</span>
+                          <span className="sub">{changed ? <>Changed for this person · <button type="button" className="link-btn" onClick={() => setLevel(m.key, defaults[m.key])}>use role default ({R.levels.find((l) => l.key === defaults[m.key])!.label})</button></> : `${R.roles.find((r) => r.key === draft.role)!.label} default`}</span>
                         </th>
                         <td>
                           <div className="segmented levels" role="radiogroup" aria-label={`${m.label} access`}>

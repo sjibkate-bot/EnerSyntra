@@ -3,6 +3,7 @@ import { Link, useLocation } from "react-router-dom";
 
 const TABS = [
   { to: "/app/settings", label: "Users and access" },
+  { to: "/app/settings/roles", label: "Roles" },
   { to: "/app/settings/company", label: "Company" },
   { to: "/app/settings/sales", label: "Sales setup" },
   { to: "/app/settings/history", label: "Change history" },

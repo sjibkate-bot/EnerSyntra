@@ -270,3 +270,92 @@ def test_owners_follow_access(client):
     assert "Owner Candidate" not in client.get("/api/crm/meta", headers=admin).json()["owners"]
     client.patch(f"/api/settings/users/{user_id(client, email)}", headers=admin, json={"access": {"acquisition": "edit"}})
     assert "Owner Candidate" in client.get("/api/crm/meta", headers=admin).json()["owners"]
+
+
+# ---- custom roles ----------------------------------------------------------------------------
+
+BRANCH = {"acquisition": "edit", "engineering": "edit", "commercial": "edit", "supply": "view",
+          "projects": "edit", "energy": "view", "assets": "view", "finance": "none"}
+
+
+def make_role(client, label, defaults=BRANCH, description="Runs a branch: sales and project delivery."):
+    r = client.post("/api/settings/roles", headers=login(client), json={"label": label, "description": description, "defaults": defaults})
+    assert r.status_code == 201, r.text
+    return r.json()
+
+
+def test_custom_role_gives_its_access(client):
+    role = make_role(client, f"Branch manager {uuid.uuid4().hex[:4]}")
+    assert role["key"].startswith("c_") and not role["builtin"] and role["users"] == 0
+    _, h, email = invite(client, "viewer")
+    admin = login(client)
+    uid = user_id(client, email)
+    r = client.patch(f"/api/settings/users/{uid}", headers=admin, json={"role": role["key"]})
+    assert r.status_code == 200 and r.json()["role_label"] == role["label"] and r.json()["overrides"] == {}
+    me = client.get("/api/me", headers=h).json()
+    assert me["role_label"] == role["label"] and me["access"]["projects"] == "edit" and me["access"]["finance"] == "none"
+    assert client.post("/api/crm/leads", json={**LEAD, "company_name": "Branch Lead", "phone": "98200 66001",
+                                                 "email": "b@branch.example"}, headers=h).status_code == 201
+    assert client.get("/api/finance/journals", headers=h).status_code == 403
+    # Even with every module at Manage, a custom role never opens Settings.
+    assert client.get("/api/settings/users", headers=h).status_code == 403
+    # Overrides work on top of a custom role too.
+    client.patch(f"/api/settings/users/{uid}", headers=admin, json={"access": {"finance": "view"}})
+    assert client.get("/api/finance/journals", headers=h).status_code == 200
+    counts = {x["key"]: x["users"] for x in client.get("/api/settings/roles", headers=admin).json()["roles"]}
+    assert counts[role["key"]] == 1
+
+
+def test_editing_a_role_changes_everyone_with_it(client):
+    role = make_role(client, f"Estimator {uuid.uuid4().hex[:4]}", {**BRANCH, "finance": "none", "acquisition": "view"})
+    users = []
+    for _ in range(2):
+        _, h, email = invite(client, "viewer")
+        client.patch(f"/api/settings/users/{user_id(client, email)}", headers=login(client), json={"role": role["key"]})
+        users.append(h)
+    assert all(client.get("/api/finance/journals", headers=h).status_code == 403 for h in users)
+    r = client.put(f"/api/settings/roles/{role['key']}", headers=login(client),
+                   json={"label": role["label"], "description": role["description"], "defaults": {**role["defaults"], "finance": "view"}})
+    assert r.status_code == 200 and r.json()["defaults"]["finance"] == "view"
+    assert all(client.get("/api/finance/journals", headers=h).status_code == 200 for h in users)
+    entry = next(a for a in client.get("/api/settings/audit", headers=login(client)).json() if a["subject"] == role["label"])
+    assert entry["area"] == "roles" and "Business intelligence and finance: No access to View" in entry["detail"]
+    assert "Applies to 2 people now" in entry["detail"]
+
+
+def test_role_validation(client):
+    admin = login(client)
+    for label in ("Sales", "admin"):  # built-in names are taken
+        r = client.post("/api/settings/roles", headers=admin, json={"label": label, "defaults": BRANCH})
+        assert r.status_code == 409 and "already a role" in r.text
+    r = client.post("/api/settings/roles", headers=admin, json={"label": "Half", "defaults": {"acquisition": "edit"}})
+    assert r.status_code == 422 and "every module" in r.text
+    r = client.post("/api/settings/roles", headers=admin, json={"label": "Nothing", "defaults": {m: "none" for m in BRANCH}})
+    assert r.status_code == 422 and "at least one module" in r.text
+    r = client.put("/api/settings/roles/sales", headers=admin, json={"label": "Sales", "defaults": BRANCH})
+    assert r.status_code == 409 and "Duplicate" in r.text
+    r = client.post("/api/settings/roles", headers=login(client, "sales@iniksa.com"), json={"label": "Sneaky", "defaults": BRANCH})
+    assert r.status_code == 403
+    r = client.post("/api/settings/users", headers=admin, json={"full_name": "No Role", "email": "norole@iniksa.com", "role": "c_missing"})
+    assert r.status_code == 422 and "Choose a role" in r.text
+
+
+def test_archive_role(client):
+    role = make_role(client, f"Temp role {uuid.uuid4().hex[:4]}")
+    admin = login(client)
+    _, h, email = invite(client, "viewer")
+    uid = user_id(client, email)
+    client.patch(f"/api/settings/users/{uid}", headers=admin, json={"role": role["key"]})
+    r = client.post(f"/api/settings/roles/{role['key']}/archive", headers=admin)
+    assert r.status_code == 409 and "1 active user has" in r.text
+    client.patch(f"/api/settings/users/{uid}", headers=admin, json={"active": False})
+    r = client.post(f"/api/settings/roles/{role['key']}/archive", headers=admin)
+    assert r.status_code == 200 and r.json()["active"] is False
+    # An archived role cannot be given to anyone new.
+    _, _, other = invite(client, "viewer")
+    r = client.patch(f"/api/settings/users/{user_id(client, other)}", headers=admin, json={"role": role["key"]})
+    assert r.status_code == 422 and "archived" in r.text
+    # The deactivated user still shows the role's name; restoring makes it usable again.
+    assert next(u for u in client.get("/api/settings/users", headers=admin).json() if u["id"] == uid)["role_label"] == role["label"]
+    assert client.post(f"/api/settings/roles/{role['key']}/restore", headers=admin).json()["active"] is True
+    assert client.patch(f"/api/settings/users/{user_id(client, other)}", headers=admin, json={"role": role["key"]}).status_code == 200

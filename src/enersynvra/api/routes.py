@@ -11,8 +11,8 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from ..platform import db
-from ..platform import tenant_config
-from ..platform.access import LEVEL_LABELS, MODULES, ROLE_LABELS, allows
+from ..platform import roles, tenant_config
+from ..platform.access import LEVEL_LABELS, MODULES, allows
 from ..platform.auth import Principal, hash_password, issue_token, verify_password
 from .deps import UserContext, current_user, load_context, require_access, signed_in, tenant_db, user_context
 from ..posting.pg_ledger import PostgresLedger
@@ -41,7 +41,7 @@ def user_payload(s: Session, ctx: UserContext) -> dict[str, Any]:
     p = ctx.principal
     tenant: str = s.execute(text("SELECT name FROM tenants WHERE id = :t"), {"t": str(p.tenant_id)}).scalar_one()
     company = tenant_config.get(s, "company.profile", {})
-    return {"email": p.email, "name": p.full_name, "role": p.role, "role_label": ROLE_LABELS[p.role],
+    return {"email": p.email, "name": p.full_name, "role": p.role, "role_label": roles.get(s, p.role).label,
             "tenant": tenant, "company_line": " · ".join(x for x in ("IN01", company.get("state", "Maharashtra")) if x),
             "is_admin": ctx.is_admin, "must_change_password": ctx.must_change_password,
             "access": ctx.levels,

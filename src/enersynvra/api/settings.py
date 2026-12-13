@@ -6,6 +6,7 @@ can never disagree with what was saved.
 
 from __future__ import annotations
 
+import json
 import re
 import secrets
 from typing import Any, Literal
@@ -19,13 +20,13 @@ from sqlalchemy.orm import Session
 
 from ..crm import pipeline, setup
 from ..platform import tenant_config
-from ..platform.access import (LEVEL_HELP, LEVEL_LABELS, LEVELS, MODULE_LABELS, MODULES, ROLE_DEFAULTS, ROLE_LABELS,
-                               ROLES, effective)
+from ..platform import roles as catalog
+from ..platform.access import LEVEL_HELP, LEVEL_LABELS, LEVELS, MODULE_LABELS, MODULES
 from ..platform.auth import Principal, hash_password
 from .deps import require_admin, tenant_db
 
 router = APIRouter(prefix="/api/settings", tags=["settings"])
-Role = Literal["admin", "sales", "projects", "service", "finance", "viewer"]
+RoleKey = str
 Level = Literal["none", "view", "edit", "manage"]
 EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 GSTIN = re.compile(r"^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$")
@@ -47,10 +48,20 @@ def _temporary_password() -> str:
 
 # ---- reference -----------------------------------------------------------------------------
 
+def _role_json(s: Session, r: catalog.RoleDef, users: dict[str, int]) -> dict[str, Any]:
+    return {"key": r.key, "label": r.label, "description": r.description, "builtin": r.builtin, "active": r.active,
+            "defaults": catalog.effective(r), "users": users.get(r.key, 0), "is_admin": r.is_admin}
+
+
+def _role_counts(s: Session) -> dict[str, int]:
+    return {k: int(n) for k, n in s.execute(text("SELECT role, count(*) FROM users WHERE active GROUP BY role"))}
+
+
 @router.get("/roles")
-def roles(_: Principal = Depends(require_admin)) -> dict[str, Any]:
+def roles_info(_: Principal = Depends(require_admin), s: Session = Depends(tenant_db)) -> dict[str, Any]:
+    counts = _role_counts(s)
     return {
-        "roles": [{"key": k, "label": label, "description": d, "defaults": ROLE_DEFAULTS[k]} for k, label, d in ROLES],
+        "roles": [_role_json(s, r, counts) for r in catalog.catalog(s).values()],
         "modules": [{"key": k, "label": label} for k, label in MODULES],
         "levels": [{"key": k, "label": LEVEL_LABELS[k], "help": LEVEL_HELP[k]} for k in LEVELS],
     }
@@ -65,15 +76,16 @@ def _overrides(s: Session) -> dict[str, dict[str, str]]:
     return out
 
 
-def _user_json(r: Any, overrides: dict[str, str]) -> dict[str, Any]:
-    role = r.role
-    own = {} if role == "admin" else {m: lvl for m, lvl in overrides.items() if lvl != ROLE_DEFAULTS[role][m]}
+def _user_json(s: Session, r: Any, overrides: dict[str, str]) -> dict[str, Any]:
+    role = catalog.get(s, r.role)
+    own = {} if role.is_admin else {m: lvl for m, lvl in overrides.items() if lvl != role.defaults[m]}
     return {
-        "id": str(r.id), "email": r.email, "full_name": r.full_name, "role": role, "role_label": ROLE_LABELS[role],
+        "id": str(r.id), "email": r.email, "full_name": r.full_name, "role": role.key, "role_label": role.label,
+        "role_builtin": role.builtin,
         "active": r.active, "must_change_password": r.must_change_password,
         "last_sign_in_at": r.last_sign_in_at.isoformat() if r.last_sign_in_at else None,
         "created_at": r.created_at.isoformat(),
-        "access": effective(role, own), "overrides": own,
+        "access": catalog.effective(role, own), "overrides": own,
     }
 
 
@@ -92,18 +104,18 @@ def _get_user(s: Session, user_id: UUID, lock: bool = False) -> Any:
 def list_users(_: Principal = Depends(require_admin), s: Session = Depends(tenant_db)) -> list[dict[str, Any]]:
     ov = _overrides(s)
     rows = s.execute(text(f"SELECT {USER_COLS} FROM users ORDER BY active DESC, full_name")).all()
-    return [_user_json(r, ov.get(str(r.id), {})) for r in rows]
+    return [_user_json(s, r, ov.get(str(r.id), {})) for r in rows]
 
 
 @router.get("/users/{user_id}")
 def get_user(user_id: UUID, _: Principal = Depends(require_admin), s: Session = Depends(tenant_db)) -> dict[str, Any]:
-    return _user_json(_get_user(s, user_id), _overrides(s).get(str(user_id), {}))
+    return _user_json(s, _get_user(s, user_id), _overrides(s).get(str(user_id), {}))
 
 
 class InviteIn(BaseModel):
     full_name: str = Field(min_length=2, max_length=120)
     email: str = Field(max_length=254)
-    role: Role
+    role: RoleKey = Field(min_length=2, max_length=44)
 
     @field_validator("full_name")
     @classmethod
@@ -124,6 +136,7 @@ class InviteIn(BaseModel):
 
 @router.post("/users", status_code=201)
 def invite(body: InviteIn, admin: Principal = Depends(require_admin), s: Session = Depends(tenant_db)) -> dict[str, Any]:
+    _check_role(s, body.role)
     password = _temporary_password()
     try:
         with s.begin_nested():
@@ -133,13 +146,13 @@ def invite(body: InviteIn, admin: Principal = Depends(require_admin), s: Session
                 {"e": body.email, "n": body.full_name, "r": body.role, "h": hash_password(password)}).scalar_one()
     except IntegrityError:
         raise HTTPException(409, "This email address already has an account.") from None
-    _audit(s, admin, "users", body.full_name, f"Added {body.email} as {ROLE_LABELS[body.role]}")
-    return {"user": _user_json(_get_user(s, uid), {}), "temporary_password": password}
+    _audit(s, admin, "users", body.full_name, f"Added {body.email} as {catalog.get(s, body.role).label}")
+    return {"user": _user_json(s, _get_user(s, uid), {}), "temporary_password": password}
 
 
 class UserPatch(BaseModel):
     full_name: str | None = Field(default=None, min_length=2, max_length=120)
-    role: Role | None = None
+    role: RoleKey | None = Field(default=None, min_length=2, max_length=44)
     active: bool | None = None
     # A module set to null goes back to the role's default.
     access: dict[str, Level | None] | None = None
@@ -150,6 +163,17 @@ class UserPatch(BaseModel):
         if v and (bad := [m for m in v if m not in MODULE_LABELS]):
             raise ValueError(f"Unknown module: {', '.join(bad)}.")
         return v
+
+
+def _check_role(s: Session, key: str, current: str | None = None) -> None:
+    """A user can be given any built-in role or an active custom role (or keep the one they have)."""
+    if key == current:
+        return
+    r = catalog.catalog(s).get(key)
+    if r is None:
+        raise HTTPException(422, "Choose a role from the list.")
+    if not r.active:
+        raise HTTPException(422, f"The role {r.label} is archived. Restore it in Settings, Roles, or choose another role.")
 
 
 def _active_admins(s: Session) -> int:
@@ -175,9 +199,10 @@ def update_user(user_id: UUID, body: UserPatch, admin: Principal = Depends(requi
         changes.append(f"Name changed from {u.full_name} to {name}")
     role = u.role
     if body.role is not None and body.role != u.role:
+        _check_role(s, body.role, current=u.role)
         role = body.role
         s.execute(text("UPDATE users SET role = :r WHERE id = :i"), {"r": role, "i": user_id})
-        changes.append(f"Role changed from {ROLE_LABELS[u.role]} to {ROLE_LABELS[role]}")
+        changes.append(f"Role changed from {catalog.get(s, u.role).label} to {catalog.get(s, role).label}")
         if role == "admin":
             s.execute(text("DELETE FROM user_module_access WHERE user_id = :i"), {"i": user_id})
     if body.active is not None and body.active != u.active:
@@ -185,11 +210,12 @@ def update_user(user_id: UUID, body: UserPatch, admin: Principal = Depends(requi
         changes.append("Reactivated" if body.active else "Deactivated; can no longer sign in")
     if body.access is not None and role != "admin":
         current = _overrides(s).get(str(user_id), {})
+        rd = catalog.get(s, role)
         for module, level in body.access.items():
-            before = effective(role, current)[module]
-            if level is None or level == ROLE_DEFAULTS[role][module]:
+            before = catalog.effective(rd, current)[module]
+            if level is None or level == rd.defaults[module]:
                 s.execute(text("DELETE FROM user_module_access WHERE user_id = :i AND module = :m"), {"i": user_id, "m": module})
-                after = ROLE_DEFAULTS[role][module]
+                after = rd.defaults[module]
             else:
                 s.execute(text(
                     "INSERT INTO user_module_access (tenant_id, user_id, module, level) "
@@ -200,7 +226,7 @@ def update_user(user_id: UUID, body: UserPatch, admin: Principal = Depends(requi
                 changes.append(f"{MODULE_LABELS[module]}: {LEVEL_LABELS[before]} to {LEVEL_LABELS[after]}")
     if changes:
         _audit(s, admin, "users", u.full_name, "; ".join(changes))
-    return _user_json(_get_user(s, user_id), _overrides(s).get(str(user_id), {}))
+    return _user_json(s, _get_user(s, user_id), _overrides(s).get(str(user_id), {}))
 
 
 @router.post("/users/{user_id}/reset-password")
@@ -213,6 +239,109 @@ def reset_password(user_id: UUID, admin: Principal = Depends(require_admin), s: 
               {"h": hash_password(password), "i": user_id})
     _audit(s, admin, "users", u.full_name, "Password reset; a new password must be set at next sign-in")
     return {"temporary_password": password}
+
+
+# ---- custom roles --------------------------------------------------------------------------
+
+class RoleIn(BaseModel):
+    label: str = Field(min_length=2, max_length=60)
+    description: str = Field(default="", max_length=240)
+    defaults: dict[str, Level]
+
+    @field_validator("label")
+    @classmethod
+    def _label(cls, v: str) -> str:
+        v = " ".join(v.split())
+        if len(v) < 2:
+            raise ValueError("Give the role a name.")
+        return v
+
+    @field_validator("defaults")
+    @classmethod
+    def _defaults(cls, v: dict[str, str]) -> dict[str, str]:
+        if set(v) != set(MODULE_LABELS):
+            raise ValueError("Set an access level for every module.")
+        if all(lvl == "none" for lvl in v.values()):
+            raise ValueError("Give the role access to at least one module.")
+        return v
+
+
+def _label_free(s: Session, label: str, except_key: str | None = None) -> None:
+    for r in catalog.catalog(s).values():
+        if r.key != except_key and r.label.lower() == label.lower():
+            raise HTTPException(409, f"There is already a role called {r.label}. Choose another name.")
+
+
+def _custom(s: Session, key: str) -> catalog.RoleDef:
+    r = catalog.catalog(s).get(key)
+    if r is None:
+        raise HTTPException(404, "Role not found.")
+    if r.builtin:
+        raise HTTPException(409, "Built-in roles cannot be changed. Duplicate it as a custom role instead.")
+    return r
+
+
+@router.post("/roles", status_code=201)
+def create_role(body: RoleIn, admin: Principal = Depends(require_admin), s: Session = Depends(tenant_db)) -> dict[str, Any]:
+    _label_free(s, body.label)
+    taken = set(catalog.catalog(s))
+    base = "c_" + (re.sub(r"[^a-z0-9]+", "_", body.label.lower()).strip("_")[:30] or "role")
+    key, n = base, 2
+    while key in taken:
+        key, n = f"{base}_{n}", n + 1
+    s.execute(text(
+        "INSERT INTO tenant_roles (tenant_id, key, label, description, defaults, created_by) "
+        "VALUES (current_setting('app.tenant_id')::uuid, :k, :l, :d, CAST(:df AS jsonb), :by)"),
+        {"k": key, "l": body.label, "d": body.description.strip(), "df": json.dumps(body.defaults), "by": admin.email})
+    catalog.forget(s)
+    summary = "; ".join(f"{MODULE_LABELS[m]}: {LEVEL_LABELS[body.defaults[m]]}" for m, _ in MODULES if body.defaults[m] != "none")
+    _audit(s, admin, "roles", body.label, f"Role created. {summary}")
+    return _role_json(s, catalog.get(s, key), _role_counts(s))
+
+
+@router.put("/roles/{key}")
+def update_role(key: str, body: RoleIn, admin: Principal = Depends(require_admin), s: Session = Depends(tenant_db)) -> dict[str, Any]:
+    r = _custom(s, key)
+    _label_free(s, body.label, except_key=key)
+    changes: list[str] = []
+    if body.label != r.label:
+        changes.append(f"Renamed from {r.label} to {body.label}")
+    if body.description.strip() != r.description:
+        changes.append("Description changed")
+    for m, _ in MODULES:
+        if body.defaults[m] != r.defaults[m]:
+            changes.append(f"{MODULE_LABELS[m]}: {LEVEL_LABELS[r.defaults[m]]} to {LEVEL_LABELS[body.defaults[m]]}")
+    s.execute(text("UPDATE tenant_roles SET label = :l, description = :d, defaults = CAST(:df AS jsonb) WHERE key = :k"),
+              {"k": key, "l": body.label, "d": body.description.strip(), "df": json.dumps(body.defaults)})
+    catalog.forget(s)
+    if changes:
+        n = _role_counts(s).get(key, 0)
+        who = f" Applies to {n} {'person' if n == 1 else 'people'} now." if n else ""
+        _audit(s, admin, "roles", body.label, "; ".join(changes) + "." + who)
+    return _role_json(s, catalog.get(s, key), _role_counts(s))
+
+
+@router.post("/roles/{key}/archive")
+def archive_role(key: str, admin: Principal = Depends(require_admin), s: Session = Depends(tenant_db)) -> dict[str, Any]:
+    r = _custom(s, key)
+    n = _role_counts(s).get(key, 0)
+    if n:
+        raise HTTPException(409, f"{n} active {'user has' if n == 1 else 'users have'} the role {r.label}. "
+                                 "Give them another role first.")
+    s.execute(text("UPDATE tenant_roles SET active = false WHERE key = :k"), {"k": key})
+    catalog.forget(s)
+    _audit(s, admin, "roles", r.label, "Role archived; it can no longer be given to users")
+    return _role_json(s, catalog.get(s, key), _role_counts(s))
+
+
+@router.post("/roles/{key}/restore")
+def restore_role(key: str, admin: Principal = Depends(require_admin), s: Session = Depends(tenant_db)) -> dict[str, Any]:
+    r = _custom(s, key)
+    _label_free(s, r.label, except_key=key)
+    s.execute(text("UPDATE tenant_roles SET active = true WHERE key = :k"), {"k": key})
+    catalog.forget(s)
+    _audit(s, admin, "roles", r.label, "Role restored")
+    return _role_json(s, catalog.get(s, key), _role_counts(s))
 
 
 # ---- company -------------------------------------------------------------------------------

@@ -126,12 +126,12 @@ function InviteDialog({ onClose }: { onClose: () => void }) {
           </Field>
         </div>
         <Field label="Role" group required error={tried ? errs.role : undefined} k="inv-role"
-               hint="Decides what the person sees and can change. You can adjust single modules afterwards.">
+               hint="Decides what the person sees and can change. You can adjust single modules afterwards, or create your own roles under Roles.">
           <div className="role-cards" role="radiogroup" aria-label="Role">
-            {roles.data?.roles.map((r) => (
+            {roles.data?.roles.filter((r) => r.active).map((r) => (
               <label key={r.key} className={`role-card${role === r.key ? " on" : ""}`}>
                 <input type="radio" name="invite-role" value={r.key} checked={role === r.key} onChange={() => setRole(r.key)} />
-                <strong>{r.label}</strong>
+                <strong>{r.label}{!r.builtin && <em className="role-tag">Custom</em>}</strong>
                 <span>{r.description}</span>
               </label>
             ))}

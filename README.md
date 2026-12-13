@@ -54,12 +54,14 @@ Other demo users, same password, one per role:
 |---|---|---|
 | `sales@iniksa.com` | Sales | Leads and pipeline (edit); projects (view); no finance |
 | `vikram@iniksa.com` | Sales | As Sales, plus Finance raised to View for him only |
+| `rahul@iniksa.com` | Branch manager (custom) | A company-defined role: sales, engineering and projects (edit) |
 | `projects@iniksa.com` | Projects | Survey, procurement and projects (edit); sales (view) |
 | `service@iniksa.com` | Service | Energy and assets (edit) |
 | `finance@iniksa.com` | Finance | Ledger and reports (manage); sales and projects (view) |
 | `owner@iniksa.com` | Viewer | Everything, read-only |
 
-Access is one role per user plus optional per-module overrides (No access / View / Edit / Manage),
+Access is one role per user (a built-in role or a custom role the company defines in Settings, Roles)
+plus optional per-module overrides (No access / View / Edit / Manage),
 set by an Admin under Settings and checked by the server on every request.
 
 The demo company, its customers, projects and alerts are fictional sample data.

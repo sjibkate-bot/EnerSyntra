@@ -639,3 +639,20 @@ table.data td .note { font-style: italic; }
 .stage-select select { height: 30px; font-size: var(--t-s); border: 1px solid var(--line-strong); border-radius: var(--radius-s); padding: 0 6px; background: var(--paper, #fff); }
 td.stale { color: var(--warning); font-weight: 650; }
 .link-like.row-link { font-weight: 650; }
+
+/* Custom roles */
+.role-tag { font-style: normal; font-size: 0.6875rem; font-weight: 650; color: var(--navy); background: var(--mist); border: 1px solid var(--line); border-radius: 999px; padding: 0 7px; margin-left: 8px; vertical-align: 2px; }
+.roles-table .access-line { display: block; }
+.roles-table .access-line strong { color: var(--ink); font-weight: 650; }
+.people-list { list-style: none; padding: 0; margin: 0; display: grid; gap: 10px; }
+.people-list .sub { display: block; font-size: var(--t-xs); color: var(--slate); }
+@media (max-width: 760px) {
+  .tabs { overflow-x: auto; scrollbar-width: none; }
+  .tabs a { white-space: nowrap; }
+  .roles-table thead { display: none; }
+  .roles-table, .roles-table tbody, .roles-table tr, .roles-table td { display: block; width: 100%; }
+  .roles-table tr { padding: 12px 16px; border-top: 1px solid var(--line); }
+  .roles-table td { padding: 2px 0; border: 0; text-align: left; }
+  .roles-table td.r::before { content: "People: "; color: var(--slate); }
+  .roles-table td.row-actions { padding-top: 8px; }
+}

@@ -10,6 +10,7 @@ with row-level security, for loading tenant data.
 
 from __future__ import annotations
 
+import json
 import sys
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
@@ -161,6 +162,12 @@ USERS = [
 ]
 # Per-user exceptions to the role defaults: Vikram, a sales manager, also sees Finance.
 ACCESS_OVERRIDES = [("vikram@iniksa.com", "finance", "view")]
+# A custom role the company defined itself, given to Rahul (who runs the Kochi branch).
+CUSTOM_ROLES = [
+    ("c_branch_manager", "Branch manager", "Runs a branch: wins the work and delivers the projects.",
+     {"acquisition": "edit", "engineering": "edit", "commercial": "edit", "supply": "view", "projects": "edit",
+      "energy": "view", "assets": "view", "finance": "none"}, ["rahul@iniksa.com"]),
+]
 
 
 def _extra_events() -> list:
@@ -205,6 +212,12 @@ def seed(admin_url: str, app_url: str, tenant_name: str = "Iniksa Demo EPC", use
             s.execute(text("INSERT INTO users (tenant_id, email, full_name, role, password_hash) VALUES (:t, :e, :n, :r, :h)"),
                       {**p, "e": email, "n": name, "r": role, "h": hash_password(DEMO_PASSWORD)})
         if users is USERS:
+            for key, label, desc, levels, holders in CUSTOM_ROLES:
+                s.execute(text("INSERT INTO tenant_roles (tenant_id, key, label, description, defaults, created_by) "
+                               "VALUES (:t, :k, :l, :d, CAST(:df AS jsonb), :by)"),
+                          {**p, "k": key, "l": label, "d": desc, "df": json.dumps(levels), "by": DEMO_EMAIL})
+                for email in holders:
+                    s.execute(text("UPDATE users SET role = :k WHERE email = :e"), {"k": key, "e": email})
             for email, module, level in ACCESS_OVERRIDES:
                 s.execute(text("INSERT INTO user_module_access (tenant_id, user_id, module, level) "
                                "SELECT :t, id, :m, :l FROM users WHERE email = :e"), {**p, "e": email, "m": module, "l": level})

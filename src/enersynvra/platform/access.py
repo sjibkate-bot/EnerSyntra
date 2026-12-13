@@ -11,7 +11,8 @@ Levels, lowest to highest:
   edit    create and change records (capture leads, move deals, post journals)
   manage  edit, plus remove other people's files and other module-wide actions
 
-Settings (users, company, sales setup) is not a module: only the Admin role has it.
+Settings (users, roles, company, sales setup) is not a module: only the Admin role has it.
+Companies can add their own roles on top of these built-in ones (see roles.py).
 """
 
 from __future__ import annotations
@@ -64,17 +65,6 @@ ROLE_DEFAULTS: dict[str, dict[str, str]] = {
                 "projects": "view", "energy": "none", "assets": "view", "finance": "manage"},
     "viewer": {m: "view" for m, _ in MODULES},
 }
-
-
-def effective(role: str, overrides: Mapping[str, str] | None = None) -> dict[str, str]:
-    """The level of each module for a user: the role's default unless overridden.
-    Administrators always have every module; their access cannot be lowered."""
-    levels = dict(ROLE_DEFAULTS[role])
-    if role != "admin":
-        for module, level in (overrides or {}).items():
-            if module in levels and level in LEVEL_RANK:
-                levels[module] = level
-    return levels
 
 
 def allows(levels: Mapping[str, str], module: str, minimum: str) -> bool:

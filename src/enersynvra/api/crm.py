@@ -15,7 +15,8 @@ from sqlalchemy.orm import Session
 
 from ..crm import pipeline, segments, setup, sizing
 from ..platform.auth import Principal
-from ..platform.access import allows, effective
+from ..platform import roles
+from ..platform.access import allows
 from .deps import require_access, tenant_db
 from .records import CONTACT_CHANNELS, log_activity
 
@@ -60,7 +61,7 @@ def owner_names(s: Session) -> list[str]:
     for uid, module, level in s.execute(text("SELECT user_id, module, level FROM user_module_access")):
         overrides.setdefault(str(uid), {})[module] = level
     return [name for uid, name, role in s.execute(text("SELECT id, full_name, role FROM users WHERE active ORDER BY full_name"))
-            if allows(effective(role, overrides.get(str(uid))), "acquisition", "edit")]
+            if allows(roles.effective(roles.get(s, role), overrides.get(str(uid))), "acquisition", "edit")]
 
 
 def _check_source(s: Session, key: str, current: str | None = None) -> None:

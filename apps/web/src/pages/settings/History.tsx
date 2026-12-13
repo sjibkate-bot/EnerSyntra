@@ -8,6 +8,7 @@ import { SettingsHeader } from "./SettingsTabs";
 const AREAS = [
   { key: "all", label: "All" },
   { key: "users", label: "Users and access" },
+  { key: "roles", label: "Roles" },
   { key: "company", label: "Company" },
   { key: "sales", label: "Sales setup" },
 ] as const;
