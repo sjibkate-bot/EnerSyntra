@@ -91,5 +91,5 @@ BEGIN
     END LOOP;
 END $$;
 
-GRANT SELECT, INSERT, UPDATE ON leads TO enersyntra_app;
-GRANT SELECT, INSERT ON opportunity_stage_history TO enersyntra_app;
+GRANT SELECT, INSERT, UPDATE ON leads TO enersynvra_app;
+GRANT SELECT, INSERT ON opportunity_stage_history TO enersynvra_app;

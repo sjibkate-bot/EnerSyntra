@@ -4,7 +4,7 @@ from decimal import Decimal
 
 import pytest
 
-from enersyntra.crm import pipeline, segments, sizing
+from enersynvra.crm import pipeline, segments, sizing
 
 
 def test_estimate_takes_the_tightest_limit():

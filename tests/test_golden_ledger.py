@@ -2,8 +2,8 @@
 
 from decimal import Decimal
 
-from enersyntra.posting import Outcome
-from enersyntra.posting.templates import india_epc as t
+from enersynvra.posting import Outcome
+from enersynvra.posting.templates import india_epc as t
 
 
 def run_golden():

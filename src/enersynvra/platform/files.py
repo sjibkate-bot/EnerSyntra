@@ -69,7 +69,7 @@ class StoredFile:
 
 
 def files_root() -> Path:
-    root = Path(os.environ.get("ENERSYNTRA_FILES_DIR", Path.home() / ".enersyntra" / "files"))
+    root = Path(os.environ.get("ENERSYNVRA_FILES_DIR", Path.home() / ".enersynvra" / "files"))
     root.mkdir(parents=True, exist_ok=True)
     return root
 

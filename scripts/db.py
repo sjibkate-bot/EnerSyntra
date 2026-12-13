@@ -4,7 +4,7 @@
     python scripts/db.py seed           # load the demo tenant (Iniksa Demo EPC)
     python scripts/db.py reset          # drop and recreate the database, then migrate and seed
 
-Uses ENERSYNTRA_ADMIN_DATABASE_URL (owner) for schema changes and the app role,
+Uses ENERSYNVRA_ADMIN_DATABASE_URL (owner) for schema changes and the app role,
 with row-level security, for loading tenant data.
 """
 
@@ -22,12 +22,12 @@ from sqlalchemy.engine import make_url
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from enersyntra.platform import db  # noqa: E402
-from enersyntra.platform.auth import hash_password  # noqa: E402
-from enersyntra.platform.config import settings  # noqa: E402
-from enersyntra.posting.engine import PostingEngine  # noqa: E402
-from enersyntra.posting.pg_ledger import PostgresLedger  # noqa: E402
-from enersyntra.posting.templates import india_epc as t  # noqa: E402
+from enersynvra.platform import db  # noqa: E402
+from enersynvra.platform.auth import hash_password  # noqa: E402
+from enersynvra.platform.config import settings  # noqa: E402
+from enersynvra.posting.engine import PostingEngine  # noqa: E402
+from enersynvra.posting.pg_ledger import PostgresLedger  # noqa: E402
+from enersynvra.posting.templates import india_epc as t  # noqa: E402
 
 DEMO_EMAIL = "demo@iniksa.com"
 DEMO_PASSWORD = "EnerSynvra@2026"
@@ -235,7 +235,7 @@ def seed(admin_url: str, app_url: str, tenant_name: str = "Iniksa Demo EPC", use
                     "VALUES (:t, :o, :f, :to, :n, :by, :at)"),
                     {**p, "o": oid, "f": prev, "to": st, "n": note, "by": "sales@iniksa.com", "at": at})
                 prev = st
-        from enersyntra.crm.sizing import estimate as size_estimate
+        from enersynvra.crm.sizing import estimate as size_estimate
         for (company, contact, desig, phone, email, gstin, city, state, industry, source, tariff, bill, load, roof, owner,
              status, days_ago, notes, dq) in LEADS:
             est = size_estimate(Decimal(bill), Decimal(load), Decimal(roof), tariff)

@@ -6,8 +6,8 @@ from decimal import Decimal
 
 import pytest
 
-from enersyntra.posting import GovernanceError, Outcome, PostingRule, RuleLine, Side, simulate, simulate_rule
-from enersyntra.posting.errors import (
+from enersynvra.posting import GovernanceError, Outcome, PostingRule, RuleLine, Side, simulate, simulate_rule
+from enersynvra.posting.errors import (
     AmbiguousRule,
     EmptyJournal,
     IdempotencyConflict,
@@ -19,9 +19,9 @@ from enersyntra.posting.errors import (
     RuleGap,
     Unbalanced,
 )
-from enersyntra.posting.models import AccountRef, PostingEvent
-from enersyntra.posting.money import MoneyError, to_money
-from enersyntra.posting.templates import india_epc as t
+from enersynvra.posting.models import AccountRef, PostingEvent
+from enersynvra.posting.money import MoneyError, to_money
+from enersynvra.posting.templates import india_epc as t
 
 
 @pytest.fixture

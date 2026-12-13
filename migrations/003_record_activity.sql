@@ -47,7 +47,7 @@ BEGIN
     END LOOP;
 END $$;
 
-GRANT SELECT, INSERT ON record_comments TO enersyntra_app;
+GRANT SELECT, INSERT ON record_comments TO enersynvra_app;
 -- Files are removed by marking them deleted (kept for audit); the app may only set the deletion columns.
-GRANT SELECT, INSERT ON record_attachments TO enersyntra_app;
-GRANT UPDATE (deleted_at, deleted_by) ON record_attachments TO enersyntra_app;
+GRANT SELECT, INSERT ON record_attachments TO enersynvra_app;
+GRANT UPDATE (deleted_at, deleted_by) ON record_attachments TO enersynvra_app;

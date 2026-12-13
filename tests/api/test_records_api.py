@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from enersyntra.platform import files
+from enersynvra.platform import files
 
 from .conftest import POSTGRES, login
 

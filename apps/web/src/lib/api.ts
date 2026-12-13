@@ -1,8 +1,8 @@
 // Thin API client. The access token lives in sessionStorage: it is cleared when
 // the browser tab closes. (Phase 1 moves to OIDC with httpOnly refresh cookies.)
 
-const TOKEN_KEY = "enersyntra.token";
-const USER_KEY = "enersyntra.user";
+const TOKEN_KEY = "enersynvra.token";
+const USER_KEY = "enersynvra.user";
 
 export type User = { email: string; name: string; role: string; tenant: string };
 

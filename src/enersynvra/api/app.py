@@ -1,6 +1,6 @@
 """EnerSynvra API application.
 
-    uvicorn enersyntra.api.app:app --reload
+    uvicorn enersynvra.api.app:app --reload
 """
 
 from __future__ import annotations

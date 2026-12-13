@@ -1,8 +1,8 @@
 """Command line for the posting proof of concept.
 
-    python -m enersyntra.posting.cli rules                 # list the India EPC rule set
-    python -m enersyntra.posting.cli golden                # post the blueprint scenario, check control totals
-    python -m enersyntra.posting.cli simulate events.json  # dry-run events from a file, nothing posted
+    python -m enersynvra.posting.cli rules                 # list the India EPC rule set
+    python -m enersynvra.posting.cli golden                # post the blueprint scenario, check control totals
+    python -m enersynvra.posting.cli simulate events.json  # dry-run events from a file, nothing posted
 """
 
 from __future__ import annotations
@@ -86,7 +86,7 @@ def cmd_simulate(path: Path) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="enersyntra-posting", description="EnerSynvra posting engine PoC")
+    parser = argparse.ArgumentParser(prog="enersynvra-posting", description="EnerSynvra posting engine PoC")
     sub = parser.add_subparsers(dest="cmd", required=True)
     sub.add_parser("rules", help="list the India EPC rule set")
     sub.add_parser("golden", help="post the blueprint golden scenario and check control totals")

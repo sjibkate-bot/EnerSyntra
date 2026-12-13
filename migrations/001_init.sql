@@ -1,4 +1,4 @@
--- EnerSyntra initial schema.
+-- EnerSynvra initial schema.
 -- Every business table carries tenant_id and is protected by row-level security:
 -- the application role only ever sees rows of the tenant set in app.tenant_id.
 
@@ -194,13 +194,13 @@ $$;
 -- The application connects as this role. It is not the table owner, so RLS always applies.
 DO $$
 BEGIN
-    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'enersyntra_app') THEN
-        CREATE ROLE enersyntra_app LOGIN PASSWORD 'enersyntra_app';
+    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'enersynvra_app') THEN
+        CREATE ROLE enersynvra_app LOGIN PASSWORD 'enersynvra_app';
     END IF;
 END $$;
-GRANT USAGE ON SCHEMA public TO enersyntra_app;
-GRANT SELECT ON tenants TO enersyntra_app;
-GRANT SELECT, INSERT, UPDATE ON users, companies, accounts, parties, opportunities, projects, energy_alerts TO enersyntra_app;
-GRANT SELECT, INSERT ON journals, journal_lines, processed_events TO enersyntra_app;
-GRANT SELECT, INSERT, UPDATE ON journal_counters TO enersyntra_app;
-GRANT EXECUTE ON FUNCTION auth_lookup(text) TO enersyntra_app;
+GRANT USAGE ON SCHEMA public TO enersynvra_app;
+GRANT SELECT ON tenants TO enersynvra_app;
+GRANT SELECT, INSERT, UPDATE ON users, companies, accounts, parties, opportunities, projects, energy_alerts TO enersynvra_app;
+GRANT SELECT, INSERT ON journals, journal_lines, processed_events TO enersynvra_app;
+GRANT SELECT, INSERT, UPDATE ON journal_counters TO enersynvra_app;
+GRANT EXECUTE ON FUNCTION auth_lookup(text) TO enersynvra_app;

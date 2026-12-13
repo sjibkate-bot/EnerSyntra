@@ -10,13 +10,13 @@ services:
     image: postgres:16
     environment:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
-      POSTGRES_DB: enersyntra
+      POSTGRES_DB: enersynvra
     ports:
       - "${DB_PORT:-5432}:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres -d enersyntra"]
+      test: ["CMD-SHELL", "pg_isready -U postgres -d enersynvra"]
       interval: 3s
       timeout: 3s
       retries: 20
@@ -25,8 +25,8 @@ services:
     build: .
     command: ["sh", "-c", "python scripts/db.py migrate && python scripts/db.py seed"]
     environment: &db-env
-      ENERSYNTRA_DATABASE_URL: postgresql+psycopg://enersyntra_app:enersyntra_app@db:5432/enersyntra
-      ENERSYNTRA_ADMIN_DATABASE_URL: postgresql+psycopg://postgres:${POSTGRES_PASSWORD:-postgres}@db:5432/enersyntra
+      ENERSYNVRA_DATABASE_URL: postgresql+psycopg://enersynvra_app:enersynvra_app@db:5432/enersynvra
+      ENERSYNVRA_ADMIN_DATABASE_URL: postgresql+psycopg://postgres:${POSTGRES_PASSWORD:-postgres}@db:5432/enersynvra
     depends_on:
       db:
         condition: service_healthy
@@ -36,7 +36,7 @@ services:
     build: .
     environment:
       <<: *db-env
-      ENERSYNTRA_JWT_SECRET: ${ENERSYNTRA_JWT_SECRET:-local-docker-secret-change-me-before-any-real-use}
+      ENERSYNVRA_JWT_SECRET: ${ENERSYNVRA_JWT_SECRET:-local-docker-secret-change-me-before-any-real-use}
     ports:
       - "${API_PORT:-8000}:8000"
     volumes:

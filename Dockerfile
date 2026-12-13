@@ -1,4 +1,4 @@
-# EnerSyntra API (FastAPI). Also used by the one-off "setup" service for migrations and demo data.
+# EnerSynvra API (FastAPI). Also used by the one-off "setup" service for migrations and demo data.
 FROM python:3.12-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -14,10 +14,10 @@ RUN pip install .
 COPY migrations ./migrations
 COPY scripts ./scripts
 
-RUN useradd --create-home --uid 10001 enersyntra \
-    && mkdir -p /data/files && chown enersyntra:enersyntra /data/files
-ENV ENERSYNTRA_FILES_DIR=/data/files
-USER enersyntra
+RUN useradd --create-home --uid 10001 enersynvra \
+    && mkdir -p /data/files && chown enersynvra:enersynvra /data/files
+ENV ENERSYNVRA_FILES_DIR=/data/files
+USER enersynvra
 
 EXPOSE 8000
-CMD ["uvicorn", "enersyntra.api.app:app", "--host", "0.0.0.0", "--port", "8000"]
+CMD ["uvicorn", "enersynvra.api.app:app", "--host", "0.0.0.0", "--port", "8000"]

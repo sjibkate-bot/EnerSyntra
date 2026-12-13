@@ -8,9 +8,9 @@ from decimal import Decimal
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from enersyntra.posting import Outcome
-from enersyntra.posting.money import to_money
-from enersyntra.posting.templates import india_epc as t
+from enersynvra.posting import Outcome
+from enersynvra.posting.money import to_money
+from enersynvra.posting.templates import india_epc as t
 
 amounts = st.decimals(min_value=Decimal("0.01"), max_value=Decimal("999999999.99"), places=2)
 days = st.integers(min_value=0, max_value=300).map(lambda n: t.FY_START + timedelta(days=n))
