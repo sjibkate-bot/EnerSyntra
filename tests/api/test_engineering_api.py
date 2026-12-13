@@ -1,0 +1,131 @@
+"""Survey & engineering: survey workflow with maker-checker, designs with revisions, and access."""
+
+from __future__ import annotations
+
+from datetime import date
+
+import pytest
+from sqlalchemy import create_engine, text
+from sqlalchemy.exc import DBAPIError
+
+from .conftest import ADMIN_URL, POSTGRES, login
+
+pytestmark = pytest.mark.skipif(not POSTGRES, reason="PostgreSQL not reachable")
+PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 64
+
+FULL = {
+    "address": "Survey No. 12, Ranjangaon MIDC, Pune", "floors": "1", "roof_access": "staircase", "roof_type": "rcc_flat",
+    "roof_condition": "good", "usable_area_m2": "900", "azimuth": "180", "tilt": "12", "shading": "none", "connection": "LT",
+    "sanctioned_load_kva": "150", "discom": "MSEDCL", "meter_phase": "three", "distance_to_panel_m": "40",
+}
+
+
+def opp_id(client, h, title):
+    return next(o["id"] for o in client.get("/api/crm/opportunities", headers=h).json() if o["title"] == title)
+
+
+def test_demo_data_is_consistent(client):
+    h = login(client, "projects@iniksa.com")
+    surveys = client.get("/api/engineering/surveys", headers=h).json()
+    assert sorted(s["status"] for s in surveys) == ["approved", "approved", "scheduled", "submitted"]
+    designs = client.get("/api/engineering/designs", headers=h).json()
+    approved = next(d for d in designs if d["status"] == "approved")
+    assert approved["ok"] and approved["customer"] == "Aravali Polymers"
+    assert client.get("/api/engineering/meta", headers=h).json()["surveyors"]
+
+
+def test_full_survey_and_design_cycle(client):
+    meera, sneha = login(client, "projects@iniksa.com"), login(client, "demo@iniksa.com")
+    oid = opp_id(client, sneha, "Warehouse rooftop, phase 2")   # Malabar, still a lead
+    r = client.post("/api/engineering/surveys", headers=meera,
+                    json={"opportunity_id": oid, "scheduled_on": date.today().isoformat(), "surveyor": "Meera Kulkarni"})
+    assert r.status_code == 201, r.text
+    sv = r.json()
+    assert client.get(f"/api/crm/opportunities/{oid}", headers=sneha).json()["stage"] == "survey"
+
+    # Submitting an empty survey lists what is missing, including the photo.
+    r = client.post(f"/api/engineering/surveys/{sv['id']}/submit", headers=meera)
+    assert r.status_code == 422 and "At least one site photo" in r.json()["detail"]["missing"]
+
+    checklist = {k["key"]: True for k in client.get("/api/engineering/meta", headers=meera).json()["checklist"]}
+    r = client.put(f"/api/engineering/surveys/{sv['id']}", headers=meera, json={"data": FULL, "checklist": checklist})
+    assert r.status_code == 200 and r.json()["progress"]["filled"] == r.json()["progress"]["required"]
+    up = client.post(f"/api/records/survey/{sv['id']}/attachments", headers=meera, data={"category": "site_photo"},
+                     files={"file": ("roof.png", PNG, "image/png")})
+    assert up.status_code == 201, up.text
+    assert client.post(f"/api/engineering/surveys/{sv['id']}/submit", headers=meera).status_code == 200
+
+    # Maker-checker: the person who submitted cannot approve.
+    r = client.post(f"/api/engineering/surveys/{sv['id']}/approve", headers=meera)
+    assert r.status_code == 409 and "Someone other" in r.json()["detail"]
+    assert client.put(f"/api/engineering/surveys/{sv['id']}", headers=meera, json={"data": FULL}).status_code == 200
+    assert client.post(f"/api/engineering/surveys/{sv['id']}/approve", headers=sneha).status_code == 200
+    assert client.put(f"/api/engineering/surveys/{sv['id']}", headers=meera, json={"data": FULL}).status_code == 409
+    assert client.get(f"/api/crm/opportunities/{oid}", headers=sneha).json()["stage"] == "design"
+
+    # Design: suggested from the survey, edited, then approved; capacity follows the design.
+    r = client.post("/api/engineering/designs", headers=meera, json={"survey_id": sv["id"]})
+    assert r.status_code == 201, r.text
+    d = r.json()
+    assert d["ok"] and d["inputs"]["roof_type"] == "rcc_flat" and d["inputs"]["ac_cable_m"] == 40
+    inputs = dict(d["inputs"], inverter_count=1)    # one inverter: DC/AC far too high
+    r = client.put(f"/api/engineering/designs/{d['id']}", headers=meera, json={"inputs": inputs})
+    assert r.status_code == 200 and not r.json()["ok"]
+    r = client.post(f"/api/engineering/designs/{d['id']}/approve", headers=sneha)
+    assert r.status_code == 422 and r.json()["detail"]["code"] == "design_failing"
+
+    r = client.put(f"/api/engineering/designs/{d['id']}", headers=meera,
+                   json={"inputs": d["inputs"], "bom_overrides": {"EARTH-KIT": "6"}, "notes": "Extra earthing for the DG set"})
+    line = next(b for b in r.json()["bom"] if b["code"] == "EARTH-KIT")
+    assert line["qty"] == "6" and "Changed by the engineer" in line["basis"]
+    r = client.post(f"/api/engineering/designs/{d['id']}/approve", headers=sneha)
+    assert r.status_code == 200 and r.json()["status"] == "approved"
+    assert client.get(f"/api/crm/opportunities/{oid}", headers=sneha).json()["capacity_kwp"] == d["dc_kwp"]
+    assert client.put(f"/api/engineering/designs/{d['id']}", headers=meera, json={"inputs": d["inputs"]}).status_code == 409
+
+    # Revision 2 carries the override; approving it replaces revision 1.
+    r2 = client.post(f"/api/engineering/designs/{d['id']}/revise", headers=meera).json()
+    assert r2["revision"] == 2 and next(b for b in r2["bom"] if b["code"] == "EARTH-KIT")["qty"] == "6"
+    assert client.post(f"/api/engineering/designs/{d['id']}/revise", headers=meera).status_code == 409
+    assert client.post(f"/api/engineering/designs/{r2['id']}/approve", headers=sneha).status_code == 200
+    assert client.get(f"/api/engineering/designs/{d['id']}", headers=meera).json()["status"] == "superseded"
+    summary = client.get(f"/api/engineering/opportunities/{oid}", headers=sneha).json()
+    assert [x["revision"] for x in summary["designs"]] == [2]
+
+
+def test_design_needs_an_approved_survey_and_preview_does_not_save(client):
+    meera = login(client, "projects@iniksa.com")
+    pending = next(s for s in client.get("/api/engineering/surveys", headers=meera).json() if s["status"] == "submitted")
+    assert client.post("/api/engineering/designs", headers=meera, json={"survey_id": pending["id"]}).status_code == 409
+    d = next(x for x in client.get("/api/engineering/designs", headers=meera).json() if x["status"] == "draft")
+    full = client.get(f"/api/engineering/designs/{d['id']}", headers=meera).json()
+    p = client.post("/api/engineering/designs/preview", headers=meera, json={"inputs": dict(full["inputs"], strings=1)})
+    assert p.status_code == 200 and any(c["status"] == "fail" for c in p.json()["results"]["checks"])
+    assert client.get(f"/api/engineering/designs/{d['id']}", headers=meera).json()["ok"] == full["ok"]
+
+
+def test_engineering_access(client):
+    sales, owner = login(client, "sales@iniksa.com"), login(client, "owner@iniksa.com")
+    surveys = client.get("/api/engineering/surveys", headers=owner)
+    assert surveys.status_code == 200
+    sid = surveys.json()[0]["id"]
+    assert client.put(f"/api/engineering/surveys/{sid}", headers=owner, json={"data": {}}).status_code == 403
+    # Anyone who can see a record can comment on it; uploading needs Edit.
+    assert client.post(f"/api/records/survey/{sid}/comments", headers=owner, json={"body": "Is the roof ready?"}).status_code == 201
+    up = client.post(f"/api/records/survey/{sid}/attachments", headers=owner, data={"category": "site_photo"},
+                     files={"file": ("roof.png", PNG, "image/png")})
+    assert up.status_code == 403
+    # Sales can see surveys (view by default) but cannot schedule one.
+    oid = opp_id(client, sales, "Second campus, Wardha Road")
+    r = client.post("/api/engineering/surveys", headers=sales,
+                    json={"opportunity_id": oid, "scheduled_on": date.today().isoformat(), "surveyor": "Meera Kulkarni"})
+    assert r.status_code == 403
+
+
+def test_approved_design_is_locked_in_the_database():
+    eng = create_engine(ADMIN_URL)
+    for sql in ("UPDATE designs SET notes = 'changed' WHERE status = 'approved'", "DELETE FROM designs"):
+        with pytest.raises(DBAPIError):
+            with eng.begin() as c:
+                c.execute(text(sql))
+    eng.dispose()

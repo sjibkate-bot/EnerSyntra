@@ -16,7 +16,8 @@ One platform, from lead generation to lifetime energy asset management.
 | Login: argon2 password hashes, signed access tokens (JWT); role-based module access; Admin-only Settings | `src/enersynvra/platform/auth.py`, `src/enersynvra/api/deps.py` | Built (OIDC/Keycloak in Phase 1) |
 | API: dashboard, CRM, projects, finance (journals, trial balance, simulate, post), energy alerts | `src/enersynvra/api/` | Built, 13 API tests |
 | Web app: landing page, login, dashboard, CRM, projects, ledger, energy preview | `apps/web/` | Built |
-| Survey & engineering, commercial, procurement, asset lifecycle screens | `apps/web` placeholders | Planned (see build plan) |
+| Survey & engineering: site surveys with maker-checker approval and photos; sales-stage design with live engineering checks, yield estimate and bill of materials; locked approved revisions | `src/enersynvra/engineering/`, `src/enersynvra/api/engineering.py`, `apps/web/src/pages/engineering/` | Built, 20 tests |
+| Commercial, procurement, asset lifecycle screens | `apps/web` placeholders | Planned (see build plan) |
 
 ## Run everything in Docker
 

@@ -27,6 +27,8 @@ services:
     environment: &db-env
       ENERSYNVRA_DATABASE_URL: postgresql+psycopg://enersynvra_app:enersynvra_app@db:5432/enersynvra
       ENERSYNVRA_ADMIN_DATABASE_URL: postgresql+psycopg://postgres:${POSTGRES_PASSWORD:-postgres}@db:5432/enersynvra
+    volumes:
+      - files:/data/files   # demo site photos are stored here, shared with the api
     depends_on:
       db:
         condition: service_healthy

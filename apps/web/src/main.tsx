@@ -1,4 +1,7 @@
 import { StrictMode } from "react";
+import { DesignList, ItemList, SurveyList } from "./pages/engineering/EngineeringPages";
+import SurveyDetail from "./pages/engineering/SurveyDetail";
+import DesignDetail from "./pages/engineering/DesignDetail";
 import { createRoot } from "react-dom/client";
 import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -49,6 +52,11 @@ createRoot(document.getElementById("root")!).render(
             <Route path="finance/payables" element={<RequireModule module="finance"><FinancePayables /></RequireModule>} />
             <Route path="finance/profit-and-loss" element={<RequireModule module="finance"><FinanceProfitLoss /></RequireModule>} />
             <Route path="finance/books" element={<RequireModule module="finance"><FinanceBooks /></RequireModule>} />
+            <Route path="engineering" element={<RequireModule module="engineering"><SurveyList /></RequireModule>} />
+            <Route path="engineering/designs" element={<RequireModule module="engineering"><DesignList /></RequireModule>} />
+            <Route path="engineering/items" element={<RequireModule module="engineering"><ItemList /></RequireModule>} />
+            <Route path="engineering/surveys/:id" element={<RequireModule module="engineering"><SurveyDetail /></RequireModule>} />
+            <Route path="engineering/designs/:id" element={<RequireModule module="engineering"><DesignDetail /></RequireModule>} />
             <Route path="insights" element={<Insights />} />
             <Route path="energy" element={<RequireModule module="energy"><Energy /></RequireModule>} />
             <Route path="module/:slug" element={<Planned />} />

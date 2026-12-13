@@ -20,23 +20,42 @@ from sqlalchemy.orm import Session
 from ..platform import db, files
 from ..platform.auth import Principal
 from ..platform.config import settings
-from ..platform.access import allows
+from ..platform.access import MODULE_LABELS, allows
 from .deps import UserContext, require_access, signed_in, tenant_db, user_context
 
 router = APIRouter(prefix="/api", tags=["records"])
-Entity = Literal["lead", "opportunity"]
-# Leads and opportunities both belong to Customer acquisition.
-VIEW = require_access("acquisition", "view")
-EDIT = require_access("acquisition", "edit")
+Entity = Literal["lead", "opportunity", "survey"]
+# Which module's access governs a record's comments and files.
+ENTITY_MODULE = {"lead": "acquisition", "opportunity": "acquisition", "survey": "engineering"}
+ENTITY_TABLE = {"lead": "leads", "opportunity": "opportunities", "survey": "site_surveys"}
+
+
+def _check(ctx: UserContext, entity: str, minimum: str) -> Principal:
+    module = ENTITY_MODULE[entity]
+    if not allows(ctx.levels, module, minimum):
+        raise HTTPException(403, f"You do not have access to {'see' if minimum == 'view' else 'change'} "
+                                 f"{MODULE_LABELS[module]}. Ask your administrator.")
+    return ctx.principal
+
+
+def entity_access(minimum: str):  # type: ignore[no-untyped-def]
+    """Access to a record's comments and files follows the module the record belongs to."""
+    def dep(entity: Entity, ctx: UserContext = Depends(user_context), _: Principal = Depends(signed_in)) -> Principal:
+        return _check(ctx, entity, minimum)
+    return dep
+
+
+VIEW = entity_access("view")
+EDIT = entity_access("edit")
 LINK_TTL = timedelta(minutes=10)
 # How a salesperson reached the customer; recorded on every contact entry.
 CONTACT_CHANNELS = {"call": "Phone call", "visit": "Site visit", "meeting": "Meeting", "whatsapp": "WhatsApp", "email": "Email"}
 
 
 def _require_entity(s: Session, entity: str, entity_id: UUID) -> None:
-    table = {"lead": "leads", "opportunity": "opportunities"}[entity]
+    table = ENTITY_TABLE[entity]
     if not s.execute(text(f"SELECT 1 FROM {table} WHERE id = :i"), {"i": entity_id}).first():  # RLS hides other tenants
-        raise HTTPException(404, f"{entity.capitalize()} not found.")
+        raise HTTPException(404, {"lead": "Lead", "opportunity": "Opportunity", "survey": "Site survey"}[entity] + " not found.")
 
 
 def _sources(s: Session, entity: str, entity_id: UUID) -> list[tuple[str, UUID]]:
@@ -135,13 +154,14 @@ def upload(entity: Entity, entity_id: UUID, category: str = Form(...), file: Upl
 
 
 @router.delete("/attachments/{attachment_id}")
-def remove(attachment_id: UUID, user: Principal = Depends(EDIT), ctx: UserContext = Depends(user_context),
+def remove(attachment_id: UUID, ctx: UserContext = Depends(user_context), _: Principal = Depends(signed_in),
            s: Session = Depends(tenant_db)) -> dict[str, str]:
     r = s.execute(text("SELECT entity_type, entity_id, filename, uploaded_by FROM record_attachments "
                        "WHERE id = :i AND deleted_at IS NULL"), {"i": attachment_id}).first()
     if not r:
         raise HTTPException(404, "File not found.")
-    if r[3] != user.email and not allows(ctx.levels, "acquisition", "manage"):
+    user = _check(ctx, r[0], "edit")
+    if r[3] != user.email and not allows(ctx.levels, ENTITY_MODULE[r[0]], "manage"):
         raise HTTPException(403, "Only the person who uploaded a file, or someone with Manage access, can remove it.")
     s.execute(text("UPDATE record_attachments SET deleted_at = now(), deleted_by = :u WHERE id = :i"),
               {"i": attachment_id, "u": user.email})
@@ -150,10 +170,14 @@ def remove(attachment_id: UUID, user: Principal = Depends(EDIT), ctx: UserContex
 
 
 @router.get("/attachments/{attachment_id}/link")
-def link(attachment_id: UUID, user: Principal = Depends(VIEW), s: Session = Depends(tenant_db)) -> dict[str, str]:
+def link(attachment_id: UUID, ctx: UserContext = Depends(user_context), _: Principal = Depends(signed_in),
+         s: Session = Depends(tenant_db)) -> dict[str, str]:
     """A short-lived URL for viewing a file in the browser (image, video or PDF) without sending the login token."""
-    if not s.execute(text("SELECT 1 FROM record_attachments WHERE id = :i AND deleted_at IS NULL"), {"i": attachment_id}).first():
+    kind = s.execute(text("SELECT entity_type FROM record_attachments WHERE id = :i AND deleted_at IS NULL"),
+                     {"i": attachment_id}).scalar_one_or_none()
+    if kind is None:
         raise HTTPException(404, "File not found.")
+    user = _check(ctx, kind, "view")
     token = jwt.encode({"aid": str(attachment_id), "tid": str(user.tenant_id), "purpose": "file",
                         "exp": datetime.now(timezone.utc) + LINK_TTL}, settings.jwt_secret, algorithm="HS256")
     return {"url": f"/api/files/{attachment_id}?token={token}"}

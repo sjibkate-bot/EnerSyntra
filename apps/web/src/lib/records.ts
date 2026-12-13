@@ -1,7 +1,8 @@
 // Comments, activity and attachments on leads and opportunities.
 import { api, session } from "./api";
 
-export type EntityType = "lead" | "opportunity";
+export type EntityType = "lead" | "opportunity" | "survey";
+export const ENTITY_MODULE = { lead: "acquisition", opportunity: "acquisition", survey: "engineering" } as const;
 
 export type ActivityEntry = {
   id: string;

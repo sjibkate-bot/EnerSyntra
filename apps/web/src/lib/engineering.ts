@@ -1,0 +1,61 @@
+// Survey & engineering API types and hooks.
+import { useQuery } from "@tanstack/react-query";
+import { api } from "./api";
+
+export type FieldSpec = {
+  key: string; label: string; type: "text" | "number" | "select" | "gps"; required: boolean;
+  options?: [string, string][]; hint?: string; wide?: boolean;
+};
+export type EngMeta = {
+  sections: { key: string; label: string; fields: FieldSpec[] }[];
+  checklist: { key: string; label: string }[];
+  surveyors: string[];
+  roof_types: { key: string; label: string }[];
+  shading: { key: string; label: string }[];
+  base_yield: string;
+};
+
+export type SurveyStatus = "scheduled" | "submitted" | "approved";
+export type Survey = {
+  id: string; number: string; opportunity_id: string; opportunity: string; customer: string; city: string; stage: string;
+  target_kwp: string; status: SurveyStatus; status_label: string; scheduled_on: string; surveyor: string;
+  data: Record<string, string>; checklist: Record<string, boolean>; notes: string; photos: number;
+  progress: { filled: number; required: number; checklist: number; checklist_total: number };
+  submitted_by: string | null; submitted_name: string | null; approved_name: string | null; submitted_at: string | null; approved_by: string | null; approved_at: string | null;
+  created_by: string; updated_at: string; designs?: DesignSummary[];
+};
+
+export type DesignStatus = "draft" | "approved" | "superseded";
+export type DesignSummary = {
+  id: string; number: string; revision: number; status: DesignStatus; status_label: string;
+  opportunity_id: string; opportunity: string; customer: string;
+  dc_kwp: string; ac_kw: string; annual_kwh: string; bom_total: string; cost_per_wp: string; ok: boolean;
+  updated_at: string; approved_by: string | null;
+};
+export type DesignInputs = {
+  module_code: string; module_count: number; inverter_code: string; inverter_count: number;
+  modules_per_string: number; strings: number; tilt: number; azimuth: number; roof_type: string; shading: string;
+  usable_area_m2: string | null; ac_cable_m: number;
+};
+export type Check = { key: string; status: "pass" | "warn" | "fail"; message: string };
+export type DesignResults = {
+  dc_kwp: string; ac_kw: string; dc_ac_ratio: string; module_area_m2: string; area_needed_m2: string;
+  yield_kwh_per_kwp: string; annual_kwh: string; factors: Record<string, string>; ok: boolean; checks: Check[];
+  bom_total: string; cost_per_wp: string; overrides?: Record<string, string>;
+};
+export type BomLine = { code: string; name: string; category: string; unit: string; qty: string; unit_cost: string; amount: string; basis: string };
+export type Design = DesignSummary & {
+  inputs: DesignInputs; results: DesignResults; bom: BomLine[]; notes: string; survey_id: string | null;
+  survey_number: string | null; survey_status: SurveyStatus | null; target_kwp: string; created_by: string; approved_at: string | null;
+  revisions: { id: string; revision: number; status: DesignStatus; status_label: string; dc_kwp: string }[];
+};
+export type Item = { code: string; name: string; category: string; unit: string; unit_cost: string; watt_peak: number; ac_kw: string; make: string };
+
+export const useEngMeta = () => useQuery({ queryKey: ["eng", "meta"], queryFn: () => api<EngMeta>("/api/engineering/meta"), staleTime: 60_000 });
+export const useItems = () => useQuery({ queryKey: ["eng", "items"], queryFn: () => api<Item[]>("/api/engineering/items"), staleTime: 60_000 });
+
+export const surveyPill = (s: SurveyStatus) => (s === "approved" ? "pill-good" : s === "submitted" ? "pill-warning" : "pill-info");
+export const designPill = (s: DesignStatus) => (s === "approved" ? "pill-good" : s === "draft" ? "pill-info" : "pill-muted");
+export const CATEGORY_LABEL: Record<string, string> = {
+  module: "Modules", inverter: "Inverters", structure: "Mounting structure", cable: "Cables", bos: "Balance of system", battery: "Batteries", service: "Services",
+};

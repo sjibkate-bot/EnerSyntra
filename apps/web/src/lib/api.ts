@@ -21,7 +21,7 @@ export type User = {
 };
 
 export class ApiError extends Error {
-  constructor(public status: number, message: string, public code?: string) {
+  constructor(public status: number, message: string, public code?: string, public missing: string[] = []) {
     super(message);
   }
 }
@@ -78,6 +78,7 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   if (!res.ok) {
     let message = `Request failed (${res.status})`;
     let code: string | undefined;
+    let missing: string[] = [];
     try {
       const body = await res.json();
       const detail = body.detail;
@@ -85,11 +86,12 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
       else if (detail?.message) {
         message = detail.message;
         code = detail.code;
+        if (Array.isArray(detail.missing)) missing = detail.missing;
       }
     } catch {
       /* non-JSON error body */
     }
-    throw new ApiError(res.status, message, code);
+    throw new ApiError(res.status, message, code, missing);
   }
   return res.json() as Promise<T>;
 }

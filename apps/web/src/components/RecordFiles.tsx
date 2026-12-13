@@ -2,7 +2,7 @@ import { DragEvent, useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, session } from "../lib/api";
 import { useCan } from "../lib/access";
-import { Attachment, EntityType, FileCategory, fileLink, fileSize, uploadFile } from "../lib/records";
+import { Attachment, ENTITY_MODULE, EntityType, FileCategory, fileLink, fileSize, uploadFile } from "../lib/records";
 import { date } from "../lib/format";
 import { Dialog } from "./Dialog";
 
@@ -14,13 +14,13 @@ export function RecordFiles({ entity, id, canEdit }: { entity: EntityType; id: s
   const key = ["attachments", entity, id];
   const cats = useQuery({ queryKey: ["file-categories"], queryFn: () => api<FileCategory[]>("/api/files/categories"), staleTime: Infinity });
   const list = useQuery({ queryKey: key, queryFn: () => api<Attachment[]>(`/api/records/${entity}/${id}/attachments`) });
-  const [category, setCategory] = useState("electricity_bill");
+  const [category, setCategory] = useState(entity === "survey" ? "site_photo" : "electricity_bill");
   const [pending, setPending] = useState<Pending[]>([]);
   const [over, setOver] = useState(false);
   const [viewing, setViewing] = useState<Attachment | null>(null);
   const input = useRef<HTMLInputElement>(null);
   const me = session.user();
-  const canManage = useCan("acquisition", "manage");
+  const canManage = useCan(ENTITY_MODULE[entity], "manage");
 
   const remove = useMutation({
     mutationFn: (a: Attachment) => api(`/api/attachments/${a.id}`, { method: "DELETE" }),
@@ -91,7 +91,7 @@ export function RecordFiles({ entity, id, canEdit }: { entity: EntityType; id: s
         ))}
 
         {list.data?.length === 0 && pending.length === 0 && (
-          <p className="muted" style={{ marginTop: canEdit ? 12 : 0 }}>No files yet. Attach the latest electricity bill and site photos.</p>
+          <p className="muted" style={{ marginTop: canEdit ? 12 : 0 }}>{entity === "survey" ? "No photos yet. Add at least one roof photo before submitting." : "No files yet. Attach the latest electricity bill and site photos."}</p>
         )}
 
         {groups.map(({ cat, items }) => (
