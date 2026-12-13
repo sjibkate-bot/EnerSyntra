@@ -1,0 +1,143 @@
+"""CRM API: lead capture, duplicates, qualification, pipeline moves, history, segmentation."""
+
+from __future__ import annotations
+
+import pytest
+from sqlalchemy import create_engine, text
+from sqlalchemy.exc import DBAPIError
+
+from .conftest import ADMIN_URL, POSTGRES, login
+
+pytestmark = pytest.mark.skipif(not POSTGRES, reason="PostgreSQL not reachable")
+
+LEAD = {
+    "company_name": "Nashik Valley Wines", "contact_name": "Asha Pawar", "designation": "Director",
+    "phone": "+91 98230 11223", "email": "asha@nashikvalley.example", "city": "Nashik", "state": "Maharashtra",
+    "industry": "Food processing", "source": "website", "tariff_category": "HT", "monthly_bill_inr": "620000",
+    "sanctioned_load_kva": "260", "roof_area_sqm": "3100", "owner": "Ananya Kulkarni", "notes": "Wants a site visit next week.",
+}
+
+
+def test_meta_lists_stages_sources_and_owners(client):
+    m = client.get("/api/crm/meta", headers=login(client)).json()
+    assert [s["label"] for s in m["stages"]][:5] == ["Qualified", "Site survey", "Design", "Proposal sent", "Negotiation"]
+    assert "Ananya Kulkarni" in m["owners"] and "Amit Deshpande" not in m["owners"]  # finance users do not own deals
+
+
+def test_estimate_endpoint(client):
+    r = client.post("/api/crm/estimate", json={"monthly_bill_inr": "620000", "sanctioned_load_kva": "260",
+                                               "roof_area_sqm": "3100", "tariff_category": "HT"}, headers=login(client)).json()
+    assert r["kwp"] == "260.00" and r["limited_by"] == "sanctioned_load"
+
+
+def test_create_lead_and_estimate_is_stored(client):
+    h = login(client, "sales@iniksa.com")
+    r = client.post("/api/crm/leads", json=LEAD, headers=h)
+    assert r.status_code == 201, r.text
+    lead = r.json()
+    assert lead["status"] == "new" and lead["estimated_kwp"] == "260.00" and lead["created_by"] == "sales@iniksa.com"
+
+
+@pytest.mark.parametrize("change,message", [
+    ({"phone": None, "email": None}, "phone number or an email"),
+    ({"gstin": "27ABC"}, "15 characters"),
+    ({"email": "not-an-email"}, "email address"),
+    ({"industry": "Space mining"}, "industry from the list"),
+])
+def test_lead_validation(client, change, message):
+    r = client.post("/api/crm/leads", json={**LEAD, **change}, headers=login(client))
+    assert r.status_code == 422 and message in r.text
+
+
+def test_finance_role_cannot_capture_leads(client):
+    assert client.post("/api/crm/leads", json=LEAD, headers=login(client, "finance@iniksa.com")).status_code == 403
+
+
+def test_duplicate_check_finds_customer_by_gstin_and_phone(client):
+    h = login(client)
+    found = client.get("/api/crm/duplicates", params={"gstin": "27aaacs4821k1z2"}, headers=h).json()
+    assert any(f["kind"] == "customer" and f["name"] == "Shree Ganesh Textiles" and "same GSTIN" in f["reasons"] for f in found)
+    by_phone = client.get("/api/crm/duplicates", params={"phone": "9820041122"}, headers=h).json()
+    assert {f["kind"] for f in by_phone} == {"customer", "lead"}  # existing customer and their open lead
+    by_name = client.get("/api/crm/duplicates", params={"company": "Shree Ganesh Textiles Pvt Ltd"}, headers=h).json()
+    assert any("same company name" in f["reasons"] for f in by_name)
+
+
+def test_qualify_creates_customer_opportunity_and_history(client):
+    h = login(client, "sales@iniksa.com")
+    lead = client.post("/api/crm/leads", json={**LEAD, "company_name": "Qualify Test Foods", "phone": "98230 99887",
+                                               "email": "q@qualify.example"}, headers=h).json()
+    r = client.post(f"/api/crm/leads/{lead['id']}/qualify", json={"title": "Main plant rooftop", "capacity_kwp": "260"}, headers=h)
+    assert r.status_code == 200, r.text
+    opp_id = r.json()["opportunity_id"]
+    opps = {o["id"]: o for o in client.get("/api/crm/opportunities", headers=h).json()}
+    assert opps[opp_id]["stage"] == "lead" and opps[opp_id]["customer"] == "Qualify Test Foods"
+    assert opps[opp_id]["value"] == "10920000.00"  # 260 kWp × ₹42,000 indicative
+    hist = client.get(f"/api/crm/opportunities/{opp_id}/history", headers=h).json()
+    assert hist[0]["to_stage"] == "lead" and hist[0]["from_stage"] is None
+    again = client.post(f"/api/crm/leads/{lead['id']}/qualify", json={"title": "Again", "capacity_kwp": "10"}, headers=h)
+    assert again.status_code == 409
+
+
+def test_qualify_can_link_existing_customer(client):
+    h = login(client)
+    leads = client.get("/api/crm/leads?status=new", headers=h).json()
+    repeat = next(l for l in leads if l["company_name"] == "Shree Ganesh Textiles")
+    customer = next(f for f in client.get("/api/crm/duplicates", params={"gstin": repeat["gstin"]}, headers=h).json()
+                    if f["kind"] == "customer")
+    before = client.get("/api/crm/segments", headers=h).json()["customers"]
+    r = client.post(f"/api/crm/leads/{repeat['id']}/qualify",
+                    json={"title": "Weaving unit 2 rooftop", "capacity_kwp": "380", "existing_customer_id": customer["id"]}, headers=h)
+    assert r.status_code == 200
+    after = client.get("/api/crm/segments", headers=h).json()["customers"]
+    assert len(after) == len(before)  # no second customer record
+
+
+def test_disqualify_needs_reason(client):
+    h = login(client)
+    lead = client.post("/api/crm/leads", json={**LEAD, "company_name": "Too Small Ltd", "phone": "98230 00001",
+                                               "email": "s@small.example"}, headers=h).json()
+    assert client.post(f"/api/crm/leads/{lead['id']}/disqualify", json={"reason": ""}, headers=h).status_code == 422
+    r = client.post(f"/api/crm/leads/{lead['id']}/disqualify", json={"reason": "Load under 20 kW"}, headers=h).json()
+    assert r["status"] == "disqualified" and r["disqualify_reason"] == "Load under 20 kW"
+
+
+def test_stage_moves_and_history(client):
+    h = login(client, "sales@iniksa.com")
+    opp = next(o for o in client.get("/api/crm/opportunities", headers=h).json() if o["stage"] == "survey")
+    moved = client.post(f"/api/crm/opportunities/{opp['id']}/stage", json={"to_stage": "design", "note": "Survey report approved"},
+                        headers=h).json()
+    assert moved["stage"] == "design" and moved["probability"] == 35 and moved["days_in_stage"] == 0
+    lost = client.post(f"/api/crm/opportunities/{opp['id']}/stage", json={"to_stage": "lost"}, headers=h)
+    assert lost.status_code == 409 and "reason" in lost.json()["detail"]
+    lost = client.post(f"/api/crm/opportunities/{opp['id']}/stage", json={"to_stage": "lost", "lost_reason": "Price"}, headers=h)
+    assert lost.json()["stage"] == "lost" and lost.json()["lost_reason"] == "Price"
+    reopen = client.post(f"/api/crm/opportunities/{opp['id']}/stage", json={"to_stage": "lead"}, headers=h)
+    assert reopen.status_code == 409
+    hist = client.get(f"/api/crm/opportunities/{opp['id']}/history", headers=h).json()
+    assert [x["to_stage"] for x in hist[:2]] == ["lost", "design"]
+    assert hist[0]["note"].startswith("Lost: Price") and hist[1]["note"] == "Survey report approved"
+
+
+def test_stage_history_is_append_only():
+    eng = create_engine(ADMIN_URL)
+    with pytest.raises(DBAPIError, match="immutable"):
+        with eng.begin() as c:
+            c.execute(text("DELETE FROM opportunity_stage_history"))
+    eng.dispose()
+
+
+def test_segments_add_up(client):
+    h = login(client)
+    seg = client.get("/api/crm/segments", headers=h).json()
+    assert {t["key"] for t in seg["tiers"]} == {"small", "mid", "large"}
+    assert sum(c["customers"] for c in seg["cells"]) == len(seg["customers"])
+    foundry = next(c for c in seg["cells"] if c["industry"] == "Foundry")
+    assert foundry["tier"] == "large"  # 2 MW open-access enquiry
+
+
+def test_other_tenant_sees_no_crm_data(client):
+    h = login(client, "other@example.com")
+    assert client.get("/api/crm/leads", headers=h).json() == []
+    assert client.get("/api/crm/opportunities", headers=h).json() == []
+    assert client.get("/api/crm/segments", headers=h).json()["customers"] == []

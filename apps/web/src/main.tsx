@@ -8,7 +8,11 @@ import AppShell from "./components/AppShell";
 import Dashboard from "./pages/Dashboard";
 import Landing from "./pages/Landing";
 import Login from "./pages/Login";
-import { Crm, Energy, Finance, Planned, Projects } from "./pages/Modules";
+import { Energy, Finance, Planned, Projects } from "./pages/Modules";
+import LeadCapture from "./pages/crm/LeadCapture";
+import Leads from "./pages/crm/Leads";
+import Pipeline from "./pages/crm/Pipeline";
+import Segments from "./pages/crm/Segments";
 
 const queryClient = new QueryClient({ defaultOptions: { queries: { staleTime: 30_000, retry: 1 } } });
 
@@ -21,7 +25,10 @@ createRoot(document.getElementById("root")!).render(
           <Route path="/login" element={<Login />} />
           <Route path="/app" element={<AppShell />}>
             <Route index element={<Dashboard />} />
-            <Route path="crm" element={<Crm />} />
+            <Route path="crm" element={<Pipeline />} />
+            <Route path="crm/leads" element={<Leads />} />
+            <Route path="crm/leads/new" element={<LeadCapture />} />
+            <Route path="crm/segments" element={<Segments />} />
             <Route path="projects" element={<Projects />} />
             <Route path="finance" element={<Finance />} />
             <Route path="energy" element={<Energy />} />

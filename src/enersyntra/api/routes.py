@@ -86,20 +86,6 @@ def projects(s: Session = Depends(tenant_db)) -> list[dict[str, Any]]:
     return _projects(s)
 
 
-# ---- CRM -------------------------------------------------------------------------------
-
-@router.get("/crm/opportunities")
-def opportunities(s: Session = Depends(tenant_db)) -> list[dict[str, Any]]:
-    rows = s.execute(text(
-        "SELECT o.title, pa.name, pa.city, pa.segment, o.stage, o.capacity_kwp, o.value_inr, o.probability, o.owner, "
-        "o.expected_close FROM opportunities o JOIN parties pa ON pa.id = o.party_id "
-        "ORDER BY array_position(ARRAY['negotiation','proposal','design','survey','lead','won','lost'], o.stage), o.value_inr DESC"
-    )).all()
-    return [{"title": r[0], "customer": r[1], "city": r[2], "segment": r[3], "stage": r[4], "capacity_kwp": _d(r[5]),
-             "value": _d(r[6]), "probability": r[7], "owner": r[8],
-             "expected_close": r[9].isoformat() if r[9] else None} for r in rows]
-
-
 # ---- energy ----------------------------------------------------------------------------
 
 def _alerts(s: Session) -> list[dict[str, Any]]:

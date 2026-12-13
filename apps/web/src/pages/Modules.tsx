@@ -4,54 +4,8 @@ import { useParams } from "react-router-dom";
 import { CheckIcon, SeverityIcon } from "../components/Brand";
 import { api } from "../lib/api";
 import { ago, date, dayMonth, eventLabel, inr, inr2, inrCompact, kwp, pct, stageLabel } from "../lib/format";
-import type { Alert, Journal, Opportunity, Project, TrialBalance } from "../lib/types";
+import type { Alert, Journal, Project, TrialBalance } from "../lib/types";
 import { LoadError, Loading } from "./Dashboard";
-
-const stagePill: Record<string, string> = { negotiation: "pill-good", won: "pill-good", lost: "pill-critical", proposal: "pill-info" };
-
-export function Crm() {
-  const { data, isLoading, error } = useQuery({ queryKey: ["opps"], queryFn: () => api<Opportunity[]>("/api/crm/opportunities") });
-  if (isLoading) return <Loading />;
-  if (error || !data) return <LoadError message={(error as Error)?.message ?? ""} />;
-  const open = data.filter((o) => !["won", "lost"].includes(o.stage));
-  const total = open.reduce((s, o) => s + Number(o.value), 0);
-  const weighted = open.reduce((s, o) => s + (Number(o.value) * o.probability) / 100, 0);
-  return (
-    <div className="page">
-      <div className="page-head">
-        <div>
-          <h1>Customer acquisition</h1>
-          <p>{open.length} open opportunities worth {inrCompact(total)}, {inrCompact(weighted)} weighted by probability.</p>
-        </div>
-      </div>
-      <section className="panel">
-        <div className="table-wrap">
-          <table className="data">
-            <thead>
-              <tr>
-                <th>Opportunity</th><th>Stage</th><th className="r">Capacity</th><th className="r">Value</th>
-                <th className="r">Probability</th><th>Owner</th><th>Expected close</th>
-              </tr>
-            </thead>
-            <tbody>
-              {data.map((o) => (
-                <tr key={o.customer + o.title}>
-                  <td>{o.title}<span className="sub">{o.customer} · {o.city} · {o.segment}</span></td>
-                  <td><span className={`pill ${stagePill[o.stage] ?? ""}`}>{stageLabel[o.stage]}</span></td>
-                  <td className="r">{kwp(o.capacity_kwp)}</td>
-                  <td className="r">{inrCompact(o.value)}</td>
-                  <td className="r">{o.probability}%</td>
-                  <td>{o.owner}</td>
-                  <td className="nowrap">{o.expected_close ? date(o.expected_close) : "–"}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </section>
-    </div>
-  );
-}
 
 export function Projects() {
   const { data, isLoading, error } = useQuery({ queryKey: ["projects"], queryFn: () => api<Project[]>("/api/projects") });
