@@ -19,7 +19,7 @@ def test_login_and_me(client):
     assert me["email"] == "demo@iniksa.com" and me["tenant"] == "Iniksa Demo EPC" and me["role"] == "admin"
 
 
-@pytest.mark.parametrize("email,password", [("demo@iniksa.com", "wrong"), ("nobody@iniksa.com", "EnerSyntra@2026")])
+@pytest.mark.parametrize("email,password", [("demo@iniksa.com", "wrong"), ("nobody@iniksa.com", "EnerSynvra@2026")])
 def test_bad_credentials_get_the_same_answer(client, email, password):
     r = client.post("/api/auth/login", json={"email": email, "password": password})
     assert r.status_code == 401 and r.json()["detail"] == "Email or password is incorrect."

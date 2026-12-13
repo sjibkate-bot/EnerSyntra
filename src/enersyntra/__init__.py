@@ -1,4 +1,4 @@
-"""EnerSyntra - The Intelligent Operating System for Renewable Energy.
+"""EnerSynvra - The Intelligent Operating System for Renewable Energy.
 
 An Iniksa Technologies product.
 """

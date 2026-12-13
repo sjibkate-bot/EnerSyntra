@@ -1,4 +1,4 @@
-"""EnerSyntra posting engine: automatic accounting instructions (AAI).
+"""EnerSynvra posting engine: automatic accounting instructions (AAI).
 
 Business events in, balanced immutable journals out, with versioned rules,
 maker-checker approval, idempotency, period locks, reversals and a fail-closed
