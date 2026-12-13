@@ -68,36 +68,61 @@ def migrate(admin_url: str) -> None:
 # ---- demo data (fictional companies) --------------------------------------------------
 
 PARTIES = [
-    ("Shree Ganesh Textiles", "27AAACS4821K1Z2", "Bhiwandi", "Maharashtra", "Textiles"),
-    ("Deccan Cold Chain", "27AAHFD7310L1Z9", "Pune", "Maharashtra", "Cold storage"),
-    ("Kaveri Auto Components", "33AABCK5527M1Z4", "Hosur", "Tamil Nadu", "Auto components"),
-    ("Narmada Pharma Packaging", "24AADCN2904P1Z7", "Vadodara", "Gujarat", "Pharma packaging"),
-    ("Sahyadri Agro Processors", "27AAKFS3318Q1Z1", "Nashik", "Maharashtra", "Food processing"),
-    ("Malabar Rubber Works", "32AAACM6612R1Z5", "Kochi", "Kerala", "Rubber goods"),
-    ("Indus Precision Castings", "24AAECI8105S1Z3", "Rajkot", "Gujarat", "Foundry"),
-    ("Lotus Care Hospitals", "27AAATL4470T1Z8", "Nagpur", "Maharashtra", "Healthcare"),
-    ("Vindhya Building Products", "23AACCV9023U1Z6", "Indore", "Madhya Pradesh", "Building materials"),
-    ("Godavari Dairy Cooperative", "37AAAAG1186V1Z2", "Rajahmundry", "Andhra Pradesh", "Dairy"),
-    ("Konkan Marine Foods", "27AAJCK2259W1Z0", "Ratnagiri", "Maharashtra", "Seafood"),
-    ("Aravali Polymers", "08AAECA7731X1Z4", "Bhiwadi", "Rajasthan", "Plastics"),
+    # name, GSTIN, city, state, industry, tariff, sanctioned load kVA, monthly bill INR, contact, phone, email
+    ("Shree Ganesh Textiles", "27AAACS4821K1Z2", "Bhiwandi", "Maharashtra", "Textiles", "HT", 450, 1150000, "Rakesh Agarwal", "98200 41122", "rakesh@shreeganeshtex.example"),
+    ("Deccan Cold Chain", "27AAHFD7310L1Z9", "Pune", "Maharashtra", "Cold storage", "HT", 320, 780000, "Meera Kulkarni", "98220 55310", "meera@deccancold.example"),
+    ("Kaveri Auto Components", "33AABCK5527M1Z4", "Hosur", "Tamil Nadu", "Auto components", "HT", 900, 2350000, "S. Raghavan", "94430 18820", "raghavan@kaveriauto.example"),
+    ("Narmada Pharma Packaging", "24AADCN2904P1Z7", "Vadodara", "Gujarat", "Pharma packaging", "HT", 600, 1420000, "Hetal Shah", "98250 77104", "hetal@narmadapack.example"),
+    ("Sahyadri Agro Processors", "27AAKFS3318Q1Z1", "Nashik", "Maharashtra", "Food processing", "HT", 650, 1680000, "Vijay Patil", "98230 66201", "vijay@sahyadriagro.example"),
+    ("Malabar Rubber Works", "32AAACM6612R1Z5", "Kochi", "Kerala", "Rubber goods", "HT", 420, 960000, "Thomas Mathew", "94470 31556", "thomas@malabarrubber.example"),
+    ("Indus Precision Castings", "24AAECI8105S1Z3", "Rajkot", "Gujarat", "Foundry", "HT", 2500, 6400000, "Jignesh Patel", "98240 90017", "jignesh@induscast.example"),
+    ("Lotus Care Hospitals", "27AAATL4470T1Z8", "Nagpur", "Maharashtra", "Healthcare", "HT", 300, 690000, "Dr. Anjali Deshmukh", "98220 12093", "admin@lotuscare.example"),
+    ("Vindhya Building Products", "23AACCV9023U1Z6", "Indore", "Madhya Pradesh", "Building materials", "HT", 1200, 3100000, "Amit Jain", "98260 44380", "amit@vindhyabp.example"),
+    ("Godavari Dairy Cooperative", "37AAAAG1186V1Z2", "Rajahmundry", "Andhra Pradesh", "Dairy", "HT", 500, 1250000, "K. Srinivas", "94400 25871", "srinivas@godavaridairy.example"),
+    ("Konkan Marine Foods", "27AAJCK2259W1Z0", "Ratnagiri", "Maharashtra", "Seafood", "LT", 150, 410000, "Nikhil Sawant", "98900 76234", "nikhil@konkanmarine.example"),
+    ("Aravali Polymers", "08AAECA7731X1Z4", "Bhiwadi", "Rajasthan", "Plastics", "HT", 700, 1840000, "Rohit Sharma", "98290 51143", "rohit@aravalipoly.example"),
 ]
 
-# party, title, stage, kWp, value (INR), probability, owner, days to close
+# party, title, stage, kWp, value (INR), probability, owner, days to close, days in current stage, lost reason
 OPPORTUNITIES = [
-    ("Sahyadri Agro Processors", "Rooftop + carport, cold store block", "negotiation", 420, 17640000, 75, "Ananya Kulkarni", 12),
-    ("Malabar Rubber Works", "Factory rooftop, phase 1", "negotiation", 260, 11180000, 70, "Rahul Menon", 20),
-    ("Vindhya Building Products", "Ground-mount captive plant", "proposal", 900, 35100000, 50, "Ananya Kulkarni", 35),
-    ("Godavari Dairy Cooperative", "Chilling centre rooftops (4 sites)", "proposal", 340, 14620000, 45, "Kiran Reddy", 40),
-    ("Konkan Marine Foods", "Processing hall rooftop", "proposal", 210, 9240000, 40, "Rahul Menon", 28),
-    ("Aravali Polymers", "Rooftop with net metering", "design", 480, 20160000, 30, "Vikram Shekhawat", 55),
-    ("Deccan Cold Chain", "Second warehouse, Chakan", "design", 150, 6600000, 35, "Ananya Kulkarni", 60),
-    ("Kaveri Auto Components", "Plant 2 rooftop expansion", "survey", 350, 14700000, 20, "Kiran Reddy", 75),
-    ("Narmada Pharma Packaging", "Battery storage add-on", "survey", 120, 7800000, 20, "Vikram Shekhawat", 90),
-    ("Lotus Care Hospitals", "Second campus, Wardha Road", "lead", 180, 7920000, 10, "Ananya Kulkarni", 120),
-    ("Indus Precision Castings", "Open-access solar feasibility", "lead", 2000, 76000000, 5, "Vikram Shekhawat", 150),
-    ("Malabar Rubber Works", "Warehouse rooftop, phase 2", "lead", 140, 6020000, 10, "Rahul Menon", 140),
-    ("Shree Ganesh Textiles", "Weaving unit 1 rooftop", "won", 250, 11250000, 100, "Ananya Kulkarni", -60),
-    ("Konkan Marine Foods", "Diesel replacement study", "lost", 90, 4050000, 0, "Rahul Menon", -20),
+    ("Sahyadri Agro Processors", "Rooftop + carport, cold store block", "negotiation", 420, 17640000, 70, "Ananya Kulkarni", 12, 9, None),
+    ("Malabar Rubber Works", "Factory rooftop, phase 1", "negotiation", 260, 11180000, 70, "Rahul Menon", 20, 23, None),
+    ("Vindhya Building Products", "Ground-mount captive plant", "proposal", 900, 35100000, 50, "Ananya Kulkarni", 35, 6, None),
+    ("Godavari Dairy Cooperative", "Chilling centre rooftops (4 sites)", "proposal", 340, 14620000, 50, "Kiran Reddy", 40, 31, None),
+    ("Konkan Marine Foods", "Processing hall rooftop", "proposal", 210, 9240000, 50, "Rahul Menon", 28, 12, None),
+    ("Aravali Polymers", "Rooftop with net metering", "design", 480, 20160000, 35, "Vikram Shekhawat", 55, 4, None),
+    ("Deccan Cold Chain", "Second warehouse, Chakan", "design", 150, 6600000, 35, "Ananya Kulkarni", 60, 17, None),
+    ("Kaveri Auto Components", "Plant 2 rooftop expansion", "survey", 350, 14700000, 20, "Kiran Reddy", 75, 8, None),
+    ("Narmada Pharma Packaging", "Battery storage add-on", "survey", 120, 7800000, 20, "Vikram Shekhawat", 90, 26, None),
+    ("Lotus Care Hospitals", "Second campus, Wardha Road", "lead", 180, 7920000, 10, "Ananya Kulkarni", 120, 3, None),
+    ("Indus Precision Castings", "Open-access solar feasibility", "lead", 2000, 76000000, 10, "Vikram Shekhawat", 150, 11, None),
+    ("Malabar Rubber Works", "Warehouse rooftop, phase 2", "lead", 140, 6020000, 10, "Rahul Menon", 140, 2, None),
+    ("Shree Ganesh Textiles", "Weaving unit 1 rooftop", "won", 250, 11250000, 100, "Ananya Kulkarni", -60, 64, None),
+    ("Kaveri Auto Components", "Plant 1 rooftop", "won", 500, 21000000, 100, "Kiran Reddy", -150, 160, None),
+    ("Narmada Pharma Packaging", "Packaging line rooftop", "won", 320, 14080000, 100, "Vikram Shekhawat", -90, 95, None),
+    ("Konkan Marine Foods", "Diesel replacement study", "lost", 90, 4050000, 0, "Rahul Menon", -20, 25, "Financing not available"),
+    ("Aravali Polymers", "Warehouse rooftop (2025)", "lost", 200, 8600000, 0, "Vikram Shekhawat", -200, 210, "Chose a competitor"),
+]
+
+LEADS = [
+    # company, contact, designation, phone, email, gstin, city, state, industry, source, tariff, bill, load, roof, owner, status, days ago, notes, disqualify reason
+    ("Pune Precision Gears", "Sanjay Bhosale", "Plant head", "98220 30419", "sanjay@punegears.example", None, "Chakan", "Maharashtra",
+     "Auto components", "website", "HT", 1450000, 500, 5200, "Ananya Kulkarni", "new", 0, "Asked for a call back after 4 pm.", None),
+    ("Saurashtra Salt Works", "Dilip Joshi", "Owner", "98251 66702", None, None, "Bhavnagar", "Gujarat",
+     "Food processing", "channel_partner", "LT", 320000, 140, 2100, "Vikram Shekhawat", "new", 1, "Referred by SunEdge Installers.", None),
+    ("Hotel Sea Breeze", "Fiona D'Souza", "General manager", None, "gm@seabreeze.example", None, "Alibag", "Maharashtra",
+     "Hospitality", "exhibition", "LT", 540000, 200, 1300, "Ananya Kulkarni", "new", 2, "Met at Intersolar India, Gandhinagar.", None),
+    ("Coimbatore Spinning Mills", "R. Senthil", "Director", "94431 22785", "senthil@cbespin.example", "33AAACC7720H1Z8", "Coimbatore",
+     "Tamil Nadu", "Textiles", "referral", "HT", 3800000, 1500, 14000, "Kiran Reddy", "contacted", 4, "Two units; wants open-access option too.", None),
+    ("Bharat Cold Logistics", "Prakash Yadav", "Operations manager", "98990 41380", "prakash@bharatcold.example", None, "Nagpur",
+     "Maharashtra", "Cold storage", "cold_call", "HT", 890000, 350, 4400, "Ananya Kulkarni", "contacted", 6, "", None),
+    ("Shree Ganesh Textiles", "Rakesh Agarwal", "Managing director", "98200 41122", "rakesh@shreeganeshtex.example",
+     "27AAACS4821K1Z2", "Bhiwandi", "Maharashtra", "Textiles", "existing_customer", "HT", 1150000, 450, 3800, "Ananya Kulkarni",
+     "new", 0, "Weaving unit 2 rooftop.", None),
+    ("Green Valley School", "Sr. Mary Joseph", "Principal", "94471 90233", None, None, "Thrissur", "Kerala",
+     "Education", "whatsapp", "LT", 60000, 40, 900, "Rahul Menon", "disqualified", 9, "", "Load too small for a C&I project; referred to residential partner."),
+    ("Indore Agro Foods", "Pankaj Verma", "CFO", "98270 11208", "pankaj@indoreagro.example", None, "Indore", "Madhya Pradesh",
+     "Food processing", "website", "HT", 1900000, 800, 2600, "Vikram Shekhawat", "contacted", 3, "Roof area limited; ask about ground space.", None),
 ]
 
 # code, party, name, kWp, stage, contract, budget, actual, committed, to-complete, billed, collected, target (days)
@@ -127,6 +152,9 @@ USERS = [
     (DEMO_EMAIL, "Sneha Joshi", "admin"),
     ("finance@iniksa.com", "Amit Deshpande", "finance"),
     ("sales@iniksa.com", "Ananya Kulkarni", "sales"),
+    ("rahul@iniksa.com", "Rahul Menon", "sales"),
+    ("kiran@iniksa.com", "Kiran Reddy", "sales"),
+    ("vikram@iniksa.com", "Vikram Shekhawat", "sales"),
 ]
 
 
@@ -179,16 +207,46 @@ def seed(admin_url: str, app_url: str, tenant_name: str = "Iniksa Demo EPC", use
         if not with_data:
             return tid
         party_ids = {}
-        for name, gstin, city, state, seg in PARTIES:
+        for name, gstin, city, state, seg, tariff, load, bill, contact, phone, email in PARTIES:
             party_ids[name] = s.execute(text(
-                "INSERT INTO parties (tenant_id, name, gstin, city, state, segment) VALUES (:t, :n, :g, :c, :s, :seg) RETURNING id"),
-                {**p, "n": name, "g": gstin, "c": city, "s": state, "seg": seg}).scalar_one()
-        for party, title, stage, kwp, value, prob, owner, days in OPPORTUNITIES:
-            s.execute(text(
-                "INSERT INTO opportunities (tenant_id, party_id, title, stage, capacity_kwp, value_inr, probability, owner, expected_close) "
-                "VALUES (:t, :pid, :ti, :st, :k, :v, :pr, :o, :ec)"),
+                "INSERT INTO parties (tenant_id, name, gstin, city, state, segment, tariff_category, sanctioned_load_kva, "
+                "monthly_bill_inr, contact_name, phone, email) VALUES (:t, :n, :g, :c, :s, :seg, :tc, :l, :b, :cn, :ph, :em) RETURNING id"),
+                {**p, "n": name, "g": gstin, "c": city, "s": state, "seg": seg, "tc": tariff, "l": load, "b": bill,
+                 "cn": contact, "ph": phone, "em": email}).scalar_one()
+        now = datetime.now(timezone.utc)
+        path = ["lead", "survey", "design", "proposal", "negotiation"]
+        for party, title, stage, kwp, value, prob, owner, days, in_stage, lost_reason in OPPORTUNITIES:
+            changed = now - timedelta(days=in_stage, hours=3)
+            oid = s.execute(text(
+                "INSERT INTO opportunities (tenant_id, party_id, title, stage, capacity_kwp, value_inr, probability, owner, "
+                "expected_close, stage_changed_at, lost_reason, created_at) VALUES (:t, :pid, :ti, :st, :k, :v, :pr, :o, :ec, :ch, :lr, :cr) "
+                "RETURNING id"),
                 {**p, "pid": party_ids[party], "ti": title, "st": stage, "k": kwp, "v": value, "pr": prob, "o": owner,
-                 "ec": today + timedelta(days=days)})
+                 "ec": today + timedelta(days=days), "ch": changed, "lr": lost_reason,
+                 "cr": changed - timedelta(days=12 * (path.index(stage) if stage in path else 3))}).scalar_one()
+            # Stage history from qualification to the current stage, 12 days per earlier stage.
+            steps = path[: path.index(stage) + 1] if stage in path else path[:4] + [stage]
+            prev = None
+            for i, st in enumerate(steps):
+                at = changed - timedelta(days=12 * (len(steps) - 1 - i))
+                note = "Qualified from lead" if prev is None else (f"Lost: {lost_reason}" if st == "lost" else "")
+                s.execute(text(
+                    "INSERT INTO opportunity_stage_history (tenant_id, opportunity_id, from_stage, to_stage, note, changed_by, changed_at) "
+                    "VALUES (:t, :o, :f, :to, :n, :by, :at)"),
+                    {**p, "o": oid, "f": prev, "to": st, "n": note, "by": "sales@iniksa.com", "at": at})
+                prev = st
+        from enersyntra.crm.sizing import estimate as size_estimate
+        for (company, contact, desig, phone, email, gstin, city, state, industry, source, tariff, bill, load, roof, owner,
+             status, days_ago, notes, dq) in LEADS:
+            est = size_estimate(Decimal(bill), Decimal(load), Decimal(roof), tariff)
+            s.execute(text(
+                "INSERT INTO leads (tenant_id, company_name, contact_name, designation, phone, email, gstin, city, state, industry, "
+                "source, tariff_category, monthly_bill_inr, sanctioned_load_kva, roof_area_sqm, estimated_kwp, notes, owner, status, "
+                "disqualify_reason, created_by, created_at) VALUES (:t, :co, :cn, :d, :ph, :em, :g, :c, :st, :i, :src, :tc, :b, :l, :r, "
+                ":k, :n, :o, :stat, :dq, :by, :at)"),
+                {**p, "co": company, "cn": contact, "d": desig, "ph": phone, "em": email, "g": gstin, "c": city, "st": state,
+                 "i": industry, "src": source, "tc": tariff, "b": bill, "l": load, "r": roof, "k": est.kwp, "n": notes, "o": owner,
+                 "stat": status, "dq": dq, "by": "sales@iniksa.com", "at": now - timedelta(days=days_ago, hours=2)})
         for code, party, name, kwp, stage, contract, budget, actual, committed, etc, billed, collected, days in PROJECTS:
             s.execute(text(
                 "INSERT INTO projects (tenant_id, code, party_id, name, city, capacity_kwp, stage, contract_value, budget_cost, "
@@ -196,7 +254,6 @@ def seed(admin_url: str, app_url: str, tenant_name: str = "Iniksa Demo EPC", use
                 "(:t, :code, :pid, :n, (SELECT city FROM parties WHERE id = :pid), :k, :st, :cv, :bc, :ac, :cc, :etc, :b, :col, :tc)"),
                 {**p, "code": code, "pid": party_ids[party], "n": name, "k": kwp, "st": stage, "cv": contract, "bc": budget,
                  "ac": actual, "cc": committed, "etc": etc, "b": billed, "col": collected, "tc": today + timedelta(days=days)})
-        now = datetime.now(timezone.utc)
         for i, (sev, plant, device, msg, lost) in enumerate(ALERTS):
             s.execute(text("INSERT INTO energy_alerts (tenant_id, severity, plant, device, message, lost_kwh, raised_at) "
                            "VALUES (:t, :s, :p, :d, :m, :l, :r)"),

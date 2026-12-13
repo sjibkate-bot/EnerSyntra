@@ -44,14 +44,16 @@ export function ago(iso: string): string {
   const mins = Math.round((Date.now() - new Date(iso).getTime()) / 60000);
   if (mins < 60) return `${mins} min ago`;
   const h = Math.floor(mins / 60);
-  return `${h} h ${mins % 60} min ago`;
+  if (h < 24) return `${h} h ${mins % 60} min ago`;
+  const d = Math.floor(h / 24);
+  return d === 1 ? "yesterday" : `${d} days ago`;
 }
 
 export const stageLabel: Record<string, string> = {
-  lead: "Lead",
-  survey: "Survey",
+  lead: "Qualified",
+  survey: "Site survey",
   design: "Design",
-  proposal: "Proposal",
+  proposal: "Proposal sent",
   negotiation: "Negotiation",
   won: "Won",
   lost: "Lost",

@@ -18,7 +18,17 @@ One platform, from lead generation to lifetime energy asset management.
 | Web app: landing page, login, dashboard, CRM, projects, ledger, energy preview | `apps/web/` | Built |
 | Survey & engineering, commercial, procurement, asset lifecycle screens | `apps/web` placeholders | Planned (see build plan) |
 
-## Run it locally
+## Run everything in Docker
+
+```bash
+docker compose up --build -d      # db, one-off setup (migrate + demo data), api, web
+```
+
+Open http://localhost:8080. The API is also on http://localhost:8000 (docs at `/docs`).
+Change ports with `WEB_PORT`, `API_PORT` or `DB_PORT`; set `ENERSYNTRA_JWT_SECRET` before any shared use.
+`docker compose down` stops it; `docker compose down -v` also deletes the database.
+
+## Run it locally from source
 
 Requirements: Python 3.12+, Node 20+, and PostgreSQL 16 (or Docker).
 
