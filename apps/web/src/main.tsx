@@ -13,6 +13,8 @@ import LeadCapture from "./pages/crm/LeadCapture";
 import Leads from "./pages/crm/Leads";
 import Pipeline from "./pages/crm/Pipeline";
 import Segments from "./pages/crm/Segments";
+import LeadDetail from "./pages/crm/LeadDetail";
+import OpportunityDetail from "./pages/crm/OpportunityDetail";
 
 const queryClient = new QueryClient({ defaultOptions: { queries: { staleTime: 30_000, retry: 1 } } });
 
@@ -28,6 +30,8 @@ createRoot(document.getElementById("root")!).render(
             <Route path="crm" element={<Pipeline />} />
             <Route path="crm/leads" element={<Leads />} />
             <Route path="crm/leads/new" element={<LeadCapture />} />
+            <Route path="crm/leads/:id" element={<LeadDetail />} />
+            <Route path="crm/opportunities/:id" element={<OpportunityDetail />} />
             <Route path="crm/segments" element={<Segments />} />
             <Route path="projects" element={<Projects />} />
             <Route path="finance" element={<Finance />} />

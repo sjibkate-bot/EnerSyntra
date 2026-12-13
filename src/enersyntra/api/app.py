@@ -10,7 +10,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from .. import __version__
 from ..platform.config import settings
-from . import crm, finance, routes
+from . import crm, finance, records, routes
 
 app = FastAPI(title="EnerSyntra API", version=__version__,
               description="The Intelligent Operating System for Renewable Energy - an Iniksa Technologies product")
@@ -19,6 +19,7 @@ app.add_middleware(CORSMiddleware, allow_origins=list(settings.cors_origins), al
 app.include_router(routes.router)
 app.include_router(finance.router)
 app.include_router(crm.router)
+app.include_router(records.router)
 
 
 @app.get("/api/health", tags=["platform"])

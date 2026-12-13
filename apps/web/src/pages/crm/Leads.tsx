@@ -1,5 +1,5 @@
 import { FormEvent, useMemo, useState } from "react";
-import { useLocation } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CheckIcon } from "../../components/Brand";
 import { Dialog } from "../../components/Dialog";
@@ -79,7 +79,7 @@ export default function Leads() {
                 {rows.map((l) => (
                   <tr key={l.id}>
                     <td>
-                      <strong>{l.company_name}</strong>
+                      <Link to={`/app/crm/leads/${l.id}`} className="row-link">{l.company_name}</Link>
                       <span className="sub">{l.contact_name}{l.designation ? `, ${l.designation}` : ""} · {l.phone ?? l.email}</span>
                       {l.notes && <span className="sub note">{l.notes}</span>}
                     </td>
@@ -119,7 +119,7 @@ export default function Leads() {
   );
 }
 
-function QualifyDialog({ lead, onClose, onDone }: { lead: Lead; onClose: () => void; onDone: (msg: string) => void }) {
+export function QualifyDialog({ lead, onClose, onDone }: { lead: Lead; onClose: () => void; onDone: (msg: string) => void }) {
   const meta = useMeta();
   const qc = useQueryClient();
   const [title, setTitle] = useState("Rooftop solar");
@@ -193,7 +193,7 @@ function QualifyDialog({ lead, onClose, onDone }: { lead: Lead; onClose: () => v
   );
 }
 
-function DisqualifyDialog({ lead, onClose, onDone }: { lead: Lead; onClose: () => void; onDone: (msg: string) => void }) {
+export function DisqualifyDialog({ lead, onClose, onDone }: { lead: Lead; onClose: () => void; onDone: (msg: string) => void }) {
   const qc = useQueryClient();
   const [reason, setReason] = useState("");
   const [error, setError] = useState<string | null>(null);

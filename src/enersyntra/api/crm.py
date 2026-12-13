@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 from ..crm import pipeline, segments, sizing
 from ..platform.auth import Principal
 from .deps import current_user, require_roles, tenant_db
+from .records import log_activity
 
 router = APIRouter(prefix="/api/crm", tags=["crm"])
 SELLERS = ("admin", "sales")
@@ -236,6 +237,65 @@ def create_lead(body: LeadIn, user: Principal = Depends(require_roles(*SELLERS))
     return _lead_json(_get_lead(s, new_id))
 
 
+LEAD_FIELD_LABELS = {
+    "company_name": "Company", "contact_name": "Contact", "designation": "Designation", "phone": "Phone", "email": "Email",
+    "gstin": "GSTIN", "city": "City", "state": "State", "industry": "Industry", "source": "Source",
+    "tariff_category": "Connection", "monthly_bill_inr": "Monthly bill", "sanctioned_load_kva": "Sanctioned load",
+    "roof_area_sqm": "Roof area", "owner": "Owner", "notes": "Notes",
+}
+
+
+def _fmt(v: object) -> str:
+    if v is None or v == "":
+        return "blank"
+    if isinstance(v, Decimal):
+        return f"{v.normalize():f}"
+    return str(v)
+
+
+def _changes(old: dict[str, Any], new: dict[str, Any], labels: dict[str, str]) -> list[str]:
+    out = []
+    for k, label in labels.items():
+        a, b = old.get(k), new.get(k)
+        if isinstance(a, Decimal) or isinstance(b, Decimal):
+            same = (a is None and b is None) or (a is not None and b is not None and Decimal(a) == Decimal(b))
+        else:
+            same = (a or None) == (b or None)
+        if not same:
+            out.append(f"{label}: {_fmt(a)} → {_fmt(b)}" if k != "notes" else "Notes updated")
+    return out
+
+
+@router.get("/leads/{lead_id}")
+def get_lead(lead_id: UUID, s: Session = Depends(tenant_db)) -> dict[str, Any]:
+    return _lead_json(_get_lead(s, lead_id))
+
+
+@router.put("/leads/{lead_id}")
+def update_lead(lead_id: UUID, body: LeadIn, user: Principal = Depends(require_roles(*SELLERS)),
+                s: Session = Depends(tenant_db)) -> dict[str, Any]:
+    lead = _get_lead(s, lead_id, lock=True)
+    if lead.status not in ("new", "contacted"):
+        raise HTTPException(409, f"This lead is {lead.status}; edit the opportunity or customer instead.")
+    if not body.phone and not body.email:
+        raise HTTPException(422, "Add a phone number or an email address so the lead can be contacted.")
+    if body.industry not in INDUSTRIES:
+        raise HTTPException(422, "Choose an industry from the list.")
+    new = body.model_dump()
+    changes = _changes(dict(lead._mapping), new, LEAD_FIELD_LABELS)
+    if not changes:
+        return _lead_json(lead)
+    est = sizing.estimate(body.monthly_bill_inr, body.sanctioned_load_kva, body.roof_area_sqm, body.tariff_category)
+    s.execute(text(
+        "UPDATE leads SET company_name = :company_name, contact_name = :contact_name, designation = :designation, phone = :phone, "
+        "email = :email, gstin = :gstin, city = :city, state = :state, industry = :industry, source = :source, "
+        "tariff_category = :tariff_category, monthly_bill_inr = :monthly_bill_inr, sanctioned_load_kva = :sanctioned_load_kva, "
+        "roof_area_sqm = :roof_area_sqm, estimated_kwp = :kwp, owner = :owner, notes = :notes, updated_at = now() WHERE id = :id"),
+        {**new, "kwp": est.kwp, "id": lead_id})
+    log_activity(s, "lead", lead_id, "change", "; ".join(changes), user)
+    return _lead_json(_get_lead(s, lead_id))
+
+
 @router.post("/leads/{lead_id}/contacted")
 def mark_contacted(lead_id: UUID, _: Principal = Depends(require_roles(*SELLERS)), s: Session = Depends(tenant_db)) -> dict[str, Any]:
     lead = _get_lead(s, lead_id, lock=True)
@@ -333,6 +393,46 @@ def opportunities(s: Session = Depends(tenant_db)) -> list[dict[str, Any]]:
         OPP_SQL + " ORDER BY array_position(ARRAY['negotiation','proposal','design','survey','lead','won','lost'], o.stage), "
         "o.value_inr DESC"))
     return [_opp_json(r, now) for r in rows]
+
+
+@router.get("/opportunities/{opp_id}")
+def get_opportunity(opp_id: UUID, s: Session = Depends(tenant_db)) -> dict[str, Any]:
+    row = s.execute(text(OPP_SQL + " WHERE o.id = :i"), {"i": opp_id}).first()
+    if not row:
+        raise HTTPException(404, "Opportunity not found.")
+    out = _opp_json(row, datetime.now(timezone.utc))
+    lead = s.execute(text(f"SELECT {LEAD_COLS} FROM leads WHERE opportunity_id = :o"), {"o": opp_id}).first()
+    out["lead"] = _lead_json(lead) if lead else None
+    return out
+
+
+class OppEdit(BaseModel):
+    title: str = Field(min_length=3, max_length=200)
+    capacity_kwp: Decimal = Field(gt=0, le=100000)
+    value_inr: Decimal = Field(gt=0)
+    expected_close: date | None = None
+    owner: str = Field(min_length=2, max_length=120)
+
+
+OPP_FIELD_LABELS = {"title": "Title", "capacity_kwp": "Capacity (kWp)", "value_inr": "Value (₹)",
+                    "expected_close": "Expected close", "owner": "Owner"}
+
+
+@router.put("/opportunities/{opp_id}")
+def update_opportunity(opp_id: UUID, body: OppEdit, user: Principal = Depends(require_roles(*SELLERS)),
+                       s: Session = Depends(tenant_db)) -> dict[str, Any]:
+    cur = s.execute(text("SELECT title, capacity_kwp, value_inr, expected_close, owner, stage FROM opportunities "
+                         "WHERE id = :i FOR UPDATE"), {"i": opp_id}).first()
+    if not cur:
+        raise HTTPException(404, "Opportunity not found.")
+    if cur.stage not in pipeline.OPEN_STAGES:
+        raise HTTPException(409, f"This opportunity is {pipeline.STAGE_LABELS[cur.stage].lower()} and can no longer be edited.")
+    changes = _changes(dict(cur._mapping), body.model_dump(), OPP_FIELD_LABELS)
+    if changes:
+        s.execute(text("UPDATE opportunities SET title = :title, capacity_kwp = :capacity_kwp, value_inr = :value_inr, "
+                       "expected_close = :expected_close, owner = :owner WHERE id = :i"), {**body.model_dump(), "i": opp_id})
+        log_activity(s, "opportunity", opp_id, "change", "; ".join(changes), user)
+    return get_opportunity(opp_id, s)
 
 
 class StageMoveIn(BaseModel):

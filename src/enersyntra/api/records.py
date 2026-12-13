@@ -1,0 +1,172 @@
+"""Comments, change log and file attachments on leads and opportunities.
+
+An opportunity also shows the comments and files of the lead it was qualified
+from, so the electricity bill and site photos captured at enquiry stay with the deal.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+from typing import Any, Literal
+from uuid import UUID
+
+import jwt
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
+from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field
+from sqlalchemy import text
+from sqlalchemy.orm import Session
+
+from ..platform import db, files
+from ..platform.auth import Principal
+from ..platform.config import settings
+from .deps import current_user, require_roles, tenant_db
+
+router = APIRouter(prefix="/api", tags=["records"])
+Entity = Literal["lead", "opportunity"]
+EDITORS = ("admin", "sales")
+COMMENTERS = ("admin", "sales", "finance", "projects", "service")
+LINK_TTL = timedelta(minutes=10)
+
+
+def _require_entity(s: Session, entity: str, entity_id: UUID) -> None:
+    table = {"lead": "leads", "opportunity": "opportunities"}[entity]
+    if not s.execute(text(f"SELECT 1 FROM {table} WHERE id = :i"), {"i": entity_id}).first():  # RLS hides other tenants
+        raise HTTPException(404, f"{entity.capitalize()} not found.")
+
+
+def _sources(s: Session, entity: str, entity_id: UUID) -> list[tuple[str, UUID]]:
+    """The record itself, plus the lead an opportunity came from."""
+    out: list[tuple[str, UUID]] = [(entity, entity_id)]
+    if entity == "opportunity":
+        lead = s.execute(text("SELECT id FROM leads WHERE opportunity_id = :o"), {"o": entity_id}).scalar_one_or_none()
+        if lead:
+            out.append(("lead", lead))
+    return out
+
+
+def log_activity(s: Session, entity: str, entity_id: UUID, kind: str, body: str, user: Principal) -> None:
+    s.execute(text(
+        "INSERT INTO record_comments (tenant_id, entity_type, entity_id, kind, body, author, author_name) "
+        "VALUES (current_setting('app.tenant_id')::uuid, :e, :i, :k, :b, :a, :n)"),
+        {"e": entity, "i": entity_id, "k": kind, "b": body, "a": user.email, "n": user.full_name})
+
+
+# ---- comments and activity -------------------------------------------------------------------
+
+class CommentIn(BaseModel):
+    body: str = Field(min_length=1, max_length=4000)
+
+
+@router.get("/records/{entity}/{entity_id}/activity")
+def activity(entity: Entity, entity_id: UUID, s: Session = Depends(tenant_db)) -> list[dict[str, Any]]:
+    _require_entity(s, entity, entity_id)
+    out = []
+    for src_type, src_id in _sources(s, entity, entity_id):
+        for r in s.execute(text(
+            "SELECT id, kind, body, author, author_name, created_at FROM record_comments "
+            "WHERE entity_type = :e AND entity_id = :i"), {"e": src_type, "i": src_id}):
+            out.append({"id": str(r[0]), "kind": r[1], "body": r[2], "author": r[3], "author_name": r[4],
+                        "created_at": r[5].isoformat(), "from_lead": src_type != entity})
+    return sorted(out, key=lambda x: x["created_at"], reverse=True)
+
+
+@router.post("/records/{entity}/{entity_id}/comments", status_code=201)
+def add_comment(entity: Entity, entity_id: UUID, body: CommentIn, user: Principal = Depends(require_roles(*COMMENTERS)),
+                s: Session = Depends(tenant_db)) -> dict[str, str]:
+    _require_entity(s, entity, entity_id)
+    if not body.body.strip():
+        raise HTTPException(422, "Write a comment first.")
+    log_activity(s, entity, entity_id, "comment", body.body.strip(), user)
+    return {"status": "added"}
+
+
+# ---- attachments ----------------------------------------------------------------------------
+
+def _attachment_json(r: Any, from_lead: bool) -> dict[str, Any]:
+    return {"id": str(r[0]), "category": r[1], "category_label": files.CATEGORIES[r[1]]["label"], "filename": r[2],
+            "content_type": r[3], "size_bytes": r[4], "uploaded_by": r[5], "uploaded_at": r[6].isoformat(),
+            "from_lead": from_lead}
+
+
+@router.get("/files/categories")
+def categories(_: Principal = Depends(current_user)) -> list[dict[str, Any]]:
+    return [{"key": k, "label": v["label"], "types": list(v["types"]), "max_mb": int(v["max_bytes"]) // files.MB}  # type: ignore[call-overload]
+            for k, v in files.CATEGORIES.items()]
+
+
+@router.get("/records/{entity}/{entity_id}/attachments")
+def list_attachments(entity: Entity, entity_id: UUID, s: Session = Depends(tenant_db)) -> list[dict[str, Any]]:
+    _require_entity(s, entity, entity_id)
+    out = []
+    for src_type, src_id in _sources(s, entity, entity_id):
+        for r in s.execute(text(
+            "SELECT id, category, filename, content_type, size_bytes, uploaded_by, uploaded_at FROM record_attachments "
+            "WHERE entity_type = :e AND entity_id = :i AND deleted_at IS NULL ORDER BY uploaded_at DESC"),
+                {"e": src_type, "i": src_id}):
+            out.append(_attachment_json(r, src_type != entity))
+    return out
+
+
+@router.post("/records/{entity}/{entity_id}/attachments", status_code=201)
+def upload(entity: Entity, entity_id: UUID, category: str = Form(...), file: UploadFile = File(...),
+           user: Principal = Depends(require_roles(*EDITORS)), s: Session = Depends(tenant_db)) -> dict[str, Any]:
+    _require_entity(s, entity, entity_id)
+    name = (file.filename or "file").replace("/", "_").replace("\\", "_")[:200]
+    try:
+        stored = files.save(file.file, user.tenant_id, category)
+    except files.FileRejected as err:
+        raise HTTPException(422, str(err)) from None
+    row = s.execute(text(
+        "INSERT INTO record_attachments (tenant_id, entity_type, entity_id, category, filename, content_type, size_bytes, "
+        "sha256, storage_key, uploaded_by) VALUES (current_setting('app.tenant_id')::uuid, :e, :i, :c, :f, :ct, :sz, :h, :k, :by) "
+        "RETURNING id, category, filename, content_type, size_bytes, uploaded_by, uploaded_at"),
+        {"e": entity, "i": entity_id, "c": category, "f": name, "ct": stored.content_type, "sz": stored.size_bytes,
+         "h": stored.sha256, "k": stored.storage_key, "by": user.email}).one()
+    log_activity(s, entity, entity_id, "file", f"Attached {str(files.CATEGORIES[category]['label']).lower()}: {name}", user)
+    return _attachment_json(row, False)
+
+
+@router.delete("/attachments/{attachment_id}")
+def remove(attachment_id: UUID, user: Principal = Depends(require_roles(*EDITORS)), s: Session = Depends(tenant_db)) -> dict[str, str]:
+    r = s.execute(text("SELECT entity_type, entity_id, filename, uploaded_by FROM record_attachments "
+                       "WHERE id = :i AND deleted_at IS NULL"), {"i": attachment_id}).first()
+    if not r:
+        raise HTTPException(404, "File not found.")
+    if r[3] != user.email and user.role != "admin":
+        raise HTTPException(403, "Only the person who uploaded a file, or an administrator, can remove it.")
+    s.execute(text("UPDATE record_attachments SET deleted_at = now(), deleted_by = :u WHERE id = :i"),
+              {"i": attachment_id, "u": user.email})
+    log_activity(s, r[0], r[1], "file", f"Removed file: {r[2]}", user)
+    return {"status": "removed"}
+
+
+@router.get("/attachments/{attachment_id}/link")
+def link(attachment_id: UUID, user: Principal = Depends(current_user), s: Session = Depends(tenant_db)) -> dict[str, str]:
+    """A short-lived URL for viewing a file in the browser (image, video or PDF) without sending the login token."""
+    if not s.execute(text("SELECT 1 FROM record_attachments WHERE id = :i AND deleted_at IS NULL"), {"i": attachment_id}).first():
+        raise HTTPException(404, "File not found.")
+    token = jwt.encode({"aid": str(attachment_id), "tid": str(user.tenant_id), "purpose": "file",
+                        "exp": datetime.now(timezone.utc) + LINK_TTL}, settings.jwt_secret, algorithm="HS256")
+    return {"url": f"/api/files/{attachment_id}?token={token}"}
+
+
+@router.get("/files/{attachment_id}")
+def download(attachment_id: UUID, token: str = Query(...), download: bool = False) -> FileResponse:
+    try:
+        claims = jwt.decode(token, settings.jwt_secret, algorithms=["HS256"], options={"require": ["exp", "aid", "tid"]})
+    except jwt.PyJWTError:
+        raise HTTPException(403, "This file link has expired. Open the file again from EnerSyntra.") from None
+    if claims.get("purpose") != "file" or claims["aid"] != str(attachment_id):
+        raise HTTPException(403, "This link is not valid for this file.")
+    with db.tenant_session(UUID(claims["tid"])) as s:
+        r = s.execute(text("SELECT storage_key, filename, content_type FROM record_attachments "
+                           "WHERE id = :i AND deleted_at IS NULL"), {"i": attachment_id}).first()
+    if not r:
+        raise HTTPException(404, "File not found.")
+    try:
+        path = files.open_file(r[0])
+    except FileNotFoundError:
+        raise HTTPException(404, "File not found.") from None
+    return FileResponse(path, media_type=r[2], filename=r[1], content_disposition_type="attachment" if download else "inline",
+                        headers={"Cache-Control": "private, max-age=600", "X-Content-Type-Options": "nosniff"})
