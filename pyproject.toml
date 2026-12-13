@@ -1,0 +1,27 @@
+[project]
+name = "enersyntra"
+version = "0.1.0"
+description = "EnerSyntra - The Intelligent Operating System for Renewable Energy (Iniksa Technologies)"
+requires-python = ">=3.12"
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "hypothesis>=6", "mypy>=1.10"]
+
+[project.scripts]
+enersyntra-posting = "enersyntra.posting.cli:main"
+
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+
+[tool.mypy]
+strict = true
+mypy_path = "src"
