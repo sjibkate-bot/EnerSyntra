@@ -1,4 +1,8 @@
 import { StrictMode } from "react";
+import { QuoteList } from "./pages/commercial/CommercialPages";
+import QuoteDetail from "./pages/commercial/QuoteDetail";
+import Proposal from "./pages/commercial/Proposal";
+import QuotePolicy from "./pages/settings/QuotePolicy";
 import { DesignList, ItemList, SurveyList } from "./pages/engineering/EngineeringPages";
 import SurveyDetail from "./pages/engineering/SurveyDetail";
 import DesignDetail from "./pages/engineering/DesignDetail";
@@ -38,6 +42,7 @@ createRoot(document.getElementById("root")!).render(
         <Routes>
           <Route path="/" element={<Landing />} />
           <Route path="/login" element={<Login />} />
+          <Route path="/proposal/:id" element={<Proposal />} />
           <Route path="/app" element={<AppShell />}>
             <Route index element={<Dashboard />} />
             <Route path="crm" element={<RequireModule module="acquisition"><Pipeline /></RequireModule>} />
@@ -67,6 +72,9 @@ createRoot(document.getElementById("root")!).render(
             <Route path="settings/roles/:key" element={<RequireAdmin><RoleEditor /></RequireAdmin>} />
             <Route path="settings/company" element={<RequireAdmin><Company /></RequireAdmin>} />
             <Route path="settings/sales" element={<RequireAdmin><SalesSetup /></RequireAdmin>} />
+            <Route path="settings/quotations" element={<RequireAdmin><QuotePolicy /></RequireAdmin>} />
+            <Route path="commercial" element={<RequireModule module="commercial"><QuoteList /></RequireModule>} />
+            <Route path="commercial/quotes/:id" element={<RequireModule module="commercial"><QuoteDetail /></RequireModule>} />
             <Route path="settings/history" element={<RequireAdmin><History /></RequireAdmin>} />
           </Route>
           <Route path="*" element={<Navigate to="/" replace />} />

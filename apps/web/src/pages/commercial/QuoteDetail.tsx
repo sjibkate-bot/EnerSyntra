@@ -1,0 +1,374 @@
+import { FormEvent, useEffect, useRef, useState } from "react";
+import { Link, useNavigate, useParams } from "react-router-dom";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { CheckIcon } from "../../components/Brand";
+import { Dialog } from "../../components/Dialog";
+import { ApiError, api, session } from "../../lib/api";
+import { useCan } from "../../lib/access";
+import { CATEGORY_LABEL } from "../../lib/engineering";
+import { Quote, QuoteLine, QuoteTotals, Term, quoteBody, quotePill, useCommercialSetup } from "../../lib/commercial";
+import { ago, date, inr, inrCompact, kwp } from "../../lib/format";
+import { LoadError, Loading } from "../Dashboard";
+
+type Draft = Pick<Quote, "lines" | "gst_rate" | "payment_terms" | "tariff_per_kwh" | "valid_until" | "customer_note" | "internal_note">;
+type Live = { lines: QuoteLine[]; totals: QuoteTotals; savings: Quote["savings"] };
+
+export default function QuoteDetail() {
+  const { id = "" } = useParams();
+  const qc = useQueryClient();
+  const navigate = useNavigate();
+  const setup = useCommercialSetup();
+  const q = useQuery({ queryKey: ["com", "quote", id], queryFn: () => api<Quote>(`/api/commercial/quotes/${id}`) });
+  const canSeeSales = useCan("acquisition", "view");
+  const me = session.user();
+  const [draft, setDraft] = useState<Draft | null>(null);
+  const [dirty, setDirty] = useState(false);
+  const [live, setLive] = useState<Live | null>(null);
+  const [margin, setMargin] = useState("");
+  const [error, setError] = useState<{ message: string; missing: string[] } | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [deciding, setDeciding] = useState<"approve" | "return" | null>(null);
+  const timer = useRef<number | undefined>(undefined);
+
+  useEffect(() => {
+    if (q.data && !dirty) {
+      const { lines, gst_rate, payment_terms, tariff_per_kwh, valid_until, customer_note, internal_note } = q.data;
+      setDraft(structuredClone({ lines, gst_rate, payment_terms, tariff_per_kwh, valid_until, customer_note, internal_note }));
+      setLive(null);
+    }
+  }, [q.data, dirty]);
+
+  // Recalculate on the server as prices change, so the screen and the saved quotation always agree.
+  useEffect(() => {
+    if (!dirty || !draft) return;
+    window.clearTimeout(timer.current);
+    timer.current = window.setTimeout(() => {
+      api<Live>(`/api/commercial/quotes/${id}/preview`, { method: "POST", body: JSON.stringify(quoteBody(draft)) })
+        .then((r) => { setLive(r); setError(null); })
+        .catch((e) => setError({ message: e instanceof ApiError ? e.message : "Could not recalculate.", missing: [] }));
+    }, 300);
+    return () => window.clearTimeout(timer.current);
+  }, [draft, dirty, id]);
+
+  const refresh = (x: Quote, msg: string | null) => {
+    qc.setQueryData(["com", "quote", x.id], x);
+    qc.invalidateQueries({ queryKey: ["com"] });
+    qc.invalidateQueries({ queryKey: ["opps"] });
+    qc.invalidateQueries({ queryKey: ["opp", x.opportunity_id] });
+    qc.invalidateQueries({ queryKey: ["activity", "opportunity", x.opportunity_id] });
+    qc.invalidateQueries({ queryKey: ["dashboard"] });
+    setDirty(false); setLive(null); setError(null); setNotice(msg);
+  };
+  const fail = (e: unknown) => { setNotice(null); setError(e instanceof ApiError ? { message: e.message, missing: e.missing } : { message: "That did not work. Try again.", missing: [] }); };
+  const put = (extra: Record<string, unknown> = {}) => api<Quote>(`/api/commercial/quotes/${id}`, { method: "PUT", body: JSON.stringify(quoteBody(draft!, extra)) });
+
+  const save = useMutation({ mutationFn: () => put(), onSuccess: (x) => refresh(x, "Draft saved."), onError: fail });
+  const applyMargin = useMutation({ mutationFn: () => put({ apply_margin_pct: margin }), onSuccess: (x) => refresh(x, `Every line repriced to a ${margin}% margin.`), onError: fail });
+  const finalise = useMutation({
+    mutationFn: async () => {
+      if (dirty) await put();
+      return api<Quote>(`/api/commercial/quotes/${id}/finalise`, { method: "POST" });
+    },
+    onSuccess: (x) => refresh(x, x.status === "approved"
+      ? `Approved. The opportunity's value is now ${inrCompact(x.totals.price)} and it has moved to Proposal.`
+      : "Sent for approval. A manager will approve it or send it back."),
+    onError: (e) => { q.refetch(); fail(e); },
+  });
+  const revise = useMutation({
+    mutationFn: () => api<Quote>(`/api/commercial/quotes/${id}/revise`, { method: "POST" }),
+    onSuccess: (x) => { qc.invalidateQueries({ queryKey: ["com"] }); navigate(`/app/commercial/quotes/${x.id}`); },
+    onError: fail,
+  });
+
+  if (q.isLoading || setup.isLoading || !draft) return q.error ? <LoadError message={(q.error as Error).message} /> : <Loading />;
+  if (!q.data || !setup.data) return <LoadError message="Quotation not found." />;
+  const x = q.data;
+  const st = setup.data;
+  const editable = st.can_edit && x.status === "draft";
+  const totals = live?.totals ?? x.totals;
+  const lines = live?.lines ?? x.lines;
+  const sav = live?.savings ?? x.savings;
+  const latest = x.revisions[0]?.id === x.id;
+  const hasOpen = x.revisions.some((r) => r.status === "draft" || r.status === "pending_approval");
+  const ownSubmission = x.submitted_email === me?.email;
+  const termsTotal = draft.payment_terms.reduce((a, t) => a + (Number(t.percent) || 0), 0);
+  const marginPct = Number(totals.margin_pct);
+  const floor = Number(totals.floor_pct);
+
+  const edit = (fn: (d: Draft) => void) => { setDirty(true); setNotice(null); setDraft((d) => { const c = structuredClone(d!); fn(c); return c; }); };
+  const setLine = (i: number, k: keyof QuoteLine, v: string) => edit((d) => { (d.lines[i] as Record<string, unknown>)[k] = v; });
+  const addLine = () => edit((d) => d.lines.push({ code: "", name: "", category: "service", unit: "lot", qty: "1", unit_cost: "0", unit_price: "0", source: "added" }));
+  const removeLine = (i: number) => edit((d) => { d.lines.splice(i, 1); });
+  const setTerm = (i: number, k: keyof Term, v: string) => edit((d) => { d.payment_terms[i][k] = v; });
+
+  return (
+    <div className="page">
+      <nav className="crumbs" aria-label="Breadcrumb"><Link to="/app/commercial">Quotations</Link> / {x.number}</nav>
+      <div className="page-head">
+        <div>
+          <h1>{x.customer} <span className={`pill ${quotePill(x.status)}`}>{x.status_label}</span></h1>
+          <p>
+            {x.number} revision {x.revision} · {x.opportunity} · priced from design{" "}
+            <Link to={`/app/engineering/designs/${x.design.id}`}>{x.design.number} revision {x.design.revision}</Link>
+          </p>
+        </div>
+        <div className="head-actions">
+          <Link className="btn btn-ghost" to={`/proposal/${x.id}`} target="_blank" rel="noopener">{x.status === "approved" ? "Proposal (PDF)" : "Preview proposal"}</Link>
+          {editable && <button className="btn btn-ghost" onClick={() => save.mutate()} disabled={!dirty || save.isPending}>{save.isPending ? "Saving…" : "Save draft"}</button>}
+          {editable && (
+            <button className="btn btn-primary" onClick={() => finalise.mutate()} disabled={finalise.isPending || termsTotal !== 100}>
+              {finalise.isPending ? "Finalising…" : totals.below_floor ? "Send for approval" : "Finalise and approve"}
+            </button>
+          )}
+          {x.status === "pending_approval" && st.can_approve && !ownSubmission && (
+            <>
+              <button className="btn btn-ghost" onClick={() => setDeciding("return")}>Send back</button>
+              <button className="btn btn-primary" onClick={() => setDeciding("approve")}>Approve margin</button>
+            </>
+          )}
+          {st.can_edit && (x.status === "approved" || x.status === "superseded") && latest && !hasOpen &&
+            <button className="btn btn-primary" onClick={() => revise.mutate()} disabled={revise.isPending}>Start revision {x.revision + 1}</button>}
+        </div>
+      </div>
+
+      {notice && <div className="notice" role="status"><CheckIcon />{notice}<button className="link-btn" onClick={() => setNotice(null)}>Dismiss</button></div>}
+      {error && (
+        <div className="form-error" role="alert" style={{ marginBottom: 16 }}>
+          {error.message}
+          {error.missing.length > 0 && <> Still needed: {error.missing.join(", ")}.</>}
+        </div>
+      )}
+      {x.status === "pending_approval" && (
+        <div className="callout" role="note">
+          <strong>{x.submitted_by}</strong> sent this for approval {x.submitted_at && ago(x.submitted_at)}: the margin is {x.totals.margin_pct}%, under the {x.totals.floor_pct}% floor.
+          {x.internal_note && <> Reason given: “{x.internal_note}”</>}
+          {ownSubmission ? " Someone else must approve it." : !st.can_approve ? " A manager will decide." : ""}
+        </div>
+      )}
+      {x.status === "draft" && x.approval_note && <div className="callout" role="note">Sent back by the approver: “{x.approval_note}”</div>}
+      {x.status === "approved" && (
+        <div className="callout callout-good" role="note">
+          Approved by {x.approved_by}{x.approved_at && ` on ${date(x.approved_at)}`}{x.approval_note && `: ${x.approval_note.replace(/[.\s]+$/, "")}`}. Approved quotations are locked; start a new revision to change prices.
+        </div>
+      )}
+      {x.newer_design && <div className="callout" role="note">Engineering has approved a newer design. Start a new revision to quote it; prices are kept item by item.</div>}
+
+      <section className="panel kpis" aria-label="Quotation totals" aria-live="polite">
+        <div className="kpi"><div className="kpi-label">Price before GST</div><div className="kpi-value">{inrCompact(totals.price)}</div>
+          <div className="kpi-sub">₹{(Number(totals.price) / (Number(x.design.dc_kwp) * 1000)).toFixed(2)} per Wp · {kwp(x.design.dc_kwp)}</div></div>
+        <div className="kpi"><div className="kpi-label">Cost</div><div className="kpi-value">{inrCompact(totals.cost)}</div><div className="kpi-sub">From the design and added lines</div></div>
+        <div className={`kpi${totals.below_floor ? " kpi-bad" : ""}`}>
+          <div className="kpi-label">Margin</div>
+          <div className="kpi-value">{totals.margin_pct}%</div>
+          <MarginBar pct={marginPct} floor={floor} />
+          <div className="kpi-sub">{inrCompact(totals.margin)} · floor {totals.floor_pct}%{totals.below_floor ? (x.status === "approved" || x.status === "superseded" ? ": approved under the floor" : ": needs approval") : ""}</div>
+        </div>
+        <div className="kpi"><div className="kpi-label">Total with GST</div><div className="kpi-value">{inrCompact(totals.total)}</div><div className="kpi-sub">GST {totals.gst_rate}%: {inrCompact(totals.gst)}</div></div>
+      </section>
+
+      <div className="record">
+        <div className="record-main">
+          <section className="panel" aria-labelledby="qt-lines">
+            <div className="panel-head">
+              <h2 id="qt-lines">Prices</h2>
+              {editable && (
+                <form className="inline-form" onSubmit={(e: FormEvent) => { e.preventDefault(); if (margin) applyMargin.mutate(); }}>
+                  <label htmlFor="apply-m" className="muted">Set every line to</label>
+                  <input id="apply-m" inputMode="decimal" value={margin} onChange={(e) => setMargin(e.target.value)} placeholder={st.default_margin_pct} />
+                  <span className="muted">% margin</span>
+                  <button className="btn btn-small btn-ghost" type="submit" disabled={!margin || applyMargin.isPending}>Apply</button>
+                </form>
+              )}
+            </div>
+            <div className="panel-body table-wrap">
+              <table className="data quote-lines">
+                <thead><tr><th>Item</th><th className="r">Quantity</th><th className="r">Unit cost</th><th className="r">Unit price</th><th className="r">Amount</th><th className="r">Margin</th>{editable && <th aria-label="Remove" />}</tr></thead>
+                <tbody>
+                  {draft.lines.map((ln, i) => {
+                    const calc = lines[i];
+                    const loss = calc && Number(calc.price) < Number(calc.cost);
+                    const added = ln.source === "added";
+                    return (
+                      <tr key={i} className={loss ? "row-bad" : undefined}>
+                        <td>
+                          {editable && added ? (
+                            <span className="added-line">
+                              <input aria-label="Description" value={ln.name} placeholder="Description, for example Civil work for inverter room" onChange={(e) => setLine(i, "name", e.target.value)} />
+                              <select aria-label="Type" value={ln.category} onChange={(e) => setLine(i, "category", e.target.value)}>
+                                {st.added_categories.map((c) => <option key={c.key} value={c.key}>{c.label}</option>)}
+                              </select>
+                            </span>
+                          ) : <>{ln.name}<span className="sub">{added ? "Added to the quotation" : CATEGORY_LABEL[ln.category] ?? ln.category}</span></>}
+                        </td>
+                        <td className="r nowrap">
+                          {editable && added
+                            ? <input className="num-in" aria-label={`Quantity of ${ln.name}`} inputMode="decimal" value={ln.qty} onChange={(e) => setLine(i, "qty", e.target.value)} />
+                            : Number(ln.qty).toLocaleString("en-IN")} <span className="muted">{ln.unit}</span>
+                        </td>
+                        <td className="r nowrap">
+                          {editable && added
+                            ? <input className="num-in" aria-label={`Unit cost of ${ln.name}`} inputMode="decimal" value={ln.unit_cost} onChange={(e) => setLine(i, "unit_cost", e.target.value)} />
+                            : inr(ln.unit_cost)}
+                        </td>
+                        <td className="r nowrap">
+                          {editable
+                            ? <input className="num-in price-in" aria-label={`Unit price of ${ln.name}`} inputMode="decimal" value={ln.unit_price} onChange={(e) => setLine(i, "unit_price", e.target.value)} />
+                            : inr(ln.unit_price)}
+                        </td>
+                        <td className="r nowrap">{calc?.price ? inr(calc.price) : "–"}</td>
+                        <td className={`r nowrap${loss ? " bad-text" : ""}`}>{calc?.margin_pct != null ? `${calc.margin_pct}%` : "–"}</td>
+                        {editable && <td>{added && <button className="link-btn" onClick={() => removeLine(i)} aria-label={`Remove ${ln.name || "line"}`}>Remove</button>}</td>}
+                      </tr>
+                    );
+                  })}
+                </tbody>
+                <tfoot>
+                  <tr><td colSpan={4}>Price before GST</td><td className="r nowrap">{inr(totals.price)}</td><td className="r">{totals.margin_pct}%</td>{editable && <td />}</tr>
+                </tfoot>
+              </table>
+              {editable && <button className="btn btn-small btn-ghost" style={{ margin: "12px 16px" }} onClick={addLine}>Add a line</button>}
+              {totals.loss_lines.length > 0 && <p className="fine bad-text" style={{ margin: "0 16px 12px" }}>Priced below cost: {totals.loss_lines.join(", ")}.</p>}
+              <p className="fine" style={{ margin: "0 16px 14px" }}>Design lines keep engineering's quantities and costs; only their price can change. Costs never appear on the customer's proposal.</p>
+            </div>
+          </section>
+
+          <section className="panel" aria-labelledby="qt-terms">
+            <div className="panel-head"><h2 id="qt-terms">Payment milestones</h2><span className={`aside${termsTotal !== 100 ? " bad-text" : ""}`}>{termsTotal}% of 100%</span></div>
+            <div className="panel-body">
+              <table className="data terms">
+                <tbody>
+                  {draft.payment_terms.map((t, i) => (
+                    <tr key={i}>
+                      <td>{editable ? <input aria-label="Milestone" value={t.label} onChange={(e) => setTerm(i, "label", e.target.value)} /> : t.label}</td>
+                      <td className="r nowrap">{editable ? <><input className="num-in" aria-label={`Percent for ${t.label}`} inputMode="decimal" value={t.percent} onChange={(e) => setTerm(i, "percent", e.target.value)} /> %</> : `${t.percent}%`}</td>
+                      <td className="r nowrap">{inr(String((Number(totals.total) * (Number(t.percent) || 0)) / 100))}</td>
+                      {editable && <td><button className="link-btn" onClick={() => edit((d) => { d.payment_terms.splice(i, 1); })} aria-label={`Remove ${t.label}`}>Remove</button></td>}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              {editable && <button className="btn btn-small btn-ghost" style={{ marginTop: 10 }} onClick={() => edit((d) => d.payment_terms.push({ label: "", percent: "0" }))}>Add a milestone</button>}
+              {termsTotal !== 100 && <p className="field-error" style={{ marginTop: 8 }}>The milestones must add up to 100% before finalising.</p>}
+              <p className="fine" style={{ marginTop: 8 }}>Amounts include GST. These milestones become the invoice schedule once the order is won.</p>
+            </div>
+          </section>
+
+          <section className="panel" aria-labelledby="qt-note">
+            <div className="panel-head"><h2 id="qt-note">Terms on the proposal</h2></div>
+            <div className="panel-body">
+              {editable ? <textarea className="full" rows={4} aria-labelledby="qt-note" value={draft.customer_note} onChange={(e) => edit((d) => { d.customer_note = e.target.value; })} />
+                : <p className="record-notes">{x.customer_note || "No terms."}</p>}
+            </div>
+          </section>
+        </div>
+
+        <aside className="record-side">
+          <section className="panel" aria-labelledby="qt-basis">
+            <div className="panel-head"><h2 id="qt-basis">Quotation details</h2></div>
+            <div className="panel-body">
+              <div className="form-grid form-grid-1">
+                <label className="field"><span className="field-label">GST rate</span>
+                  <select value={draft.gst_rate} disabled={!editable} onChange={(e) => edit((d) => { d.gst_rate = e.target.value; })}>
+                    {st.gst_rates.map((r) => <option key={r} value={r}>{r}%</option>)}
+                  </select>
+                  <span className="field-hint">Use the rate your CA has confirmed for this supply.</span>
+                </label>
+                <label className="field"><span className="field-label">Valid until</span>
+                  <input type="date" value={draft.valid_until} disabled={!editable} onChange={(e) => edit((d) => { d.valid_until = e.target.value; })} />
+                </label>
+                <label className="field"><span className="field-label">Customer's tariff (₹ per kWh)</span>
+                  <input inputMode="decimal" value={draft.tariff_per_kwh} disabled={!editable} onChange={(e) => edit((d) => { d.tariff_per_kwh = e.target.value; })} />
+                  <span className="field-hint">From their electricity bill; used for the savings on the proposal.</span>
+                </label>
+              </div>
+            </div>
+          </section>
+
+          <section className="panel" aria-labelledby="qt-sav">
+            <div className="panel-head"><h2 id="qt-sav">What the customer saves</h2></div>
+            <div className="panel-body">
+              <dl className="statement">
+                <div><dt>Energy a year</dt><dd>{Number(x.design.annual_kwh).toLocaleString("en-IN")} kWh</dd></div>
+                <div><dt>Saving in the first year</dt><dd>{inr(sav.first_year)}</dd></div>
+                <div className="grand"><dt>Simple payback</dt><dd>{sav.payback_years} years</dd></div>
+              </dl>
+              <p className="fine" style={{ marginTop: 8 }}>On the total with GST, before any tax benefit or tariff rise.</p>
+            </div>
+          </section>
+
+          <section className="panel" aria-labelledby="qt-int">
+            <div className="panel-head"><h2 id="qt-int">Note for the approver</h2></div>
+            <div className="panel-body">
+              {editable ? (
+                <textarea className={`full${error?.missing.includes("Note for the approver") && !draft.internal_note.trim() ? " has-error-input" : ""}`} rows={3} aria-labelledby="qt-int" value={draft.internal_note}
+                          placeholder={totals.below_floor ? "Needed: why this margin is worth accepting." : "Only needed if the margin goes under the floor."}
+                          onChange={(e) => edit((d) => { d.internal_note = e.target.value; })} />
+              ) : <p className="record-notes">{x.internal_note || <span className="muted">None.</span>}</p>}
+              <p className="fine" style={{ marginTop: 6 }}>Never printed on the proposal.</p>
+            </div>
+          </section>
+
+          <section className="panel" aria-labelledby="qt-revs">
+            <div className="panel-head"><h2 id="qt-revs">Revisions</h2></div>
+            <div className="panel-body">
+              <ul className="mini-list">
+                {x.revisions.map((r) => (
+                  <li key={r.id}>
+                    {r.id === x.id ? <strong>Revision {r.revision}</strong> : <Link to={`/app/commercial/quotes/${r.id}`}>Revision {r.revision}</Link>}
+                    <span className="muted">{inrCompact(r.price)}</span>
+                    <span className={`pill ${quotePill(r.status)}`}>{r.status_label}</span>
+                  </li>
+                ))}
+              </ul>
+              {canSeeSales && <Link className="aside" to={`/app/crm/opportunities/${x.opportunity_id}`}>Open the opportunity</Link>}
+              <p className="fine" style={{ marginTop: 8 }}>Prepared by {x.created_by}. {dirty ? "Unsaved changes." : `Last saved ${ago(x.updated_at)}.`}</p>
+            </div>
+          </section>
+        </aside>
+      </div>
+      {deciding && <DecisionDialog kind={deciding} quote={x} onClose={() => setDeciding(null)}
+                                   onDone={(r) => { setDeciding(null); refresh(r, deciding === "approve"
+                                     ? `Approved. The opportunity's value is now ${inrCompact(r.totals.price)}.` : "Sent back to the salesperson."); }} />}
+    </div>
+  );
+}
+
+function MarginBar({ pct, floor }: { pct: number; floor: number }) {
+  const max = Math.max(30, Math.ceil((Math.max(pct, floor) + 5) / 5) * 5);
+  const w = Math.max(0, Math.min(100, (pct / max) * 100));
+  return (
+    <div className="margin-bar" role="img" aria-label={`Margin ${pct}% against a floor of ${floor}%`}>
+      <i className={pct < floor ? "below" : ""} style={{ width: `${w}%` }} />
+      <b style={{ left: `${(floor / max) * 100}%` }} />
+    </div>
+  );
+}
+
+function DecisionDialog({ kind, quote, onClose, onDone }: { kind: "approve" | "return"; quote: Quote; onClose: () => void; onDone: (q: Quote) => void }) {
+  const [note, setNote] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const m = useMutation({
+    mutationFn: () => api<Quote>(`/api/commercial/quotes/${quote.id}/${kind}`, { method: "POST", body: JSON.stringify({ note }) }),
+    onSuccess: onDone,
+    onError: (e) => setError(e instanceof ApiError ? e.message : "That did not work. Try again."),
+  });
+  return (
+    <Dialog title={kind === "approve" ? `Approve a ${quote.totals.margin_pct}% margin` : "Send back to the salesperson"} onClose={onClose}>
+      <form onSubmit={(e) => { e.preventDefault(); if (!note.trim()) { setError(kind === "approve" ? "Say why this margin is acceptable." : "Say what should change."); return; } m.mutate(); }} noValidate>
+        <p className="fine">
+          {quote.customer}: {inrCompact(quote.totals.price)} before GST, {quote.totals.margin_pct}% margin against the {quote.totals.floor_pct}% floor
+          ({inrCompact(String(Number(quote.totals.price) * (Number(quote.totals.floor_pct) - Number(quote.totals.margin_pct)) / 100))} less margin than the floor allows).
+        </p>
+        <label className="field"><span className="field-label">{kind === "approve" ? "Why this is acceptable" : "What should change"}<span className="req" aria-label="required"> *</span></span>
+          <textarea rows={3} value={note} onChange={(e) => setNote(e.target.value)}
+                    placeholder={kind === "approve" ? "For example: reference plant, second site expected next year." : "For example: hold at least 12%; offer a longer warranty instead."} />
+        </label>
+        {error && <div className="form-error" role="alert">{error}</div>}
+        <div className="form-actions">
+          <button className="btn btn-primary" type="submit" disabled={m.isPending}>{kind === "approve" ? "Approve" : "Send back"}</button>
+          <button className="btn btn-ghost" type="button" onClick={onClose}>Cancel</button>
+        </div>
+      </form>
+    </Dialog>
+  );
+}

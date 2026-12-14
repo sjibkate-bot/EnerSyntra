@@ -13,6 +13,7 @@ import { date, inr, inrCompact, kwp } from "../../lib/format";
 import { LoadError, Loading } from "../Dashboard";
 import { Fact } from "./LeadDetail";
 import { OpportunityEngineering } from "../engineering/OpportunityEngineering";
+import { OpportunityQuote } from "../commercial/CommercialPages";
 
 type OppDetail = Opp & { lead: Lead | null };
 type Edit = { title: string; capacity_kwp: string; value_inr: string; expected_close: string; owner: string };
@@ -29,6 +30,7 @@ export default function OpportunityDetail() {
   const [notice, setNotice] = useState<string | null>(null);
   const canEdit = useCan("acquisition", "edit");
   const canSeeEngineering = useCan("engineering", "view");
+  const canSeeCommercial = useCan("commercial", "view");
 
   const refresh = () => {
     qc.invalidateQueries({ queryKey: ["opp", id] });
@@ -164,6 +166,7 @@ export default function OpportunityDetail() {
           )}
 
           {canSeeEngineering && <OpportunityEngineering opportunityId={o.id} open={open} />}
+          {canSeeCommercial && <OpportunityQuote opportunityId={o.id} open={open} />}
 
           <RecordFiles entity="opportunity" id={o.id} canEdit={canEdit} />
         </div>

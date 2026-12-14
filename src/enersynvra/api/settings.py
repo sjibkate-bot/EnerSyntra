@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import re
 import secrets
+from decimal import Decimal
 from typing import Any, Literal
 from uuid import UUID
 
@@ -18,6 +19,8 @@ from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from ..commercial import policy as quote_policy
+from ..commercial import pricing
 from ..crm import pipeline, setup
 from ..platform import tenant_config
 from ..platform import roles as catalog
@@ -522,3 +525,61 @@ def audit(limit: int = 200, _: Principal = Depends(require_admin), s: Session = 
                           "ORDER BY at DESC LIMIT :l"), {"l": max(1, min(limit, 500))})
     return [{"id": str(r[0]), "at": r[1].isoformat(), "actor": r[2], "actor_name": r[3], "area": r[4],
              "subject": r[5], "detail": r[6]} for r in rows]
+
+
+# ---- quotation policy ---------------------------------------------------------------------------
+
+class QuotePolicyIn(BaseModel):
+    margin_floor_pct: str
+    default_margin_pct: str
+    gst_rate: str
+    validity_days: int = Field(ge=1, le=180)
+    tariff_per_kwh: str
+    payment_terms: list[dict[str, Any]]
+    customer_note: str = Field(default="", max_length=3000)
+
+
+def _policy_json(p: Any) -> dict[str, Any]:
+    from dataclasses import asdict
+    return {**asdict(p), "gst_rates": [pricing.plain(x) for x in pricing.GST_RATES]}
+
+
+@router.get("/quotations")
+def get_quote_policy(_: Principal = Depends(require_admin), s: Session = Depends(tenant_db)) -> dict[str, Any]:
+    return _policy_json(quote_policy.load(s))
+
+
+@router.put("/quotations")
+def put_quote_policy(body: QuotePolicyIn, admin: Principal = Depends(require_admin), s: Session = Depends(tenant_db)) -> dict[str, Any]:
+    before = quote_policy.load(s)
+    try:
+        floor, start = pricing.d(body.margin_floor_pct), pricing.d(body.default_margin_pct)
+        if not Decimal("0") <= floor < Decimal("60"):
+            raise pricing.PricingError("Set the margin floor between 0 and 60%.")
+        if not floor <= start < Decimal("90"):
+            raise pricing.PricingError("The starting margin should be at or above the floor, and under 90%.")
+        gst = pricing.d(body.gst_rate)
+        if gst not in pricing.GST_RATES:
+            raise pricing.PricingError("Choose a GST rate from the list.")
+        if pricing.d(body.tariff_per_kwh) <= 0:
+            raise pricing.PricingError("Enter a typical electricity tariff above zero.")
+        terms = pricing.check_terms(body.payment_terms)
+    except pricing.PricingError as err:
+        raise HTTPException(422, str(err)) from None
+    after = quote_policy.Policy(pricing.plain(floor), pricing.plain(start), pricing.plain(gst), body.validity_days,
+                                str(pricing.d(body.tariff_per_kwh).quantize(Decimal("0.01"))), terms, body.customer_note.strip())
+    changes = []
+    labels = {"margin_floor_pct": "Margin floor", "default_margin_pct": "Starting margin", "gst_rate": "Default GST rate",
+              "validity_days": "Quotation validity (days)", "tariff_per_kwh": "Typical tariff (₹/kWh)"}
+    for k, label in labels.items():
+        if str(getattr(before, k)) != str(getattr(after, k)):
+            suffix = "%" if k.endswith("pct") or k == "gst_rate" else ""
+            changes.append(f"{label} {getattr(before, k)}{suffix} to {getattr(after, k)}{suffix}")
+    if before.payment_terms != after.payment_terms:
+        changes.append("Standard payment terms changed: " + ", ".join(f"{t['label']} {t['percent']}%" for t in terms))
+    if before.customer_note != after.customer_note:
+        changes.append("Standard proposal terms text changed")
+    if changes:
+        quote_policy.save(s, after, admin.email)
+        tenant_config.audit(s, admin.email, admin.full_name, "quotations", "Quotation policy", "; ".join(changes))
+    return _policy_json(after)

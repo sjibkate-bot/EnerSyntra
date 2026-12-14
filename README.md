@@ -17,7 +17,8 @@ One platform, from lead generation to lifetime energy asset management.
 | API: dashboard, CRM, projects, finance (journals, trial balance, simulate, post), energy alerts | `src/enersynvra/api/` | Built, 13 API tests |
 | Web app: landing page, login, dashboard, CRM, projects, ledger, energy preview | `apps/web/` | Built |
 | Survey & engineering: site surveys with maker-checker approval and photos; sales-stage design with live engineering checks, yield estimate and bill of materials; locked approved revisions | `src/enersynvra/engineering/`, `src/enersynvra/api/engineering.py`, `apps/web/src/pages/engineering/` | Built, 20 tests |
-| Commercial, procurement, asset lifecycle screens | `apps/web` placeholders | Planned (see build plan) |
+| Commercial: quotations priced from the approved design; live margin; margin floor with manager approval (maker-checker); locked revisions; one-page customer proposal (print to PDF) with IGST or CGST+SGST by place of supply | `src/enersynvra/commercial/`, `src/enersynvra/api/commercial.py`, `apps/web/src/pages/commercial/` | Built, 15 tests |
+| Procurement, asset lifecycle screens | `apps/web` placeholders | Planned (see build plan) |
 
 ## Run everything in Docker
 

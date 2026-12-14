@@ -27,10 +27,12 @@ def opp_id(client, h, title):
 def test_demo_data_is_consistent(client):
     h = login(client, "projects@iniksa.com")
     surveys = client.get("/api/engineering/surveys", headers=h).json()
-    assert sorted(s["status"] for s in surveys) == ["approved", "approved", "scheduled", "submitted"]
+    demo = {s["customer"]: s["status"] for s in surveys}
+    assert {k: demo[k] for k in ("Aravali Polymers", "Kaveri Auto Components", "Narmada Pharma Packaging")} == \
+        {"Aravali Polymers": "approved", "Kaveri Auto Components": "submitted", "Narmada Pharma Packaging": "scheduled"}
     designs = client.get("/api/engineering/designs", headers=h).json()
-    approved = next(d for d in designs if d["status"] == "approved")
-    assert approved["ok"] and approved["customer"] == "Aravali Polymers"
+    aravali = next(d for d in designs if d["customer"] == "Aravali Polymers")
+    assert aravali["status"] == "approved" and aravali["ok"]
     assert client.get("/api/engineering/meta", headers=h).json()["surveyors"]
 
 
