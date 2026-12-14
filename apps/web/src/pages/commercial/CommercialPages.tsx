@@ -5,6 +5,7 @@ import { Dialog } from "../../components/Dialog";
 import { ApiError, api } from "../../lib/api";
 import { Quote, QuoteStatus, QuoteSummary, quotePill, useCommercialSetup } from "../../lib/commercial";
 import { date, inrCompact, kwp } from "../../lib/format";
+import { useInbox } from "../../lib/approvals";
 import { LoadError, Loading } from "../Dashboard";
 
 const FILTERS: { key: QuoteStatus | "all"; label: string }[] = [
@@ -23,21 +24,22 @@ export function QuoteList() {
     return c;
   }, [q.data]);
   const rows = (q.data ?? []).filter((x) => filter === "all" || x.status === filter);
-  const waiting = counts.pending_approval ?? 0;
+  const inbox = useInbox();
+  const mine = inbox.data?.quotes.length ?? 0;
 
   return (
     <div className="page">
       <div className="page-head">
         <div>
           <h1>Commercial</h1>
-          <p>Quotations priced from the approved design. {setup.data && <>Margins under {setup.data.margin_floor_pct}% need a manager's approval.</>}</p>
+          <p>Quotations priced from the approved design. {setup.data && <>Margins under {setup.data.margin_floor_pct}% go through the approval chain.</>}</p>
         </div>
         {setup.data?.can_edit && <button className="btn btn-primary" onClick={() => setStarting(true)}>New quotation</button>}
       </div>
-      {setup.data?.can_approve && waiting > 0 && (
+      {mine > 0 && (
         <div className="callout" role="note">
-          {waiting === 1 ? "One quotation is" : `${waiting} quotations are`} waiting for your approval because the margin is under the floor.{" "}
-          <button className="link-btn" onClick={() => setFilter("pending_approval")}>Show {waiting === 1 ? "it" : "them"}</button>
+          {mine === 1 ? "One quotation is" : `${mine} quotations are`} waiting for your approval.{" "}
+          <Link to="/app/approvals">Open your approvals</Link>
         </div>
       )}
       {q.isLoading ? <Loading /> : q.error ? <LoadError message={(q.error as Error).message} /> : (
@@ -63,7 +65,7 @@ export function QuoteList() {
                         <td className="r nowrap">{inrCompact(x.price)}<span className="sub">{inrCompact(x.total)} with GST</span></td>
                         <td className={`r nowrap${x.below_floor ? " bad-text" : ""}`}>{x.margin_pct}%{x.below_floor && <span className="sub bad-text">Under the floor</span>}</td>
                         <td className="nowrap">{date(x.valid_until)}</td>
-                        <td><span className={`pill ${quotePill(x.status)}`}>{x.status_label}</span></td>
+                        <td><span className={`pill ${quotePill(x.status)}`}>{x.status_label}</span>{x.waiting_for && <span className="sub">Waiting for: {x.waiting_for}</span>}</td>
                       </tr>
                     ))}
                   </tbody>

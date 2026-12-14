@@ -16,6 +16,7 @@ export type QuoteSummary = {
   id: string; number: string; revision: number; status: QuoteStatus; status_label: string; opportunity_id: string;
   opportunity: string; customer: string; city: string; dc_kwp: string; price: string; total: string; margin_pct: string;
   below_floor: boolean; valid_until: string; updated_at: string; created_by: string; submitted_by: string | null; approved_by: string | null;
+  waiting_for: string | null;
 };
 export type Quote = QuoteSummary & {
   lines: QuoteLine[]; totals: QuoteTotals; gst_rate: string; payment_terms: Term[]; tariff_per_kwh: string;
@@ -27,10 +28,20 @@ export type Quote = QuoteSummary & {
   revisions: { id: string; revision: number; status: QuoteStatus; status_label: string; price: string }[];
   company: { name: string; legal_name: string; gstin: string; state: string };
   newer_design: boolean;
+  approval: Approval;
+};
+export type ApprovalStep = {
+  seq: number; duty: string; label: string; status: "pending" | "approved" | "returned" | "cancelled"; reasons: string;
+  holder: string | null; delegate: string | null; acted_by: string | null; acted_as: "holder" | "delegate" | null; note: string | null; acted_at: string | null;
+};
+export type Approval = {
+  required: { name: string; describe: string; steps: string[] }[];
+  needed: { duty: string; label: string; holder: string | null }[];
+  steps: ApprovalStep[]; current: string | null; current_label: string | null; can_act: boolean; acting_as: string | null;
 };
 export type CommercialSetup = {
   margin_floor_pct: string; default_margin_pct: string; gst_rates: string[];
-  added_categories: { key: string; label: string }[]; can_approve: boolean; can_edit: boolean;
+  added_categories: { key: string; label: string }[]; can_edit: boolean;
 };
 
 export const useCommercialSetup = () =>

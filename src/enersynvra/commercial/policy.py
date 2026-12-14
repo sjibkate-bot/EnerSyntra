@@ -8,7 +8,7 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
-from ..platform import tenant_config
+from ..platform import approvals, tenant_config
 
 KEY = "commercial.policy"
 
@@ -31,10 +31,16 @@ class Policy:
     tariff_per_kwh: str = "8.50"
     payment_terms: list[dict[str, str]] = field(default_factory=lambda: [dict(t) for t in DEFAULT_TERMS])
     customer_note: str = DEFAULT_NOTE
+    approval_rules: list[dict[str, Any]] = field(default_factory=lambda: [dict(r) for r in approvals.DEFAULT_RULES])
+
+    @property
+    def rules(self) -> list[approvals.Rule]:
+        return approvals.parse_rules(self.approval_rules)
 
     @property
     def floor(self) -> Decimal:
-        return Decimal(self.margin_floor_pct)
+        """Quotes under this margin may need approval: the highest margin threshold in the rules."""
+        return approvals.floor(self.rules)
 
     @property
     def default_margin(self) -> Decimal:
@@ -45,7 +51,9 @@ def load(s: Session) -> Policy:
     stored: dict[str, Any] = tenant_config.get(s, KEY, {})
     base = asdict(Policy())
     base.update({k: v for k, v in stored.items() if k in base})
-    return Policy(**base)
+    p = Policy(**base)
+    p.margin_floor_pct = f"{p.floor.normalize():f}"
+    return p
 
 
 def save(s: Session, p: Policy, by: str) -> None:

@@ -1,0 +1,16 @@
+// Approvals inbox and pending business-rule changes.
+import { useQuery } from "@tanstack/react-query";
+import { api } from "./api";
+
+export type InboxQuote = {
+  id: string; kind: "quotation"; title: string; duty: string; acting_as: "holder" | "delegate"; price: string; margin_pct: string;
+  submitted_by: string; submitted_at: string | null; reason: string;
+};
+export type PendingChange = { id: string; area: string; area_label: string; summary: string; proposed_by: string; proposed_at: string };
+export type Inbox = {
+  duties: { duty: string; label: string; acting_as: "holder" | "delegate" }[];
+  quotes: InboxQuote[]; changes: PendingChange[]; count: number;
+};
+
+export const useInbox = (enabled = true) =>
+  useQuery({ queryKey: ["approvals"], queryFn: () => api<Inbox>("/api/approvals"), refetchInterval: 60_000, staleTime: 15_000, enabled });

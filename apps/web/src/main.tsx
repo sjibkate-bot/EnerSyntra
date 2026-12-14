@@ -1,4 +1,6 @@
 import { StrictMode } from "react";
+import Approvals from "./pages/Approvals";
+import Approvers from "./pages/settings/Approvers";
 import { QuoteList } from "./pages/commercial/CommercialPages";
 import QuoteDetail from "./pages/commercial/QuoteDetail";
 import Proposal from "./pages/commercial/Proposal";
@@ -63,6 +65,8 @@ createRoot(document.getElementById("root")!).render(
             <Route path="engineering/surveys/:id" element={<RequireModule module="engineering"><SurveyDetail /></RequireModule>} />
             <Route path="engineering/designs/:id" element={<RequireModule module="engineering"><DesignDetail /></RequireModule>} />
             <Route path="insights" element={<Insights />} />
+            <Route path="approvals" element={<Approvals />} />
+            <Route path="settings/approvers" element={<RequireAdmin><Approvers /></RequireAdmin>} />
             <Route path="energy" element={<RequireModule module="energy"><Energy /></RequireModule>} />
             <Route path="module/:slug" element={<Planned />} />
             <Route path="account" element={<ChangePassword />} />

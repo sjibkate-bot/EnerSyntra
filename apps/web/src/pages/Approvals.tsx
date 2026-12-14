@@ -1,0 +1,109 @@
+import { useState } from "react";
+import { Link } from "react-router-dom";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { CheckIcon } from "../components/Brand";
+import { Dialog } from "../components/Dialog";
+import { ApiError, api } from "../lib/api";
+import { PendingChange, useInbox } from "../lib/approvals";
+import { ago, inrCompact } from "../lib/format";
+import { LoadError, Loading } from "./Dashboard";
+
+export default function Approvals() {
+  const q = useInbox();
+  const [deciding, setDeciding] = useState<{ change: PendingChange; approve: boolean } | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  if (q.isLoading) return <Loading />;
+  if (q.error || !q.data) return <LoadError message={(q.error as Error)?.message ?? ""} />;
+  const { duties, quotes, changes } = q.data;
+  const roleLine = duties.length
+    ? `You approve as ${duties.map((d) => d.label + (d.acting_as === "delegate" ? " (standing in)" : "")).join(" and ")}.`
+    : "You do not hold an approval duty. An administrator assigns them in Settings.";
+
+  return (
+    <div className="page">
+      <div className="page-head"><div><h1>Approvals</h1><p>{roleLine} Steps run in order: Purchase head, then Finance head, then CEO.</p></div></div>
+      {notice && <div className="notice" role="status"><CheckIcon />{notice}<button className="link-btn" onClick={() => setNotice(null)}>Dismiss</button></div>}
+
+      <section className="panel" aria-labelledby="ap-q">
+        <div className="panel-head"><h2 id="ap-q">Quotations waiting for you</h2><span className="aside">{quotes.length}</span></div>
+        <div className="panel-body">
+          {quotes.length === 0 ? <p className="empty">Nothing is waiting for you.</p> : (
+            <ul className="inbox">
+              {quotes.map((x) => (
+                <li key={x.id}>
+                  <div>
+                    <Link to={`/app/commercial/quotes/${x.id}`}><strong>{x.title}</strong></Link>
+                    <div className="muted">
+                      {inrCompact(x.price)} before GST · margin <span className="bad-text">{x.margin_pct}%</span> · from {x.submitted_by}
+                      {x.submitted_at && <>, {ago(x.submitted_at)}</>}
+                    </div>
+                    {x.reason && <p className="inbox-reason">“{x.reason}”</p>}
+                  </div>
+                  <div className="inbox-act">
+                    <span className="pill pill-warning">Your step: {x.duty}{x.acting_as === "delegate" ? " (standing in)" : ""}</span>
+                    <Link className="btn btn-small btn-primary" to={`/app/commercial/quotes/${x.id}`}>Review</Link>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      </section>
+
+      {changes.length > 0 && (
+        <section className="panel" aria-labelledby="ap-c">
+          <div className="panel-head"><h2 id="ap-c">Business rule changes waiting for the CEO</h2><span className="aside">{changes.length}</span></div>
+          <div className="panel-body">
+            <ul className="inbox">
+              {changes.map((c) => (
+                <li key={c.id}>
+                  <div>
+                    <strong>{c.area_label}</strong>
+                    <div className="muted">Proposed by {c.proposed_by}, {ago(c.proposed_at)}</div>
+                    <ul className="change-list">{c.summary.split("; ").map((line) => <li key={line}>{line}</li>)}</ul>
+                  </div>
+                  <div className="inbox-act">
+                    <button className="btn btn-small btn-ghost" onClick={() => setDeciding({ change: c, approve: false })}>Reject</button>
+                    <button className="btn btn-small btn-primary" onClick={() => setDeciding({ change: c, approve: true })}>Approve</button>
+                  </div>
+                </li>
+              ))}
+            </ul>
+            <p className="fine">A change takes effect only once you approve it. Every decision is recorded in the change history.</p>
+          </div>
+        </section>
+      )}
+      {deciding && <ChangeDecision {...deciding} onClose={() => setDeciding(null)}
+                                   onDone={(msg) => { setDeciding(null); setNotice(msg); }} />}
+    </div>
+  );
+}
+
+function ChangeDecision({ change, approve, onClose, onDone }: { change: PendingChange; approve: boolean; onClose: () => void; onDone: (m: string) => void }) {
+  const qc = useQueryClient();
+  const [note, setNote] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const m = useMutation({
+    mutationFn: () => api(`/api/approvals/changes/${change.id}/${approve ? "approve" : "reject"}`, { method: "POST", body: JSON.stringify({ note }) }),
+    onSuccess: () => {
+      for (const k of [["approvals"], ["settings"], ["com"]]) qc.invalidateQueries({ queryKey: k });
+      onDone(approve ? `${change.area_label}: change approved and now in force.` : `${change.area_label}: change rejected.`);
+    },
+    onError: (e) => setError(e instanceof ApiError ? e.message : "That did not work. Try again."),
+  });
+  return (
+    <Dialog title={approve ? `Approve the change to ${change.area_label.toLowerCase()}` : `Reject the change to ${change.area_label.toLowerCase()}`} onClose={onClose}>
+      <form onSubmit={(e) => { e.preventDefault(); if (!approve && !note.trim()) { setError("Say why, so the administrator knows what to change."); return; } m.mutate(); }} noValidate>
+        <ul className="change-list">{change.summary.split("; ").map((line) => <li key={line}>{line}</li>)}</ul>
+        <label className="field"><span className="field-label">{approve ? "Note (optional)" : "Why"}{!approve && <span className="req" aria-label="required"> *</span>}</span>
+          <textarea className="full" rows={3} value={note} onChange={(e) => setNote(e.target.value)} />
+        </label>
+        {error && <div className="form-error" role="alert">{error}</div>}
+        <div className="form-actions">
+          <button className="btn btn-primary" type="submit" disabled={m.isPending}>{approve ? "Approve change" : "Reject change"}</button>
+          <button className="btn btn-ghost" type="button" onClick={onClose}>Cancel</button>
+        </div>
+      </form>
+    </Dialog>
+  );
+}

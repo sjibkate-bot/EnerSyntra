@@ -1,9 +1,10 @@
 """Commercial: quotations priced from an approved design.
 
-A salesperson prices each line; the margin is shown as they type. Finalising a quotation at or above the
-company's margin floor approves it straight away. Below the floor it waits for someone with Manage access to
-Commercial, who is not the person who submitted it. An approved quotation is locked, sets the opportunity's
-value and moves it to Proposal; changes start a new revision.
+A salesperson prices each line; the margin is shown as they type. Finalising a quotation that triggers none of
+the company's approval rules approves it straight away. Otherwise it goes through an approval chain that runs in
+order (Purchase head, Finance head, CEO, as the rules require), each step a different person other than the
+submitter. An approved quotation is locked, sets the opportunity's value and moves it to Proposal; changes start
+a new revision.
 """
 
 from __future__ import annotations
@@ -23,17 +24,18 @@ from sqlalchemy.orm import Session
 from ..commercial import policy as pol
 from ..commercial import pricing as pr
 from ..crm import pipeline
+from ..platform import approval_store
+from ..platform import approvals as ap
 from ..platform.access import allows
 from ..platform.auth import Principal
 from ..platform.numbering import next_number
-from .deps import UserContext, require_access, tenant_db, user_context
+from .deps import UserContext, require_access, signed_in, tenant_db, user_context
 from .engineering import _move_stage
 from .records import log_activity
 from ..posting.money import fmt
 
 router = APIRouter(prefix="/api/commercial", tags=["commercial"], dependencies=[Depends(require_access("commercial", "view"))])
 EDIT = require_access("commercial", "edit")
-MANAGE = require_access("commercial", "manage")
 STATUS = {"draft": "Draft", "pending_approval": "Waiting for approval", "approved": "Approved", "superseded": "Replaced by a newer revision"}
 ADDED_CATEGORIES = {"service": "Service", "bos": "Balance of system", "other": "Other"}
 
@@ -42,7 +44,9 @@ SELECT q.*, o.title, o.stage, o.capacity_kwp, o.value_inr, pa.name AS customer, 
        d.number AS design_number, d.revision AS design_revision, d.status AS design_status, d.results AS design_results,
        (SELECT full_name FROM users u WHERE u.email = q.created_by) AS created_name,
        (SELECT full_name FROM users u WHERE u.email = q.submitted_by) AS submitted_name,
-       (SELECT full_name FROM users u WHERE u.email = q.approved_by) AS approved_name
+       (SELECT full_name FROM users u WHERE u.email = q.approved_by) AS approved_name,
+       (SELECT a.duty FROM approval_steps a WHERE a.doc_type = 'quotation' AND a.doc_id = q.id AND a.status = 'pending'
+        ORDER BY a.round DESC, a.seq LIMIT 1) AS waiting_duty
 FROM quotations q JOIN opportunities o ON o.id = q.opportunity_id JOIN parties pa ON pa.id = o.party_id
 JOIN designs d ON d.id = q.design_id
 """
@@ -64,10 +68,47 @@ def _summary(r: Any) -> dict[str, Any]:
             "dc_kwp": r.design_results["dc_kwp"], "price": t["price"], "total": t["total"], "margin_pct": t["margin_pct"],
             "below_floor": t["below_floor"], "valid_until": r.valid_until.isoformat(), "updated_at": r.updated_at.isoformat(),
             "created_by": r.created_name or r.created_by, "submitted_by": r.submitted_name or r.submitted_by,
-            "approved_by": r.approved_name or r.approved_by}
+            "approved_by": r.approved_name or r.approved_by,
+            "waiting_for": ap.DUTIES[r.waiting_duty] if r.status == "pending_approval" and r.waiting_duty else None}
 
 
-def _full(s: Session, r: Any, ctx: UserContext | None = None) -> dict[str, Any]:
+def _rules_hit(s: Session, r: Any) -> tuple[list[ap.Rule], list[str]]:
+    t = r.totals
+    return ap.match(pol.load(s).rules, Decimal(t["margin_pct"]), Decimal(t["price"]), bool(t["loss_lines"]))
+
+
+def _steps(s: Session, qid: Any) -> list[Any]:
+    """Steps of the latest round."""
+    return list(s.execute(text(
+        "SELECT a.*, u.full_name AS acted_name FROM approval_steps a LEFT JOIN users u ON u.email = a.acted_by "
+        "WHERE a.doc_type = 'quotation' AND a.doc_id = :i AND a.round = (SELECT max(round) FROM approval_steps "
+        "WHERE doc_type = 'quotation' AND doc_id = :i) ORDER BY a.seq"), {"i": qid}))
+
+
+def _approval(s: Session, r: Any, viewer: str) -> dict[str, Any]:
+    hit, needed = _rules_hit(s, r)
+    holders = approval_store.holders(s)
+    steps = _steps(s, r.id) if r.status != "draft" or r.submitted_at else []
+    current = next((x for x in steps if x.status == "pending"), None) if r.status == "pending_approval" else None
+    can_act, as_ = False, None
+    if current:
+        as_ = ap.acting_as(current.duty, holders, viewer, dt.date.today())
+        acted_before = any(x.acted_by == viewer for x in steps if x.status == "approved")
+        can_act = bool(as_) and viewer != r.submitted_by and not acted_before
+    return {
+        "required": [{"name": x.name, "describe": x.describe(), "steps": [ap.DUTIES[d] for d in x.steps]} for x in hit],
+        "needed": [{"duty": d, "label": ap.DUTIES[d], "holder": holders[d].name if d in holders else None} for d in needed],
+        "steps": [{"seq": x.seq, "duty": x.duty, "label": ap.DUTIES[x.duty], "status": x.status, "reasons": x.reasons,
+                   "holder": holders[x.duty].name if x.duty in holders else None,
+                   "delegate": holders[x.duty].delegate_name if x.duty in holders and holders[x.duty].people(dt.date.today())[1:] else None,
+                   "acted_by": x.acted_name or x.acted_by, "acted_as": x.acted_as, "note": x.note,
+                   "acted_at": x.acted_at.isoformat() if x.acted_at else None} for x in steps],
+        "current": current.duty if current else None, "current_label": ap.DUTIES[current.duty] if current else None,
+        "can_act": can_act, "acting_as": as_ if can_act else None,
+    }
+
+
+def _full(s: Session, r: Any, viewer: str) -> dict[str, Any]:
     out = _summary(r)
     lines = _lines(r.lines)
     res = r.design_results
@@ -92,7 +133,12 @@ def _full(s: Session, r: Any, ctx: UserContext | None = None) -> dict[str, Any]:
                       "state": profile.get("state", "Maharashtra")}
     newer = s.execute(text("SELECT id FROM designs WHERE opportunity_id = :o AND status = 'approved'"), {"o": r.opportunity_id}).scalar()
     out["newer_design"] = bool(newer and str(newer) != str(r.design_id))
+    out["approval"] = _approval(s, r, viewer)
     return out
+
+
+def _view(s: Session, qid: Any, viewer: str) -> dict[str, Any]:
+    return _full(s, _get(s, qid), viewer)
 
 
 def _get(s: Session, qid: UUID) -> Any:
@@ -116,7 +162,7 @@ def setup(ctx: UserContext = Depends(user_context), s: Session = Depends(tenant_
     p = pol.load(s)
     return {"margin_floor_pct": p.margin_floor_pct, "default_margin_pct": p.default_margin_pct, "gst_rates": [pr.plain(x) for x in pr.GST_RATES],
             "added_categories": [{"key": k, "label": v} for k, v in ADDED_CATEGORIES.items()],
-            "can_approve": allows(ctx.levels, "commercial", "manage"), "can_edit": allows(ctx.levels, "commercial", "edit")}
+            "can_edit": allows(ctx.levels, "commercial", "edit")}
 
 
 @router.get("/ready-designs")
@@ -166,12 +212,12 @@ def start(body: StartIn, user: Principal = Depends(EDIT), s: Session = Depends(t
          "g": Decimal(p.gst_rate), "pt": _j(p.payment_terms), "tar": Decimal(p.tariff_per_kwh),
          "v": dt.date.today() + dt.timedelta(days=p.validity_days), "cn": p.customer_note, "by": user.email}).scalar_one()
     log_activity(s, "opportunity", d.opportunity_id, "change", f"Quotation {number} started from design {d.number}", user)
-    return get(qid, s)
+    return _view(s, qid, user.email)
 
 
 @router.get("/quotes/{qid}")
-def get(qid: UUID, s: Session = Depends(tenant_db)) -> dict[str, Any]:
-    return _full(s, _get(s, qid))
+def get(qid: UUID, ctx: UserContext = Depends(user_context), s: Session = Depends(tenant_db)) -> dict[str, Any]:
+    return _view(s, qid, ctx.principal.email)
 
 
 class LineIn(BaseModel):
@@ -256,7 +302,7 @@ def save(qid: UUID, body: QuoteIn, user: Principal = Depends(EDIT), s: Session =
                    "tariff_per_kwh = :tar, valid_until = :v, customer_note = :cn, internal_note = :inn, updated_at = now() WHERE id = :i"),
               {"i": qid, "l": _j([pr.line_json(x) for x in lines]), "t": _j(pr.totals_json(t)), "g": t.gst_rate, "pt": _j(terms),
                "tar": pr.d(body.tariff_per_kwh), "v": body.valid_until, "cn": body.customer_note.strip(), "inn": body.internal_note.strip()})
-    return get(qid, s)
+    return _view(s, qid, user.email)
 
 
 def _approve(s: Session, r: Any, user: Principal, note: str) -> None:
@@ -276,10 +322,6 @@ def _approve(s: Session, r: Any, user: Principal, note: str) -> None:
                  f"Opportunity value set from the quotation", user)
 
 
-class NoteIn(BaseModel):
-    note: str = Field(default="", max_length=2000)
-
-
 @router.post("/quotes/{qid}/finalise")
 def finalise(qid: UUID, user: Principal = Depends(EDIT), s: Session = Depends(tenant_db)) -> dict[str, Any]:
     r = _get(s, qid)
@@ -287,46 +329,90 @@ def finalise(qid: UUID, user: Principal = Depends(EDIT), s: Session = Depends(te
         raise HTTPException(409, "Only a draft can be finalised.")
     if Decimal(r.totals["price"]) <= 0:
         raise HTTPException(422, "Price the quotation before finalising it.")
-    floor = pol.load(s).floor
-    # Re-check against today's floor, not the one stored when the draft was last saved.
-    below = Decimal(r.totals["margin_pct"]) < floor
-    if below and not r.internal_note.strip():
-        raise HTTPException(422, {"code": "reason_needed", "message": f"The margin is under the {pr.plain(floor)}% floor. "
-                                  "Add a note for the approver explaining why, then finalise again.", "missing": ["Note for the approver"]})
-    s.execute(text("UPDATE quotations SET submitted_by = :u, submitted_at = now(), status = :st, updated_at = now() WHERE id = :i"),
-              {"i": qid, "u": user.email, "st": "pending_approval" if below else "draft"})
-    if below:
-        log_activity(s, "opportunity", r.opportunity_id, "change",
-                     f"Quotation {r.number} sent for approval: margin {r.totals['margin_pct']}% is under the {pr.plain(floor)}% floor", user)
-    else:
-        _approve(s, _get(s, qid), user, f"Within the {pr.plain(floor)}% margin floor")
-    return get(qid, s)
+    # Judged against today's rules, not those in force when the draft was last saved.
+    hit, needed = _rules_hit(s, r)
+    if not hit:
+        s.execute(text("UPDATE quotations SET submitted_by = :u, submitted_at = now(), updated_at = now() WHERE id = :i"),
+                  {"i": qid, "u": user.email})
+        _approve(s, _get(s, qid), user, "No approval rule applies")
+        return _view(s, qid, user.email)
+    if not r.internal_note.strip():
+        raise HTTPException(422, {"code": "reason_needed", "missing": ["Note for the approver"],
+                                  "message": f"This needs approval ({'; '.join(x.describe() for x in hit)}). "
+                                             "Add a note for the approvers explaining why, then finalise again."})
+    try:
+        chain = ap.plan(needed, approval_store.holders(s), user.email, dt.date.today())
+    except ap.ApprovalError as err:
+        raise HTTPException(422, str(err)) from None
+    rnd = int(s.execute(text("SELECT coalesce(max(round), 0) FROM approval_steps WHERE doc_type = 'quotation' AND doc_id = :i"),
+                        {"i": qid}).scalar_one()) + 1
+    for seq, duty in enumerate(chain, 1):
+        reasons = "; ".join(x.name for x in hit if duty in x.steps) or "No one holds the duty; the CEO approves instead"
+        s.execute(text("INSERT INTO approval_steps (tenant_id, doc_type, doc_id, round, seq, duty, reasons) "
+                       "VALUES (current_setting('app.tenant_id')::uuid, 'quotation', :i, :r, :q, :d, :why)"),
+                  {"i": qid, "r": rnd, "q": seq, "d": duty, "why": reasons})
+    s.execute(text("UPDATE quotations SET status = 'pending_approval', submitted_by = :u, submitted_at = now(), approval_note = NULL, "
+                   "updated_at = now() WHERE id = :i"), {"i": qid, "u": user.email})
+    log_activity(s, "opportunity", r.opportunity_id, "change",
+                 f"Quotation {r.number} sent for approval ({'; '.join(x.describe() for x in hit)}): "
+                 f"{' then '.join(ap.DUTIES[d] for d in chain)}", user)
+    return _view(s, qid, user.email)
+
+
+class NoteIn(BaseModel):
+    note: str = Field(default="", max_length=2000)
+
+
+def _current_step(s: Session, r: Any, user: Principal) -> tuple[Any, str]:
+    if r.status != "pending_approval":
+        raise HTTPException(409, "This quotation is not waiting for approval.")
+    steps = _steps(s, r.id)
+    current = next((x for x in steps if x.status == "pending"), None)
+    if current is None:
+        raise HTTPException(409, "This quotation has no open approval step.")
+    as_ = ap.acting_as(current.duty, approval_store.holders(s), user.email, dt.date.today())
+    if not as_:
+        raise HTTPException(403, f"This step is for the {ap.DUTIES[current.duty]}. You do not hold that duty or stand in for it today.")
+    if user.email == r.submitted_by:
+        raise HTTPException(409, "You submitted this quotation, so someone else must approve it.")
+    if any(x.acted_by == user.email for x in steps if x.status == "approved"):
+        raise HTTPException(409, "You have already approved an earlier step; each step needs a different person.")
+    return current, as_
 
 
 @router.post("/quotes/{qid}/approve")
-def approve(qid: UUID, body: NoteIn, user: Principal = Depends(MANAGE), s: Session = Depends(tenant_db)) -> dict[str, Any]:
+def approve(qid: UUID, body: NoteIn, user: Principal = Depends(signed_in), s: Session = Depends(tenant_db)) -> dict[str, Any]:
     r = _get(s, qid)
-    if r.status != "pending_approval":
-        raise HTTPException(409, "Only a quotation waiting for approval can be approved.")
-    if r.submitted_by == user.email:
-        raise HTTPException(409, "Someone other than the person who submitted the quotation must approve a margin under the floor.")
-    if not body.note.strip():
-        raise HTTPException(422, "Add a short note: why this margin is acceptable.")
-    _approve(s, r, user, body.note.strip())
-    return get(qid, s)
+    step, as_ = _current_step(s, r, user)
+    note = body.note.strip()
+    if not note:
+        raise HTTPException(422, "Add a short note: why this is acceptable.")
+    s.execute(text("UPDATE approval_steps SET status = 'approved', acted_by = :u, acted_as = :a, note = :n, acted_at = now() WHERE id = :i"),
+              {"i": step.id, "u": user.email, "a": as_, "n": note})
+    label = ap.DUTIES[step.duty] + (" (standing in)" if as_ == "delegate" else "")
+    remaining = [x for x in _steps(s, qid) if x.status == "pending"]
+    if remaining:
+        log_activity(s, "opportunity", r.opportunity_id, "change",
+                     f"Quotation {r.number}: approved by {label}; waiting for {ap.DUTIES[remaining[0].duty]}", user)
+    else:
+        _approve(s, r, user, f"{label}: {note}")
+    return _view(s, qid, user.email)
 
 
 @router.post("/quotes/{qid}/return")
-def send_back(qid: UUID, body: NoteIn, user: Principal = Depends(MANAGE), s: Session = Depends(tenant_db)) -> dict[str, Any]:
+def send_back(qid: UUID, body: NoteIn, user: Principal = Depends(signed_in), s: Session = Depends(tenant_db)) -> dict[str, Any]:
     r = _get(s, qid)
-    if r.status != "pending_approval":
-        raise HTTPException(409, "Only a quotation waiting for approval can be sent back.")
-    if not body.note.strip():
+    step, as_ = _current_step(s, r, user)
+    note = body.note.strip()
+    if not note:
         raise HTTPException(422, "Say what should change, so the salesperson knows what to do.")
+    s.execute(text("UPDATE approval_steps SET status = 'returned', acted_by = :u, acted_as = :a, note = :n, acted_at = now() WHERE id = :i"),
+              {"i": step.id, "u": user.email, "a": as_, "n": note})
+    s.execute(text("UPDATE approval_steps SET status = 'cancelled' WHERE doc_type = 'quotation' AND doc_id = :i AND status = 'pending'"), {"i": qid})
     s.execute(text("UPDATE quotations SET status = 'draft', approval_note = :n, updated_at = now() WHERE id = :i"),
-              {"i": qid, "n": body.note.strip()})
-    log_activity(s, "opportunity", r.opportunity_id, "change", f"Quotation {r.number} sent back: {body.note.strip()}", user)
-    return get(qid, s)
+              {"i": qid, "n": f"{ap.DUTIES[step.duty]}: {note}"})
+    log_activity(s, "opportunity", r.opportunity_id, "change", f"Quotation {r.number} sent back by the {ap.DUTIES[step.duty]}: {note}", user)
+    return _view(s, qid, user.email)
 
 
 @router.post("/quotes/{qid}/revise", status_code=201)
@@ -354,7 +440,7 @@ def revise(qid: UUID, user: Principal = Depends(EDIT), s: Session = Depends(tena
          "t": _j(pr.totals_json(t)), "g": r.gst_rate, "pt": _j(r.payment_terms), "tar": r.tariff_per_kwh,
          "v": max(r.valid_until, dt.date.today() + dt.timedelta(days=p.validity_days)), "cn": r.customer_note, "by": user.email}).scalar_one()
     log_activity(s, "opportunity", r.opportunity_id, "change", f"Quotation {r.number} revision {rev} started", user)
-    return get(new, s)
+    return _view(s, new, user.email)
 
 
 @router.get("/opportunities/{opp_id}")

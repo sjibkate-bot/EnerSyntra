@@ -3,7 +3,7 @@ import { Link, useNavigate, useParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CheckIcon } from "../../components/Brand";
 import { Dialog } from "../../components/Dialog";
-import { ApiError, api, session } from "../../lib/api";
+import { ApiError, api } from "../../lib/api";
 import { useCan } from "../../lib/access";
 import { CATEGORY_LABEL } from "../../lib/engineering";
 import { Quote, QuoteLine, QuoteTotals, Term, quoteBody, quotePill, useCommercialSetup } from "../../lib/commercial";
@@ -20,7 +20,6 @@ export default function QuoteDetail() {
   const setup = useCommercialSetup();
   const q = useQuery({ queryKey: ["com", "quote", id], queryFn: () => api<Quote>(`/api/commercial/quotes/${id}`) });
   const canSeeSales = useCan("acquisition", "view");
-  const me = session.user();
   const [draft, setDraft] = useState<Draft | null>(null);
   const [dirty, setDirty] = useState(false);
   const [live, setLive] = useState<Live | null>(null);
@@ -90,7 +89,7 @@ export default function QuoteDetail() {
   const sav = live?.savings ?? x.savings;
   const latest = x.revisions[0]?.id === x.id;
   const hasOpen = x.revisions.some((r) => r.status === "draft" || r.status === "pending_approval");
-  const ownSubmission = x.submitted_email === me?.email;
+  const ap = x.approval;
   const termsTotal = draft.payment_terms.reduce((a, t) => a + (Number(t.percent) || 0), 0);
   const marginPct = Number(totals.margin_pct);
   const floor = Number(totals.floor_pct);
@@ -117,13 +116,13 @@ export default function QuoteDetail() {
           {editable && <button className="btn btn-ghost" onClick={() => save.mutate()} disabled={!dirty || save.isPending}>{save.isPending ? "Saving…" : "Save draft"}</button>}
           {editable && (
             <button className="btn btn-primary" onClick={() => finalise.mutate()} disabled={finalise.isPending || termsTotal !== 100}>
-              {finalise.isPending ? "Finalising…" : totals.below_floor ? "Send for approval" : "Finalise and approve"}
+              {finalise.isPending ? "Finalising…" : ap.needed.length ? "Send for approval" : "Finalise and approve"}
             </button>
           )}
-          {x.status === "pending_approval" && st.can_approve && !ownSubmission && (
+          {x.status === "pending_approval" && ap.can_act && (
             <>
               <button className="btn btn-ghost" onClick={() => setDeciding("return")}>Send back</button>
-              <button className="btn btn-primary" onClick={() => setDeciding("approve")}>Approve margin</button>
+              <button className="btn btn-primary" onClick={() => setDeciding("approve")}>Approve as {ap.current_label}</button>
             </>
           )}
           {st.can_edit && (x.status === "approved" || x.status === "superseded") && latest && !hasOpen &&
@@ -140,12 +139,19 @@ export default function QuoteDetail() {
       )}
       {x.status === "pending_approval" && (
         <div className="callout" role="note">
-          <strong>{x.submitted_by}</strong> sent this for approval {x.submitted_at && ago(x.submitted_at)}: the margin is {x.totals.margin_pct}%, under the {x.totals.floor_pct}% floor.
+          <strong>{x.submitted_by}</strong> sent this for approval {x.submitted_at && ago(x.submitted_at)}
+          {ap.required.length > 0 && <> because of {ap.required.map((r) => r.describe).join("; ")}</>}.
           {x.internal_note && <> Reason given: “{x.internal_note}”</>}
-          {ownSubmission ? " Someone else must approve it." : !st.can_approve ? " A manager will decide." : ""}
+          {" "}{ap.can_act ? `It is your step as ${ap.current_label}.` : `Now waiting for the ${ap.current_label}.`}
         </div>
       )}
-      {x.status === "draft" && x.approval_note && <div className="callout" role="note">Sent back by the approver: “{x.approval_note}”</div>}
+      {x.status === "draft" && x.approval_note && <div className="callout" role="note">Sent back by the {x.approval_note.split(": ")[0]}: “{x.approval_note.split(": ").slice(1).join(": ")}”</div>}
+      {editable && ap.needed.length > 0 && (
+        <div className="callout" role="note">
+          As priced, this needs approval from {ap.needed.map((n) => n.label + (n.holder ? ` (${n.holder})` : " (nobody assigned: the CEO takes it)")).join(", then ")}
+          {" "}because of {ap.required.map((r) => r.describe).join("; ")}. Add a note for the approvers before sending.
+        </div>
+      )}
       {x.status === "approved" && (
         <div className="callout callout-good" role="note">
           Approved by {x.approved_by}{x.approved_at && ` on ${date(x.approved_at)}`}{x.approval_note && `: ${x.approval_note.replace(/[.\s]+$/, "")}`}. Approved quotations are locked; start a new revision to change prices.
@@ -263,6 +269,32 @@ export default function QuoteDetail() {
         </div>
 
         <aside className="record-side">
+          {ap.steps.length > 0 && (
+            <section className="panel" aria-labelledby="qt-chain">
+              <div className="panel-head"><h2 id="qt-chain">Approval chain</h2><span className="aside">In order</span></div>
+              <div className="panel-body">
+                <ol className="chain">
+                  {ap.steps.map((s) => (
+                    <li key={s.seq} className={`chain-${s.status}${s.duty === ap.current ? " chain-now" : ""}`}>
+                      <span className="chain-dot" aria-hidden="true">{s.status === "approved" ? "✓" : s.status === "returned" ? "↩" : s.seq}</span>
+                      <div>
+                        <strong>{s.label}</strong>
+                        <span className="muted"> {s.acted_by ?? s.holder ?? "the CEO"}{s.acted_as === "delegate" ? " (standing in)" : ""}</span>
+                        <div className="chain-state">
+                          {s.status === "approved" && <>Approved{s.acted_at && ` ${ago(s.acted_at)}`}</>}
+                          {s.status === "returned" && <>Sent back{s.acted_at && ` ${ago(s.acted_at)}`}</>}
+                          {s.status === "cancelled" && "Not reached"}
+                          {s.status === "pending" && (s.duty === ap.current ? (ap.can_act ? "Your step now" : "Waiting now") + (s.delegate ? `; ${s.delegate} can stand in` : "") : "Waits for the step before")}
+                        </div>
+                        {s.note && <p className="chain-note">“{s.note}”</p>}
+                      </div>
+                    </li>
+                  ))}
+                </ol>
+                <p className="fine">Asked for by: {Array.from(new Set(ap.steps.flatMap((s) => s.reasons.split("; ")))).join("; ")}.</p>
+              </div>
+            </section>
+          )}
           <section className="panel" aria-labelledby="qt-basis">
             <div className="panel-head"><h2 id="qt-basis">Quotation details</h2></div>
             <div className="panel-body">
@@ -326,9 +358,10 @@ export default function QuoteDetail() {
           </section>
         </aside>
       </div>
-      {deciding && <DecisionDialog kind={deciding} quote={x} onClose={() => setDeciding(null)}
-                                   onDone={(r) => { setDeciding(null); refresh(r, deciding === "approve"
-                                     ? `Approved. The opportunity's value is now ${inrCompact(r.totals.price)}.` : "Sent back to the salesperson."); }} />}
+      {deciding && <DecisionDialog kind={deciding} quote={x} step={ap.current_label ?? ""} onClose={() => setDeciding(null)}
+                                   onDone={(r) => { setDeciding(null); refresh(r, deciding === "return" ? "Sent back to the salesperson."
+                                     : r.status === "approved" ? `Approved. That was the last step; the opportunity's value is now ${inrCompact(r.totals.price)}.`
+                                     : `Approved. It now goes to the ${r.approval.current_label}.`); qc.invalidateQueries({ queryKey: ["approvals"] }); }} />}
     </div>
   );
 }
@@ -344,7 +377,7 @@ function MarginBar({ pct, floor }: { pct: number; floor: number }) {
   );
 }
 
-function DecisionDialog({ kind, quote, onClose, onDone }: { kind: "approve" | "return"; quote: Quote; onClose: () => void; onDone: (q: Quote) => void }) {
+function DecisionDialog({ kind, quote, step, onClose, onDone }: { kind: "approve" | "return"; quote: Quote; step: string; onClose: () => void; onDone: (q: Quote) => void }) {
   const [note, setNote] = useState("");
   const [error, setError] = useState<string | null>(null);
   const m = useMutation({
@@ -353,7 +386,7 @@ function DecisionDialog({ kind, quote, onClose, onDone }: { kind: "approve" | "r
     onError: (e) => setError(e instanceof ApiError ? e.message : "That did not work. Try again."),
   });
   return (
-    <Dialog title={kind === "approve" ? `Approve a ${quote.totals.margin_pct}% margin` : "Send back to the salesperson"} onClose={onClose}>
+    <Dialog title={kind === "approve" ? `Approve as ${step}: ${quote.totals.margin_pct}% margin` : "Send back to the salesperson"} onClose={onClose}>
       <form onSubmit={(e) => { e.preventDefault(); if (!note.trim()) { setError(kind === "approve" ? "Say why this margin is acceptable." : "Say what should change."); return; } m.mutate(); }} noValidate>
         <p className="fine">
           {quote.customer}: {inrCompact(quote.totals.price)} before GST, {quote.totals.margin_pct}% margin against the {quote.totals.floor_pct}% floor

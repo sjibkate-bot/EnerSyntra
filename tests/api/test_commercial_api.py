@@ -25,19 +25,27 @@ def opp(client, h, oid):
     return client.get(f"/api/crm/opportunities/{oid}", headers=h).json()
 
 
-def test_demo_quotes_and_pending_approval(client):
-    sneha, ananya = login(client, "demo@iniksa.com"), login(client, "sales@iniksa.com")
-    quotes = client.get("/api/commercial/quotes", headers=sneha).json()
-    pending = next(q for q in quotes if q["status"] == "pending_approval")
-    assert pending["below_floor"] and pending["revision"] == 2
-    # The salesperson who submitted cannot approve, and has no Manage access anyway.
+def test_demo_chain_waits_for_the_ceo(client):
+    sneha, ananya, suresh = login(client, "demo@iniksa.com"), login(client, "sales@iniksa.com"), login(client, "owner@iniksa.com")
+    pending = next(q for q in client.get("/api/commercial/quotes", headers=sneha).json() if q["status"] == "pending_approval")
+    assert pending["waiting_for"] == "CEO" and pending["revision"] == 2
+    full = client.get(f"/api/commercial/quotes/{pending['id']}", headers=suresh).json()
+    steps = full["approval"]["steps"]
+    assert [(x["label"], x["status"]) for x in steps] == [("Purchase head", "approved"), ("Finance head", "approved"), ("CEO", "pending")]
+    assert full["approval"]["can_act"] and not client.get(f"/api/commercial/quotes/{pending['id']}", headers=sneha).json()["approval"]["can_act"]
+    # Admin rights alone no longer approve quotations; nor does the salesperson.
+    assert client.post(f"/api/commercial/quotes/{pending['id']}/approve", headers=sneha, json={"note": "ok"}).status_code == 403
     assert client.post(f"/api/commercial/quotes/{pending['id']}/approve", headers=ananya, json={"note": "ok"}).status_code == 403
-    assert client.post(f"/api/commercial/quotes/{pending['id']}/approve", headers=sneha, json={"note": ""}).status_code == 422
-    r = client.post(f"/api/commercial/quotes/{pending['id']}/approve", headers=sneha, json={"note": "Reference plant; second site next year."})
+    inbox = client.get("/api/approvals", headers=suresh).json()
+    assert [q["id"] for q in inbox["quotes"]] == [pending["id"]] and inbox["duties"][0]["label"] == "CEO"
+    assert client.post(f"/api/commercial/quotes/{pending['id']}/approve", headers=suresh, json={"note": ""}).status_code == 422
+    r = client.post(f"/api/commercial/quotes/{pending['id']}/approve", headers=suresh, json={"note": "Reference plant; second site next year."})
     assert r.status_code == 200 and r.json()["status"] == "approved"
+    assert r.json()["approved_by"] == "Suresh Joshi"
     assert Decimal(opp(client, sneha, pending["opportunity_id"])["value"]) == Decimal(r.json()["totals"]["price"])
     revs = {x["revision"]: x["status"] for x in r.json()["revisions"]}
     assert revs == {2: "approved", 1: "superseded"}
+    assert client.get("/api/approvals", headers=suresh).json()["count"] == 0
 
 
 def test_quote_from_design_through_to_approval(client):
@@ -71,22 +79,30 @@ def test_quote_from_design_through_to_approval(client):
                      json=body(q, payment_terms=[{"label": "Advance", "percent": "50"}]))
     assert bad.status_code == 422 and "100%" in bad.json()["detail"]
 
-    # Discount under the floor: a reason is required, then it waits for approval.
+    # A deep discount: a reason is required, then Purchase head, Finance head and CEO in order.
+    amit, suresh = login(client, "finance@iniksa.com"), login(client, "owner@iniksa.com")
     q = client.put(f"/api/commercial/quotes/{q['id']}", headers=ananya, json=body(q, apply_margin_pct="8")).json()
-    assert q["totals"]["below_floor"] and q["totals"]["margin_pct"] == "8.0"
+    assert [x["label"] for x in q["approval"]["needed"]] == ["Purchase head", "Finance head", "CEO"]
     r = client.post(f"/api/commercial/quotes/{q['id']}/finalise", headers=ananya)
     assert r.status_code == 422 and r.json()["detail"]["code"] == "reason_needed"
     q = client.put(f"/api/commercial/quotes/{q['id']}", headers=ananya, json=body(q, internal_note="Price match")).json()
     q = client.post(f"/api/commercial/quotes/{q['id']}/finalise", headers=ananya).json()
-    assert q["status"] == "pending_approval"
+    assert q["status"] == "pending_approval" and q["approval"]["current_label"] == "Purchase head"
     assert client.put(f"/api/commercial/quotes/{q['id']}", headers=ananya, json=body(q)).status_code == 409
-
-    # Sent back, repriced at the standard margin, then approved straight away on finalising.
-    q = client.post(f"/api/commercial/quotes/{q['id']}/return", headers=sneha, json={"note": "Hold 12% minimum"}).json()
-    assert q["status"] == "draft" and q["approval_note"] == "Hold 12% minimum"
-    q = client.put(f"/api/commercial/quotes/{q['id']}", headers=ananya, json=body(q, apply_margin_pct="14")).json()
+    # Out of order: the CEO cannot jump ahead of the Purchase head.
+    assert client.post(f"/api/commercial/quotes/{q['id']}/approve", headers=suresh, json={"note": "fine"}).status_code == 403
+    q = client.post(f"/api/commercial/quotes/{q['id']}/approve", headers=meera, json={"note": "Costs confirmed"}).json()
+    assert q["approval"]["current_label"] == "Finance head"
+    # The Finance head sends it back; the chain ends and starts again on the next finalise.
+    q = client.post(f"/api/commercial/quotes/{q['id']}/return", headers=amit, json={"note": "Hold 11% at least"}).json()
+    assert q["status"] == "draft" and q["approval_note"] == "Finance head: Hold 11% at least"
+    assert [x["status"] for x in q["approval"]["steps"]] == ["approved", "returned", "cancelled"]
+    q = client.put(f"/api/commercial/quotes/{q['id']}", headers=ananya, json=body(q, apply_margin_pct="11")).json()
+    assert [x["label"] for x in q["approval"]["needed"]] == ["Finance head"]
     q = client.post(f"/api/commercial/quotes/{q['id']}/finalise", headers=ananya).json()
-    assert q["status"] == "approved" and "floor" in q["approval_note"]
+    assert [x["label"] for x in q["approval"]["steps"]] == ["Finance head"]
+    q = client.post(f"/api/commercial/quotes/{q['id']}/approve", headers=amit, json={"note": "11% with 10% advance is fine"}).json()
+    assert q["status"] == "approved" and q["approval_note"].startswith("Finance head")
     o = opp(client, ananya, q["opportunity_id"])
     assert Decimal(o["value"]) == Decimal(q["totals"]["price"]) and o["stage"] == "proposal"
     assert client.put(f"/api/commercial/quotes/{q['id']}", headers=ananya, json=body(q)).status_code == 409
@@ -97,19 +113,53 @@ def test_quote_from_design_through_to_approval(client):
     assert client.post(f"/api/commercial/quotes/{q['id']}/revise", headers=ananya).status_code == 409
 
 
-def test_policy_is_admin_only_and_audited(client):
-    sneha, ananya = login(client, "demo@iniksa.com"), login(client, "sales@iniksa.com")
+def test_rule_changes_wait_for_the_ceo(client):
+    sneha, ananya, suresh = login(client, "demo@iniksa.com"), login(client, "sales@iniksa.com"), login(client, "owner@iniksa.com")
     assert client.get("/api/settings/quotations", headers=ananya).status_code == 403
     pol = client.get("/api/settings/quotations", headers=sneha).json()
-    assert pol["margin_floor_pct"] == "12"
-    bad = client.put("/api/settings/quotations", headers=sneha, json={**pol, "default_margin_pct": "10"})
-    assert bad.status_code == 422
-    ok = client.put("/api/settings/quotations", headers=sneha, json={**pol, "margin_floor_pct": "15", "default_margin_pct": "20"})
-    assert ok.status_code == 200 and ok.json()["margin_floor_pct"] == "15"
+    assert pol["margin_floor_pct"] == "12" and pol["ceo"] == "Suresh Joshi"
+    keys = ("default_margin_pct", "gst_rate", "validity_days", "tariff_per_kwh", "payment_terms", "customer_note")
+    base = {k: pol[k] for k in keys} | {"approval_rules": pol["approval_rules"]}
+    rules = [dict(r, below_margin_pct="20") if r["name"] == "Under the floor" else r for r in pol["approval_rules"]]
+    bad = client.put("/api/settings/quotations", headers=sneha, json={**base, "approval_rules": rules})
+    assert bad.status_code == 422 and "starting margin" in bad.json()["detail"]
+    r = client.put("/api/settings/quotations", headers=sneha, json={**base, "approval_rules": rules, "default_margin_pct": "22"}).json()
+    assert r["result"]["status"] == "pending" and r["margin_floor_pct"] == "12"          # not in force yet
+    again = client.put("/api/settings/quotations", headers=sneha, json={**base, "default_margin_pct": "21"})
+    assert again.status_code == 409
+    change = client.get("/api/approvals", headers=suresh).json()["changes"][0]
+    assert "Under the floor" in change["summary"]
+    assert client.post(f"/api/approvals/changes/{change['id']}/approve", headers=sneha, json={}).status_code == 403
+    assert client.post(f"/api/approvals/changes/{change['id']}/approve", headers=suresh, json={}).status_code == 200
+    assert client.get("/api/commercial/setup", headers=ananya).json()["margin_floor_pct"] == "20"
     hist = client.get("/api/settings/audit", headers=sneha).json()
-    assert any("Margin floor 12% to 15%" in h["detail"] for h in hist)
-    assert client.get("/api/commercial/setup", headers=ananya).json()["margin_floor_pct"] == "15"
-    client.put("/api/settings/quotations", headers=sneha, json=pol)
+    assert any(h["detail"].startswith("Approved by the CEO") for h in hist)
+    # Put it back: propose, then the CEO rejects with a reason, then propose and withdraw.
+    r = client.put("/api/settings/quotations", headers=sneha, json=base).json()
+    cid = r["pending"][0]["id"]
+    assert client.post(f"/api/approvals/changes/{cid}/reject", headers=suresh, json={"note": ""}).status_code == 422
+    assert client.post(f"/api/approvals/changes/{cid}/reject", headers=suresh, json={"note": "Keep 15% this quarter"}).status_code == 200
+    r = client.put("/api/settings/quotations", headers=sneha, json=base).json()
+    assert client.post(f"/api/settings/changes/{r['pending'][0]['id']}/withdraw", headers=sneha).status_code == 200
+    r = client.put("/api/settings/quotations", headers=sneha, json=base).json()
+    client.post(f"/api/approvals/changes/{r['pending'][0]['id']}/approve", headers=suresh, json={})
+    assert client.get("/api/commercial/setup", headers=ananya).json()["margin_floor_pct"] == "12"
+
+
+def test_approvers_change_needs_the_ceo_and_delegates_can_act(client):
+    sneha, suresh, rahul = login(client, "demo@iniksa.com"), login(client, "owner@iniksa.com"), login(client, "rahul@iniksa.com")
+    a = client.get("/api/settings/approvers", headers=sneha).json()
+    rahul_id = next(u["id"] for u in a["users"] if u["email"] == "rahul@iniksa.com")
+    holders = [{k: h[k] for k in ("duty", "user_id", "delegate_user_id", "delegate_until")} for h in a["holders"]]
+    ceo = next(h for h in holders if h["duty"] == "ceo")
+    ceo.update(delegate_user_id=rahul_id, delegate_until=None)
+    assert client.put("/api/settings/approvers", headers=sneha, json={"holders": holders}).status_code == 422
+    ceo["delegate_until"] = date.today().isoformat()
+    r = client.put("/api/settings/approvers", headers=sneha, json={"holders": holders}).json()
+    assert r["result"]["status"] == "pending"
+    assert client.get("/api/approvals", headers=rahul).json()["duties"] == []
+    client.post(f"/api/approvals/changes/{r['pending'][0]['id']}/approve", headers=suresh, json={})
+    assert client.get("/api/approvals", headers=rahul).json()["duties"] == [{"duty": "ceo", "label": "CEO", "acting_as": "delegate"}]
 
 
 def test_commercial_access(client):
@@ -118,6 +168,7 @@ def test_commercial_access(client):
     assert quotes.status_code == 200
     q = quotes.json()[0]
     assert client.post(f"/api/commercial/quotes/{q['id']}/revise", headers=finance).status_code == 403
+    assert client.post(f"/api/commercial/quotes/{q['id']}/finalise", headers=finance).status_code == 403
     assert client.get("/api/commercial/quotes", headers=service).status_code == 403
 
 

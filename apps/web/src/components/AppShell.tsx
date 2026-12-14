@@ -5,6 +5,7 @@ import { Wordmark } from "./Brand";
 import { ModuleKey, User, session } from "../lib/api";
 import { allows, useMe } from "../lib/access";
 import ChangePassword from "../pages/ChangePassword";
+import { useInbox } from "../lib/approvals";
 
 type NavItem = { key: ModuleKey; no: string; label: string; to: string; tag?: string };
 
@@ -24,6 +25,7 @@ export default function AppShell() {
   const navigate = useNavigate();
   const qc = useQueryClient();
   const user = me.data;
+  const inbox = useInbox(!!user && !user.must_change_password);
   if (!session.token() || !user) return <Navigate to="/login" replace />;
   if (!user.access) return <div className="page" aria-busy="true"><div className="skeleton" style={{ height: 28, width: 260 }} /></div>;
 
@@ -52,6 +54,12 @@ export default function AppShell() {
         </div>
         <nav className="nav" aria-label="Modules">
           <NavLink to="/app" end><span className="no" aria-hidden="true">⌂</span><span>Home</span></NavLink>
+          {inbox.data && (inbox.data.duties.length > 0 || inbox.data.count > 0) && (
+            <NavLink to="/app/approvals">
+              <span className="no" aria-hidden="true">✓</span><span>Approvals</span>
+              {inbox.data.count > 0 && <span className="count-badge" aria-label={`${inbox.data.count} waiting`}>{inbox.data.count}</span>}
+            </NavLink>
+          )}
           <div className="nav-group">Lifecycle</div>
           {visible.map((m) => (
             <NavLink key={m.to} to={m.to}>
