@@ -55,7 +55,7 @@ export function QuoteList() {
             <div className="panel-body table-wrap">
               {rows.length === 0 ? <p className="empty">No quotations here. Start one from an approved design.</p> : (
                 <table className="data">
-                  <thead><tr><th>Quotation</th><th>Customer</th><th className="r">System</th><th className="r">Price before GST</th><th className="r">Margin</th><th>Valid until</th><th>Status</th></tr></thead>
+                  <thead><tr><th>Quotation</th><th>Customer</th><th className="r">System</th><th className="r">Price before GST</th>{setup.data?.visibility !== "prices" && <th className="r">Margin</th>}<th>Valid until</th><th>Status</th></tr></thead>
                   <tbody>
                     {rows.map((x) => (
                       <tr key={x.id} className="clickable" onClick={() => navigate(`/app/commercial/quotes/${x.id}`)}>
@@ -63,7 +63,8 @@ export function QuoteList() {
                         <td>{x.customer}<span className="sub">{x.opportunity} · {x.city}</span></td>
                         <td className="r nowrap">{kwp(x.dc_kwp)}</td>
                         <td className="r nowrap">{inrCompact(x.price)}<span className="sub">{inrCompact(x.total)} with GST</span></td>
-                        <td className={`r nowrap${x.below_floor ? " bad-text" : ""}`}>{x.margin_pct}%{x.below_floor && <span className="sub bad-text">Under the floor</span>}</td>
+                        {setup.data?.visibility !== "prices" &&
+                          <td className={`r nowrap${x.below_floor ? " bad-text" : ""}`}>{x.margin_pct}%{x.below_floor && <span className="sub bad-text">Under the floor</span>}</td>}
                         <td className="nowrap">{date(x.valid_until)}</td>
                         <td><span className={`pill ${quotePill(x.status)}`}>{x.status_label}</span>{x.waiting_for && <span className="sub">Waiting for: {x.waiting_for}</span>}</td>
                       </tr>
@@ -80,7 +81,7 @@ export function QuoteList() {
   );
 }
 
-type Ready = { id: string; label: string; design: string; dc_kwp: string; bom_total: string };
+type Ready = { id: string; label: string; design: string; dc_kwp: string; bom_total: string | null };
 
 export function StartQuoteDialog({ onClose, onDone, designId }: { onClose: () => void; onDone: (q: Quote) => void; designId?: string }) {
   const qc = useQueryClient();
@@ -106,7 +107,7 @@ export function StartQuoteDialog({ onClose, onDone, designId }: { onClose: () =>
             <option value="">Choose…</option>
             {ready.data?.map((r) => <option key={r.id} value={r.id}>{r.label}</option>)}
           </select>
-          {chosen && <span className="field-hint">{chosen.design}: {kwp(chosen.dc_kwp)}, material and installation {inrCompact(chosen.bom_total)}</span>}
+          {chosen && <span className="field-hint">{chosen.design}: {kwp(chosen.dc_kwp)}{chosen.bom_total && <>, material and installation {inrCompact(chosen.bom_total)}</>}</span>}
           {ready.data?.length === 0 && <span className="field-hint">No approved design is waiting for a quotation. Approve a design in Survey & engineering first.</span>}
         </label>
         <p className="fine">Lines and costs come from the design. Prices start at the company's standard margin; you can change them before finalising.</p>
@@ -146,7 +147,7 @@ export function OpportunityQuote({ opportunityId, open }: { opportunityId: strin
               <li key={x.id}>
                 <Link to={`/app/commercial/quotes/${x.id}`}>Quotation {x.number}, revision {x.revision}</Link>
                 <span className={`pill ${quotePill(x.status)}`}>{x.status_label}</span>
-                <span className="meta">{inrCompact(x.price)} before GST · margin {x.margin_pct}% · valid until {date(x.valid_until)}</span>
+                <span className="meta">{inrCompact(x.price)} before GST{x.margin_pct != null && <> · margin {x.margin_pct}%</>} · valid until {date(x.valid_until)}{x.waiting_for && <> · waiting for: {x.waiting_for}</>}</span>
               </li>
             ))}
           </ul>

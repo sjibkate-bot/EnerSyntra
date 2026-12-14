@@ -87,6 +87,7 @@ export default function DesignDetail() {
   const latest = d.revisions[0]?.id === d.id;
   const hasDraft = d.revisions.some((r) => r.status === "draft");
   const target = Number(d.target_kwp);
+  const seesCost = results.bom_total != null;
 
   const setInput = <K extends keyof DesignInputs>(k: K, v: DesignInputs[K]) => {
     setDirty(true); setNotice(null);
@@ -141,7 +142,8 @@ export default function DesignDetail() {
         <Kpi label="Inverter capacity" value={`${Number(results.ac_kw).toLocaleString("en-IN")} kW`} sub={`DC/AC ratio ${results.dc_ac_ratio}`} />
         <Kpi label="Energy a year" value={`${(Number(results.annual_kwh) / 100000).toLocaleString("en-IN", { maximumFractionDigits: 2 })} lakh kWh`}
              sub={`${Number(results.yield_kwh_per_kwp).toLocaleString("en-IN")} kWh per kWp`} />
-        <Kpi label="Material and installation" value={inrCompact(results.bom_total)} sub={`₹${results.cost_per_wp} per Wp, before GST and margin`} />
+        {seesCost ? <Kpi label="Material and installation" value={inrCompact(results.bom_total!)} sub={`₹${results.cost_per_wp} per Wp, before GST and margin`} />
+          : <Kpi label="Modules" value={d.inputs.module_count.toLocaleString("en-IN")} sub={`${d.inputs.strings} strings of ${d.inputs.modules_per_string}`} />}
       </section>
 
       <div className="record">
@@ -185,13 +187,13 @@ export default function DesignDetail() {
           </section>
 
           <section className="panel" aria-labelledby="ds-bom">
-            <div className="panel-head"><h2 id="ds-bom">Bill of materials</h2><span className="aside">Standard costs from the item list</span></div>
+            <div className="panel-head"><h2 id="ds-bom">Bill of materials</h2><span className="aside">{seesCost ? "Standard costs from the item list" : "Costs are hidden for your role"}</span></div>
             <div className="panel-body table-wrap">
               <table className="data bom">
-                <thead><tr><th>Item</th><th className="r">Quantity</th><th className="r">Rate</th><th className="r">Amount</th></tr></thead>
+                <thead><tr><th>Item</th><th className="r">Quantity</th>{seesCost && <><th className="r">Rate</th><th className="r">Amount</th></>}</tr></thead>
                 {groupBom(bom).map(([cat, lines]) => (
                   <tbody key={cat}>
-                    <tr className="group-row"><td colSpan={4}>{CATEGORY_LABEL[cat] ?? cat}</td></tr>
+                    <tr className="group-row"><td colSpan={seesCost ? 4 : 2}>{CATEGORY_LABEL[cat] ?? cat}</td></tr>
                     {lines.map((b) => {
                       const changed = b.code in draft.overrides;
                       return (
@@ -207,14 +209,13 @@ export default function DesignDetail() {
                               </span>
                             ) : <>{Number(b.qty).toLocaleString("en-IN")} <span className="muted">{b.unit}</span></>}
                           </td>
-                          <td className="r nowrap">{inr(b.unit_cost)}</td>
-                          <td className="r nowrap">{inr(b.amount)}</td>
+                          {seesCost && <><td className="r nowrap">{inr(b.unit_cost!)}</td><td className="r nowrap">{inr(b.amount!)}</td></>}
                         </tr>
                       );
                     })}
                   </tbody>
                 ))}
-                <tfoot><tr><td colSpan={3}>Total, before GST and margin</td><td className="r nowrap">{inr(results.bom_total)}</td></tr></tfoot>
+                {seesCost && <tfoot><tr><td colSpan={3}>Total, before GST and margin</td><td className="r nowrap">{inr(results.bom_total!)}</td></tr></tfoot>}
               </table>
             </div>
           </section>

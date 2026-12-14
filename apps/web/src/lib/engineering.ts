@@ -6,9 +6,10 @@ export type FieldSpec = {
   key: string; label: string; type: "text" | "number" | "select" | "gps"; required: boolean;
   options?: [string, string][]; hint?: string; wide?: boolean;
 };
+export type ChecklistPoint = { key: string; label: string; required: boolean; allow_na: boolean; note_on_no: boolean };
 export type EngMeta = {
   sections: { key: string; label: string; fields: FieldSpec[] }[];
-  checklist: { key: string; label: string }[];
+  checklist: ChecklistPoint[];
   surveyors: string[];
   roof_types: { key: string; label: string }[];
   shading: { key: string; label: string }[];
@@ -19,7 +20,8 @@ export type SurveyStatus = "scheduled" | "submitted" | "approved";
 export type Survey = {
   id: string; number: string; opportunity_id: string; opportunity: string; customer: string; city: string; stage: string;
   target_kwp: string; status: SurveyStatus; status_label: string; scheduled_on: string; surveyor: string;
-  data: Record<string, string>; checklist: Record<string, boolean>; notes: string; photos: number;
+  data: Record<string, string>; checklist: Record<string, boolean | "na">; notes: string; photos: number;
+  checklist_spec: ChecklistPoint[]; checklist_notes: Record<string, string>;
   progress: { filled: number; required: number; checklist: number; checklist_total: number };
   submitted_by: string | null; submitted_name: string | null; approved_name: string | null; submitted_at: string | null; approved_by: string | null; approved_at: string | null;
   created_by: string; updated_at: string; designs?: DesignSummary[];
@@ -29,7 +31,7 @@ export type DesignStatus = "draft" | "approved" | "superseded";
 export type DesignSummary = {
   id: string; number: string; revision: number; status: DesignStatus; status_label: string;
   opportunity_id: string; opportunity: string; customer: string;
-  dc_kwp: string; ac_kw: string; annual_kwh: string; bom_total: string; cost_per_wp: string; ok: boolean;
+  dc_kwp: string; ac_kw: string; annual_kwh: string; bom_total: string | null; cost_per_wp: string | null; ok: boolean;
   updated_at: string; approved_by: string | null;
 };
 export type DesignInputs = {
@@ -41,15 +43,15 @@ export type Check = { key: string; status: "pass" | "warn" | "fail"; message: st
 export type DesignResults = {
   dc_kwp: string; ac_kw: string; dc_ac_ratio: string; module_area_m2: string; area_needed_m2: string;
   yield_kwh_per_kwp: string; annual_kwh: string; factors: Record<string, string>; ok: boolean; checks: Check[];
-  bom_total: string; cost_per_wp: string; overrides?: Record<string, string>;
+  bom_total: string | null; cost_per_wp: string | null; overrides?: Record<string, string>;
 };
-export type BomLine = { code: string; name: string; category: string; unit: string; qty: string; unit_cost: string; amount: string; basis: string };
+export type BomLine = { code: string; name: string; category: string; unit: string; qty: string; unit_cost: string | null; amount: string | null; basis: string };
 export type Design = DesignSummary & {
   inputs: DesignInputs; results: DesignResults; bom: BomLine[]; notes: string; survey_id: string | null;
   survey_number: string | null; survey_status: SurveyStatus | null; target_kwp: string; created_by: string; approved_at: string | null;
   revisions: { id: string; revision: number; status: DesignStatus; status_label: string; dc_kwp: string }[];
 };
-export type Item = { code: string; name: string; category: string; unit: string; unit_cost: string; watt_peak: number; ac_kw: string; make: string };
+export type Item = { code: string; name: string; category: string; unit: string; unit_cost: string | null; watt_peak: number; ac_kw: string; make: string };
 
 export const useEngMeta = () => useQuery({ queryKey: ["eng", "meta"], queryFn: () => api<EngMeta>("/api/engineering/meta"), staleTime: 60_000 });
 export const useItems = () => useQuery({ queryKey: ["eng", "items"], queryFn: () => api<Item[]>("/api/engineering/items"), staleTime: 60_000 });

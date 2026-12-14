@@ -6,6 +6,7 @@ const TABS = [
   { to: "/app/settings/roles", label: "Roles" },
   { to: "/app/settings/company", label: "Company" },
   { to: "/app/settings/sales", label: "Sales setup" },
+  { to: "/app/settings/checklist", label: "Survey checklist" },
   { to: "/app/settings/quotations", label: "Quotations" },
   { to: "/app/settings/approvers", label: "Approvers" },
   { to: "/app/settings/history", label: "Change history" },

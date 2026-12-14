@@ -179,3 +179,60 @@ def test_approved_quote_is_locked_in_the_database():
             with eng.begin() as c:
                 c.execute(text(sql))
     eng.dispose()
+
+
+def test_costs_and_margins_are_masked_by_role(client):
+    sneha, ananya, suresh = login(client, "demo@iniksa.com"), login(client, "sales@iniksa.com"), login(client, "owner@iniksa.com")
+    q = next(x for x in client.get("/api/commercial/quotes", headers=sneha).json() if x["customer"] == "Aravali Polymers")
+    full = client.get(f"/api/commercial/quotes/{q['id']}", headers=sneha).json()
+    assert full["visibility"] == "full" and full["totals"]["cost"] and full["lines"][0]["unit_cost"]
+    # Sales sees the margin % but not design or item costs, anywhere they could be read.
+    sales = client.get(f"/api/commercial/quotes/{q['id']}", headers=ananya)
+    raw = sales.text
+    s = sales.json()
+    assert s["visibility"] == "margin" and s["totals"]["margin_pct"] and s["totals"]["cost"] is None
+    design_lines = [ln for ln in s["lines"] if ln["source"] == "design"]
+    assert all(ln["unit_cost"] is None and ln["cost"] is None and ln["margin_pct"] is None for ln in design_lines)
+    assert full["lines"][0]["unit_cost"] not in raw
+    added = next(ln for ln in s["lines"] if ln["source"] == "added")
+    assert Decimal(added["unit_cost"]) == Decimal("45000")                       # a line they added themselves
+    d = client.get(f"/api/engineering/designs/{full['design']['id']}", headers=ananya).json()
+    assert d["bom_total"] is None and all(b["unit_cost"] is None for b in d["bom"])
+    assert all(i["unit_cost"] is None for i in client.get("/api/engineering/items", headers=ananya).json())
+    # A CEO with only the Viewer role sees everything, because approvers must.
+    assert client.get(f"/api/commercial/quotes/{q['id']}", headers=suresh).json()["visibility"] == "full"
+
+    # The company switches Sales to prices only (approved by the CEO).
+    pol = client.get("/api/settings/quotations", headers=sneha).json()
+    keys = ("default_margin_pct", "gst_rate", "validity_days", "tariff_per_kwh", "payment_terms", "customer_note", "approval_rules")
+    base = {k: pol[k] for k in keys}
+    r = client.put("/api/settings/quotations", headers=sneha, json={**base, "cost_visibility": {"sales": "prices"}}).json()
+    assert "Sales sees: Margin % only to Prices only" in r["pending"][0]["summary"]
+    client.post(f"/api/approvals/changes/{r['pending'][0]['id']}/approve", headers=suresh, json={})
+    p = client.get(f"/api/commercial/quotes/{q['id']}", headers=ananya).json()
+    assert p["visibility"] == "prices" and p["totals"]["margin_pct"] is None and p["margin_pct"] is None
+    assert all(ln["unit_cost"] is None for ln in p["lines"])
+    listed = next(x for x in client.get("/api/commercial/quotes", headers=ananya).json() if x["id"] == q["id"])
+    assert listed["margin_pct"] is None
+    r = client.put("/api/settings/quotations", headers=sneha, json={**base, "cost_visibility": {"sales": "margin"}}).json()
+    client.post(f"/api/approvals/changes/{r['pending'][0]['id']}/approve", headers=suresh, json={})
+
+
+def test_prices_only_users_keep_stored_costs_and_cannot_add_lines(client):
+    sneha, ananya, suresh = login(client, "demo@iniksa.com"), login(client, "sales@iniksa.com"), login(client, "owner@iniksa.com")
+    pol = client.get("/api/settings/quotations", headers=sneha).json()
+    keys = ("default_margin_pct", "gst_rate", "validity_days", "tariff_per_kwh", "payment_terms", "customer_note", "approval_rules")
+    base = {k: pol[k] for k in keys}
+    r = client.put("/api/settings/quotations", headers=sneha, json={**base, "cost_visibility": {"sales": "prices"}}).json()
+    client.post(f"/api/approvals/changes/{r['pending'][0]['id']}/approve", headers=suresh, json={})
+    aravali = next(x for x in client.get("/api/commercial/quotes", headers=sneha).json() if x["customer"] == "Aravali Polymers")
+    q = client.post(f"/api/commercial/quotes/{aravali['id']}/revise", headers=ananya).json()
+    before = client.get(f"/api/commercial/quotes/{q['id']}", headers=sneha).json()["totals"]["cost"]
+    saved = client.put(f"/api/commercial/quotes/{q['id']}", headers=ananya, json=body(q))
+    assert saved.status_code == 200
+    assert client.get(f"/api/commercial/quotes/{q['id']}", headers=sneha).json()["totals"]["cost"] == before   # costs untouched
+    extra = {"code": "", "name": "Extra cabling", "category": "bos", "unit": "lot", "qty": "1", "unit_cost": None, "unit_price": "1000", "source": "added"}
+    bad = client.put(f"/api/commercial/quotes/{q['id']}", headers=ananya, json=body(q, lines=q["lines"] + [extra]))
+    assert bad.status_code == 422 and "can see costs" in bad.json()["detail"]
+    r = client.put("/api/settings/quotations", headers=sneha, json={**base, "cost_visibility": {"sales": "margin"}}).json()
+    client.post(f"/api/approvals/changes/{r['pending'][0]['id']}/approve", headers=suresh, json={})

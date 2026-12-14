@@ -22,6 +22,8 @@ from sqlalchemy.orm import Session
 
 from ..commercial import policy as quote_policy
 from ..commercial import pricing
+from ..commercial import visibility
+from ..engineering import checklist as survey_checklist
 from ..platform import approval_store, approvals
 from ..crm import pipeline, setup
 from ..platform import tenant_config
@@ -539,13 +541,20 @@ class QuotePolicyIn(BaseModel):
     payment_terms: list[dict[str, Any]]
     customer_note: str = Field(default="", max_length=3000)
     approval_rules: list[dict[str, Any]] = Field(min_length=1)
+    cost_visibility: dict[str, str] = {}
+
+
+def _visibility(s: Session, p: Any) -> list[dict[str, Any]]:
+    return [{"role": r.key, "label": r.label, "level": p.cost_visibility.get(r.key) or visibility.DEFAULTS.get(r.key, "prices")}
+            for r in catalog.catalog(s).values() if getattr(r, "active", True)]
 
 
 def _policy_json(s: Session, p: Any) -> dict[str, Any]:
     from dataclasses import asdict
     return {**asdict(p), "approval_rules": approvals.rules_json(p.rules), "gst_rates": [pricing.plain(x) for x in pricing.GST_RATES],
             "duties": [{"key": k, "label": v} for k, v in approvals.DUTIES.items()],
-            "pending": approval_store.pending(s, "quotations"), "ceo": _ceo_name(s)}
+            "pending": approval_store.pending(s, "quotations"), "ceo": _ceo_name(s),
+            "visibility": _visibility(s, p), "visibility_levels": [{"key": k, "label": v} for k, v in visibility.LEVELS.items()]}
 
 
 def _ceo_name(s: Session) -> str | None:
@@ -574,11 +583,16 @@ def put_quote_policy(body: QuotePolicyIn, admin: Principal = Depends(require_adm
         if pricing.d(body.tariff_per_kwh) <= 0:
             raise pricing.PricingError("Enter a typical electricity tariff above zero.")
         terms = pricing.check_terms(body.payment_terms)
+        roles_now = catalog.catalog(s)
+        cv = {k: v for k, v in body.cost_visibility.items() if k in roles_now}
+        if any(v not in visibility.LEVELS for v in cv.values()):
+            raise pricing.PricingError("Choose what each role sees from the list.")
+        cv = {**{k: x["level"] for x in _visibility(s, before) for k in [x["role"]]}, **cv}
     except (pricing.PricingError, approvals.ApprovalError) as err:
         raise HTTPException(422, str(err)) from None
     after = quote_policy.Policy(pricing.plain(floor), pricing.plain(start), pricing.plain(gst), body.validity_days,
                                 str(pricing.d(body.tariff_per_kwh).quantize(Decimal("0.01"))), terms, body.customer_note.strip(),
-                                [{k: v for k, v in r.items() if k != "describe"} for r in approvals.rules_json(rules)])
+                                [{k: v for k, v in r.items() if k != "describe"} for r in approvals.rules_json(rules)], cv)
     changes = []
     labels = {"default_margin_pct": "Starting margin", "gst_rate": "Default GST rate",
               "validity_days": "Quotation validity (days)", "tariff_per_kwh": "Typical tariff (₹/kWh)"}
@@ -600,6 +614,9 @@ def put_quote_policy(body: QuotePolicyIn, admin: Principal = Depends(require_adm
         elif o != r:
             changes.append(f"Approval rule changed: {name} ({r.describe()}: {steps})")
     changes += [f"Approval rule removed: {n}" for n in old_rules if n not in new_rules]
+    for x in _visibility(s, before):
+        if cv.get(x["role"]) != x["level"]:
+            changes.append(f"{x['label']} sees: {visibility.LEVELS[x['level']]} to {visibility.LEVELS[cv[x['role']]]}")
     if not changes:
         return {**_policy_json(s, before), "result": {"status": "unchanged", "message": "Nothing changed."}}
     from dataclasses import asdict
@@ -682,3 +699,27 @@ def withdraw_change(cid: UUID, admin: Principal = Depends(require_admin), s: Ses
               {"i": cid, "u": admin.email})
     _audit(s, admin, r.area, approval_store.AREAS[r.area], f"Withdrawn before the CEO decided: {r.summary}")
     return {"status": "withdrawn"}
+
+
+# ---- survey checklist (operational: audited, applies to surveys scheduled from now on) -----------
+
+class ChecklistIn(BaseModel):
+    points: list[dict[str, Any]] = Field(min_length=1, max_length=40)
+
+
+@router.get("/checklist")
+def get_checklist(_: Principal = Depends(require_admin), s: Session = Depends(tenant_db)) -> dict[str, Any]:
+    return {"points": survey_checklist.load(s)}
+
+
+@router.put("/checklist")
+def put_checklist(body: ChecklistIn, admin: Principal = Depends(require_admin), s: Session = Depends(tenant_db)) -> dict[str, Any]:
+    before = survey_checklist.load(s)
+    try:
+        points, changes = survey_checklist.clean(before, body.points)
+    except survey_checklist.ChecklistError as err:
+        raise HTTPException(422, str(err)) from None
+    if changes:
+        tenant_config.put(s, survey_checklist.KEY, points, admin.email)
+        _audit(s, admin, "engineering", "Survey checklist", "; ".join(changes))
+    return {"points": points}

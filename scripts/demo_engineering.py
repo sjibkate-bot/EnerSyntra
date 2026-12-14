@@ -17,6 +17,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from enersynvra.api import engineering as api
+from enersynvra.engineering import checklist as cl
 from enersynvra.platform import files
 from enersynvra.platform.auth import Principal
 
@@ -42,7 +43,7 @@ ITEMS = [
     ("SVC-INSTALL", "Installation and commissioning", "service", "kWp", "4500", 0, "0", "0", ""),
 ]
 
-CHECK_ALL = {k: True for k, _ in api.CHECKLIST}
+CHECK_ALL = {p["key"]: True for p in cl.DEFAULT}
 
 
 def sample_photo(variant: int) -> bytes:

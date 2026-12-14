@@ -32,6 +32,7 @@ class Policy:
     payment_terms: list[dict[str, str]] = field(default_factory=lambda: [dict(t) for t in DEFAULT_TERMS])
     customer_note: str = DEFAULT_NOTE
     approval_rules: list[dict[str, Any]] = field(default_factory=lambda: [dict(r) for r in approvals.DEFAULT_RULES])
+    cost_visibility: dict[str, str] = field(default_factory=dict)       # role key: full, margin or prices
 
     @property
     def rules(self) -> list[approvals.Rule]:

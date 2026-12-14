@@ -131,3 +131,36 @@ def test_approved_design_is_locked_in_the_database():
             with eng.begin() as c:
                 c.execute(text(sql))
     eng.dispose()
+
+
+def test_checklist_is_configurable_and_surveys_keep_their_copy(client):
+    sneha, meera, ananya = login(client, "demo@iniksa.com"), login(client, "projects@iniksa.com"), login(client, "sales@iniksa.com")
+    assert client.get("/api/settings/checklist", headers=ananya).status_code == 403
+    pts = client.get("/api/settings/checklist", headers=sneha).json()["points"]
+    old = next(s for s in client.get("/api/engineering/surveys", headers=meera).json() if s["status"] == "scheduled")
+    new_pts = [dict(p) for p in pts]
+    new_pts[0]["label"] = "Waterproofing checked: no leaks or ponding"
+    new_pts.append({"label": "DG set can be synchronised with the plant", "required": True, "allow_na": True, "note_on_no": True})
+    r = client.put("/api/settings/checklist", headers=sneha, json={"points": new_pts})
+    assert r.status_code == 200
+    assert client.put("/api/settings/checklist", headers=sneha, json={"points": new_pts[1:]}).status_code == 422
+    hist = client.get("/api/settings/audit", headers=sneha).json()
+    assert any("Point added: DG set" in h["detail"] for h in hist)
+    # The survey scheduled earlier keeps the wording it was given.
+    kept = client.get(f"/api/engineering/surveys/{old['id']}", headers=meera).json()
+    assert kept["checklist_spec"][0]["label"] == pts[0]["label"] and len(kept["checklist_spec"]) == len(pts)
+    # A new survey gets the new checklist, and its rules apply on submit.
+    oid = next(o["id"] for o in client.get("/api/crm/opportunities", headers=sneha).json() if o["title"] == "Processing hall rooftop")
+    sv = client.post("/api/engineering/surveys", headers=meera,
+                     json={"opportunity_id": oid, "scheduled_on": date.today().isoformat(), "surveyor": "Meera Kulkarni"}).json()
+    spec = sv["checklist_spec"]
+    assert spec[0]["label"].startswith("Waterproofing checked") and spec[-1]["allow_na"]
+    answers = {p["key"]: True for p in spec} | {spec[0]["key"]: False, spec[-1]["key"]: "na"}
+    client.put(f"/api/engineering/surveys/{sv['id']}", headers=meera, json={"data": FULL, "checklist": answers})
+    client.post(f"/api/records/survey/{sv['id']}/attachments", headers=meera, data={"category": "site_photo"},
+                files={"file": ("roof.png", PNG, "image/png")})
+    r = client.post(f"/api/engineering/surveys/{sv['id']}/submit", headers=meera)
+    assert r.status_code == 422 and r.json()["detail"]["missing"] == [f'Note for "No": {spec[0]["label"]}']
+    client.put(f"/api/engineering/surveys/{sv['id']}", headers=meera,
+               json={"data": FULL, "checklist": answers, "checklist_notes": {spec[0]["key"]: "Ponding near the north parapet"}})
+    assert client.post(f"/api/engineering/surveys/{sv['id']}/submit", headers=meera).status_code == 200

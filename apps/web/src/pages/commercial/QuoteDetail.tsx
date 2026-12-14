@@ -11,7 +11,7 @@ import { ago, date, inr, inrCompact, kwp } from "../../lib/format";
 import { LoadError, Loading } from "../Dashboard";
 
 type Draft = Pick<Quote, "lines" | "gst_rate" | "payment_terms" | "tariff_per_kwh" | "valid_until" | "customer_note" | "internal_note">;
-type Live = { lines: QuoteLine[]; totals: QuoteTotals; savings: Quote["savings"] };
+type Live = { lines: QuoteLine[]; totals: QuoteTotals; savings: Quote["savings"]; needed: string[] };
 
 export default function QuoteDetail() {
   const { id = "" } = useParams();
@@ -90,8 +90,12 @@ export default function QuoteDetail() {
   const latest = x.revisions[0]?.id === x.id;
   const hasOpen = x.revisions.some((r) => r.status === "draft" || r.status === "pending_approval");
   const ap = x.approval;
+  const vis = x.visibility;
+  const seesCost = vis === "full";
+  const seesMargin = vis !== "prices";
+  const neededNow = live?.needed ?? ap.needed.map((n) => n.label);
   const termsTotal = draft.payment_terms.reduce((a, t) => a + (Number(t.percent) || 0), 0);
-  const marginPct = Number(totals.margin_pct);
+  const marginPct = Number(totals.margin_pct ?? 0);
   const floor = Number(totals.floor_pct);
 
   const edit = (fn: (d: Draft) => void) => { setDirty(true); setNotice(null); setDraft((d) => { const c = structuredClone(d!); fn(c); return c; }); };
@@ -112,11 +116,13 @@ export default function QuoteDetail() {
           </p>
         </div>
         <div className="head-actions">
-          <Link className="btn btn-ghost" to={`/proposal/${x.id}`} target="_blank" rel="noopener">{x.status === "approved" ? "Proposal (PDF)" : "Preview proposal"}</Link>
+          <Link className="btn btn-ghost" to={`/proposal/${x.id}`} onClick={(e) => { if (dirty && !window.confirm("You have unsaved changes. Leave without saving?")) e.preventDefault(); }}>
+            {x.status === "approved" ? "Proposal: preview and PDF" : "Preview proposal"}
+          </Link>
           {editable && <button className="btn btn-ghost" onClick={() => save.mutate()} disabled={!dirty || save.isPending}>{save.isPending ? "Saving…" : "Save draft"}</button>}
           {editable && (
             <button className="btn btn-primary" onClick={() => finalise.mutate()} disabled={finalise.isPending || termsTotal !== 100}>
-              {finalise.isPending ? "Finalising…" : ap.needed.length ? "Send for approval" : "Finalise and approve"}
+              {finalise.isPending ? "Finalising…" : neededNow.length ? "Send for approval" : "Finalise and approve"}
             </button>
           )}
           {x.status === "pending_approval" && ap.can_act && (
@@ -162,13 +168,21 @@ export default function QuoteDetail() {
       <section className="panel kpis" aria-label="Quotation totals" aria-live="polite">
         <div className="kpi"><div className="kpi-label">Price before GST</div><div className="kpi-value">{inrCompact(totals.price)}</div>
           <div className="kpi-sub">₹{(Number(totals.price) / (Number(x.design.dc_kwp) * 1000)).toFixed(2)} per Wp · {kwp(x.design.dc_kwp)}</div></div>
-        <div className="kpi"><div className="kpi-label">Cost</div><div className="kpi-value">{inrCompact(totals.cost)}</div><div className="kpi-sub">From the design and added lines</div></div>
-        <div className={`kpi${totals.below_floor ? " kpi-bad" : ""}`}>
-          <div className="kpi-label">Margin</div>
-          <div className="kpi-value">{totals.margin_pct}%</div>
-          <MarginBar pct={marginPct} floor={floor} />
-          <div className="kpi-sub">{inrCompact(totals.margin)} · floor {totals.floor_pct}%{totals.below_floor ? (x.status === "approved" || x.status === "superseded" ? ": approved under the floor" : ": needs approval") : ""}</div>
-        </div>
+        {seesCost && <div className="kpi"><div className="kpi-label">Cost</div><div className="kpi-value">{inrCompact(totals.cost ?? "0")}</div><div className="kpi-sub">From the design and added lines</div></div>}
+        {seesMargin ? (
+          <div className={`kpi${totals.below_floor ? " kpi-bad" : ""}`}>
+            <div className="kpi-label">Margin</div>
+            <div className="kpi-value">{totals.margin_pct}%</div>
+            <MarginBar pct={marginPct} floor={floor} />
+            <div className="kpi-sub">{seesCost && <>{inrCompact(totals.margin ?? "0")} · </>}floor {totals.floor_pct}%{totals.below_floor ? (x.status === "approved" || x.status === "superseded" ? ": approved under the floor" : ": needs approval") : ""}</div>
+          </div>
+        ) : (
+          <div className={`kpi${neededNow.length ? " kpi-warn" : ""}`}>
+            <div className="kpi-label">Approval</div>
+            <div className="kpi-value kpi-value-s">{neededNow.length ? "Needed" : "Not needed"}</div>
+            <div className="kpi-sub">{neededNow.length ? neededNow.join(", then ") : "Within the company's pricing rules"}</div>
+          </div>
+        )}
         <div className="kpi"><div className="kpi-label">Total with GST</div><div className="kpi-value">{inrCompact(totals.total)}</div><div className="kpi-sub">GST {totals.gst_rate}%: {inrCompact(totals.gst)}</div></div>
       </section>
 
@@ -177,7 +191,7 @@ export default function QuoteDetail() {
           <section className="panel" aria-labelledby="qt-lines">
             <div className="panel-head">
               <h2 id="qt-lines">Prices</h2>
-              {editable && (
+              {editable && seesMargin && (
                 <form className="inline-form" onSubmit={(e: FormEvent) => { e.preventDefault(); if (margin) applyMargin.mutate(); }}>
                   <label htmlFor="apply-m" className="muted">Set every line to</label>
                   <input id="apply-m" inputMode="decimal" value={margin} onChange={(e) => setMargin(e.target.value)} placeholder={st.default_margin_pct} />
@@ -188,11 +202,11 @@ export default function QuoteDetail() {
             </div>
             <div className="panel-body table-wrap">
               <table className="data quote-lines">
-                <thead><tr><th>Item</th><th className="r">Quantity</th><th className="r">Unit cost</th><th className="r">Unit price</th><th className="r">Amount</th><th className="r">Margin</th>{editable && <th aria-label="Remove" />}</tr></thead>
+                <thead><tr><th>Item</th><th className="r">Quantity</th>{seesMargin && <th className="r">Unit cost</th>}<th className="r">Unit price</th><th className="r">Amount</th>{seesCost && <th className="r">Margin</th>}{editable && <th aria-label="Remove" />}</tr></thead>
                 <tbody>
                   {draft.lines.map((ln, i) => {
                     const calc = lines[i];
-                    const loss = calc && Number(calc.price) < Number(calc.cost);
+                    const loss = seesCost && calc && calc.cost != null && Number(calc.price) < Number(calc.cost);
                     const added = ln.source === "added";
                     return (
                       <tr key={i} className={loss ? "row-bad" : undefined}>
@@ -211,30 +225,36 @@ export default function QuoteDetail() {
                             ? <input className="num-in" aria-label={`Quantity of ${ln.name}`} inputMode="decimal" value={ln.qty} onChange={(e) => setLine(i, "qty", e.target.value)} />
                             : Number(ln.qty).toLocaleString("en-IN")} <span className="muted">{ln.unit}</span>
                         </td>
-                        <td className="r nowrap">
-                          {editable && added
-                            ? <input className="num-in" aria-label={`Unit cost of ${ln.name}`} inputMode="decimal" value={ln.unit_cost} onChange={(e) => setLine(i, "unit_cost", e.target.value)} />
-                            : inr(ln.unit_cost)}
-                        </td>
+                        {seesMargin && (
+                          <td className="r nowrap">
+                            {editable && added
+                              ? <input className="num-in" aria-label={`Unit cost of ${ln.name}`} inputMode="decimal" value={ln.unit_cost ?? ""} onChange={(e) => setLine(i, "unit_cost", e.target.value)} />
+                              : ln.unit_cost != null ? inr(ln.unit_cost) : <span className="muted" title="Hidden for your role">–</span>}
+                          </td>
+                        )}
                         <td className="r nowrap">
                           {editable
                             ? <input className="num-in price-in" aria-label={`Unit price of ${ln.name}`} inputMode="decimal" value={ln.unit_price} onChange={(e) => setLine(i, "unit_price", e.target.value)} />
                             : inr(ln.unit_price)}
                         </td>
                         <td className="r nowrap">{calc?.price ? inr(calc.price) : "–"}</td>
-                        <td className={`r nowrap${loss ? " bad-text" : ""}`}>{calc?.margin_pct != null ? `${calc.margin_pct}%` : "–"}</td>
+                        {seesCost && <td className={`r nowrap${loss ? " bad-text" : ""}`}>{calc?.margin_pct != null ? `${calc.margin_pct}%` : "–"}</td>}
                         {editable && <td>{added && <button className="link-btn" onClick={() => removeLine(i)} aria-label={`Remove ${ln.name || "line"}`}>Remove</button>}</td>}
                       </tr>
                     );
                   })}
                 </tbody>
                 <tfoot>
-                  <tr><td colSpan={4}>Price before GST</td><td className="r nowrap">{inr(totals.price)}</td><td className="r">{totals.margin_pct}%</td>{editable && <td />}</tr>
+                  <tr><td colSpan={seesMargin ? 4 : 3}>Price before GST</td><td className="r nowrap">{inr(totals.price)}</td>{seesCost && <td className="r">{totals.margin_pct}%</td>}{editable && <td />}</tr>
                 </tfoot>
               </table>
-              {editable && <button className="btn btn-small btn-ghost" style={{ margin: "12px 16px" }} onClick={addLine}>Add a line</button>}
+              {editable && vis !== "prices" && <button className="btn btn-small btn-ghost" style={{ margin: "12px 16px" }} onClick={addLine}>Add a line</button>}
               {totals.loss_lines.length > 0 && <p className="fine bad-text" style={{ margin: "0 16px 12px" }}>Priced below cost: {totals.loss_lines.join(", ")}.</p>}
-              <p className="fine" style={{ margin: "0 16px 14px" }}>Design lines keep engineering's quantities and costs; only their price can change. Costs never appear on the customer's proposal.</p>
+              <p className="fine" style={{ margin: "0 16px 14px" }}>
+                Design lines keep engineering's quantities and costs; only their price can change. Costs never appear on the customer's proposal.
+                {vis === "margin" && " Item costs are hidden for your role; you see the overall margin."}
+                {vis === "prices" && " Costs and margins are hidden for your role; the approval box above tells you if a price needs approval."}
+              </p>
             </div>
           </section>
 

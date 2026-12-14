@@ -4,18 +4,18 @@ import { api } from "./api";
 
 export type QuoteStatus = "draft" | "pending_approval" | "approved" | "superseded";
 export type QuoteLine = {
-  code: string; name: string; category: string; unit: string; qty: string; unit_cost: string; unit_price: string;
+  code: string; name: string; category: string; unit: string; qty: string; unit_cost: string | null; unit_price: string;
   source: "design" | "added"; cost?: string; price?: string; margin_pct?: string | null;
 };
 export type Term = { label: string; percent: string };
 export type QuoteTotals = {
-  cost: string; price: string; margin: string; margin_pct: string; gst_rate: string; gst: string; total: string;
-  floor_pct: string; below_floor: boolean; loss_lines: string[];
+  cost: string | null; price: string; margin: string | null; margin_pct: string | null; gst_rate: string; gst: string; total: string;
+  floor_pct: string; below_floor: boolean | null; loss_lines: string[];
 };
 export type QuoteSummary = {
   id: string; number: string; revision: number; status: QuoteStatus; status_label: string; opportunity_id: string;
-  opportunity: string; customer: string; city: string; dc_kwp: string; price: string; total: string; margin_pct: string;
-  below_floor: boolean; valid_until: string; updated_at: string; created_by: string; submitted_by: string | null; approved_by: string | null;
+  opportunity: string; customer: string; city: string; dc_kwp: string; price: string; total: string; margin_pct: string | null;
+  below_floor: boolean | null; visibility?: Visibility; valid_until: string; updated_at: string; created_by: string; submitted_by: string | null; approved_by: string | null;
   waiting_for: string | null;
 };
 export type Quote = QuoteSummary & {
@@ -29,7 +29,9 @@ export type Quote = QuoteSummary & {
   company: { name: string; legal_name: string; gstin: string; state: string };
   newer_design: boolean;
   approval: Approval;
+  visibility: Visibility;
 };
+export type Visibility = "full" | "margin" | "prices";
 export type ApprovalStep = {
   seq: number; duty: string; label: string; status: "pending" | "approved" | "returned" | "cancelled"; reasons: string;
   holder: string | null; delegate: string | null; acted_by: string | null; acted_as: "holder" | "delegate" | null; note: string | null; acted_at: string | null;
@@ -41,7 +43,7 @@ export type Approval = {
 };
 export type CommercialSetup = {
   margin_floor_pct: string; default_margin_pct: string; gst_rates: string[];
-  added_categories: { key: string; label: string }[]; can_edit: boolean;
+  added_categories: { key: string; label: string }[]; can_edit: boolean; visibility: Visibility;
 };
 
 export const useCommercialSetup = () =>

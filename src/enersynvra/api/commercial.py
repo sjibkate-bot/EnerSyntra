@@ -23,6 +23,7 @@ from sqlalchemy.orm import Session
 
 from ..commercial import policy as pol
 from ..commercial import pricing as pr
+from ..commercial import visibility as vis
 from ..crm import pipeline
 from ..platform import approval_store
 from ..platform import approvals as ap
@@ -137,8 +138,8 @@ def _full(s: Session, r: Any, viewer: str) -> dict[str, Any]:
     return out
 
 
-def _view(s: Session, qid: Any, viewer: str) -> dict[str, Any]:
-    return _full(s, _get(s, qid), viewer)
+def _view(s: Session, qid: Any, user: Principal) -> dict[str, Any]:
+    return vis.mask_quote(_full(s, _get(s, qid), user.email), vis.level(s, user))
 
 
 def _get(s: Session, qid: UUID) -> Any:
@@ -162,11 +163,11 @@ def setup(ctx: UserContext = Depends(user_context), s: Session = Depends(tenant_
     p = pol.load(s)
     return {"margin_floor_pct": p.margin_floor_pct, "default_margin_pct": p.default_margin_pct, "gst_rates": [pr.plain(x) for x in pr.GST_RATES],
             "added_categories": [{"key": k, "label": v} for k, v in ADDED_CATEGORIES.items()],
-            "can_edit": allows(ctx.levels, "commercial", "edit")}
+            "can_edit": allows(ctx.levels, "commercial", "edit"), "visibility": vis.level(s, ctx.principal)}
 
 
 @router.get("/ready-designs")
-def ready_designs(s: Session = Depends(tenant_db)) -> list[dict[str, Any]]:
+def ready_designs(ctx: UserContext = Depends(user_context), s: Session = Depends(tenant_db)) -> list[dict[str, Any]]:
     """Approved designs on open opportunities that have no quotation yet."""
     rows = s.execute(text(
         "SELECT d.id, d.number, d.revision, d.results, o.title, pa.name FROM designs d "
@@ -174,14 +175,16 @@ def ready_designs(s: Session = Depends(tenant_db)) -> list[dict[str, Any]]:
         "WHERE d.status = 'approved' AND o.stage NOT IN ('won', 'lost') "
         "AND NOT EXISTS (SELECT 1 FROM quotations q WHERE q.opportunity_id = d.opportunity_id) ORDER BY pa.name"))
     return [{"id": str(r.id), "label": f"{r.name}: {r.title}", "design": f"{r.number} revision {r.revision}",
-             "dc_kwp": r.results["dc_kwp"], "bom_total": r.results["bom_total"]} for r in rows]
+             "dc_kwp": r.results["dc_kwp"], "bom_total": r.results["bom_total"] if vis.level(s, ctx.principal) == "full" else None}
+            for r in rows]
 
 
 @router.get("/quotes")
-def list_quotes(s: Session = Depends(tenant_db)) -> list[dict[str, Any]]:
+def list_quotes(ctx: UserContext = Depends(user_context), s: Session = Depends(tenant_db)) -> list[dict[str, Any]]:
+    lvl = vis.level(s, ctx.principal)
     rows = s.execute(text(SQL + " WHERE q.status <> 'superseded' ORDER BY "
                                 "array_position(ARRAY['pending_approval','draft','approved'], q.status), q.updated_at DESC"))
-    return [_summary(r) for r in rows]
+    return [vis.mask_quote(_summary(r), lvl) for r in rows]
 
 
 class StartIn(BaseModel):
@@ -212,12 +215,12 @@ def start(body: StartIn, user: Principal = Depends(EDIT), s: Session = Depends(t
          "g": Decimal(p.gst_rate), "pt": _j(p.payment_terms), "tar": Decimal(p.tariff_per_kwh),
          "v": dt.date.today() + dt.timedelta(days=p.validity_days), "cn": p.customer_note, "by": user.email}).scalar_one()
     log_activity(s, "opportunity", d.opportunity_id, "change", f"Quotation {number} started from design {d.number}", user)
-    return _view(s, qid, user.email)
+    return _view(s, qid, user)
 
 
 @router.get("/quotes/{qid}")
 def get(qid: UUID, ctx: UserContext = Depends(user_context), s: Session = Depends(tenant_db)) -> dict[str, Any]:
-    return _view(s, qid, ctx.principal.email)
+    return _view(s, qid, ctx.principal)
 
 
 class LineIn(BaseModel):
@@ -226,7 +229,7 @@ class LineIn(BaseModel):
     category: str = "service"
     unit: str = Field(default="lot", max_length=30)
     qty: str = "1"
-    unit_cost: str = "0"
+    unit_cost: str | None = None          # ignored for design lines; hidden from some roles
     unit_price: str
     source: str = "design"
 
@@ -242,8 +245,11 @@ class QuoteIn(BaseModel):
     apply_margin_pct: str | None = None     # reprice every line to this margin (the "Apply margin" button)
 
 
-def _build(s: Session, r: Any, body: QuoteIn) -> tuple[list[pr.Line], pr.Totals, list[dict[str, str]]]:
-    """Lines as the salesperson set them, with design lines held to the design's quantities and costs."""
+def _build(s: Session, r: Any, body: QuoteIn, lvl: str = "full") -> tuple[list[pr.Line], pr.Totals, list[dict[str, str]]]:
+    """Lines as the salesperson set them, with design lines held to the design's quantities and costs.
+
+    Someone who cannot see costs keeps the stored cost of each added line; with prices only, they cannot add lines."""
+    stored_added = [ln for ln in _lines(r.lines) if ln.source == "added"]
     bom_rows: list[dict[str, Any]] = s.execute(text("SELECT bom FROM designs WHERE id = :i"), {"i": r.design_id}).scalar_one()
     design = {b["code"]: b for b in bom_rows}
     p = pol.load(s)
@@ -260,8 +266,14 @@ def _build(s: Session, r: Any, body: QuoteIn) -> tuple[list[pr.Line], pr.Totals,
                                      pr.d(x.unit_price), "design"))
             else:
                 cat = x.category if x.category in ADDED_CATEGORIES else "other"
-                lines.append(pr.Line(x.code or "ADD", " ".join(x.name.split()), cat, x.unit.strip() or "lot", pr.d(x.qty),
-                                     pr.d(x.unit_cost), pr.d(x.unit_price), "added"))
+                name = " ".join(x.name.split())
+                cost = None if x.unit_cost in (None, "") else pr.d(x.unit_cost)
+                if lvl == "prices" or cost is None:
+                    match = next((ln for ln in stored_added if ln.name == name), None)
+                    if match is None:
+                        raise pr.PricingError(f"{name or 'New line'}: ask someone who can see costs to add this line.")
+                    cost = match.unit_cost
+                lines.append(pr.Line(x.code or "ADD", name, cat, x.unit.strip() or "lot", pr.d(x.qty), cost, pr.d(x.unit_price), "added"))
         for code, b in design.items():            # a design line can be repriced, never dropped
             if code not in seen:
                 lines.insert(0, pr.Line(b["code"], b["name"], b["category"], b["unit"], Decimal(b["qty"]), Decimal(b["unit_cost"]),
@@ -281,12 +293,16 @@ def _build(s: Session, r: Any, body: QuoteIn) -> tuple[list[pr.Line], pr.Totals,
 
 
 @router.post("/quotes/{qid}/preview")
-def preview(qid: UUID, body: QuoteIn, s: Session = Depends(tenant_db)) -> dict[str, Any]:
+def preview(qid: UUID, body: QuoteIn, ctx: UserContext = Depends(user_context), s: Session = Depends(tenant_db)) -> dict[str, Any]:
     r = _get(s, qid)
-    lines, t, _ = _build(s, r, body)
+    lvl = vis.level(s, ctx.principal)
+    lines, t, _ = _build(s, r, body, lvl)
     res = r.design_results
-    return {"lines": [pr.line_json(x) for x in lines], "totals": pr.totals_json(t),
-            "savings": pr.savings(Decimal(res["annual_kwh"]), pr.d(body.tariff_per_kwh), t.total)}
+    hit, needed = ap.match(pol.load(s).rules, t.margin_pct, t.price, bool(t.loss_lines))
+    out = {"lines": [pr.line_json(x) for x in lines], "totals": pr.totals_json(t),
+           "savings": pr.savings(Decimal(res["annual_kwh"]), pr.d(body.tariff_per_kwh), t.total),
+           "needed": [ap.DUTIES[d] for d in needed]}
+    return vis.mask_quote(out, lvl)
 
 
 @router.put("/quotes/{qid}")
@@ -297,12 +313,12 @@ def save(qid: UUID, body: QuoteIn, user: Principal = Depends(EDIT), s: Session =
                             else "This revision is approved and locked. Start a new revision to change it.")
     if body.valid_until < dt.date.today():
         raise HTTPException(422, "The validity date has passed; choose a later date.")
-    lines, t, terms = _build(s, r, body)
+    lines, t, terms = _build(s, r, body, vis.level(s, user))
     s.execute(text("UPDATE quotations SET lines = CAST(:l AS jsonb), totals = CAST(:t AS jsonb), gst_rate = :g, payment_terms = CAST(:pt AS jsonb), "
                    "tariff_per_kwh = :tar, valid_until = :v, customer_note = :cn, internal_note = :inn, updated_at = now() WHERE id = :i"),
               {"i": qid, "l": _j([pr.line_json(x) for x in lines]), "t": _j(pr.totals_json(t)), "g": t.gst_rate, "pt": _j(terms),
                "tar": pr.d(body.tariff_per_kwh), "v": body.valid_until, "cn": body.customer_note.strip(), "inn": body.internal_note.strip()})
-    return _view(s, qid, user.email)
+    return _view(s, qid, user)
 
 
 def _approve(s: Session, r: Any, user: Principal, note: str) -> None:
@@ -335,7 +351,7 @@ def finalise(qid: UUID, user: Principal = Depends(EDIT), s: Session = Depends(te
         s.execute(text("UPDATE quotations SET submitted_by = :u, submitted_at = now(), updated_at = now() WHERE id = :i"),
                   {"i": qid, "u": user.email})
         _approve(s, _get(s, qid), user, "No approval rule applies")
-        return _view(s, qid, user.email)
+        return _view(s, qid, user)
     if not r.internal_note.strip():
         raise HTTPException(422, {"code": "reason_needed", "missing": ["Note for the approver"],
                                   "message": f"This needs approval ({'; '.join(x.describe() for x in hit)}). "
@@ -356,7 +372,7 @@ def finalise(qid: UUID, user: Principal = Depends(EDIT), s: Session = Depends(te
     log_activity(s, "opportunity", r.opportunity_id, "change",
                  f"Quotation {r.number} sent for approval ({'; '.join(x.describe() for x in hit)}): "
                  f"{' then '.join(ap.DUTIES[d] for d in chain)}", user)
-    return _view(s, qid, user.email)
+    return _view(s, qid, user)
 
 
 class NoteIn(BaseModel):
@@ -396,7 +412,7 @@ def approve(qid: UUID, body: NoteIn, user: Principal = Depends(signed_in), s: Se
                      f"Quotation {r.number}: approved by {label}; waiting for {ap.DUTIES[remaining[0].duty]}", user)
     else:
         _approve(s, r, user, f"{label}: {note}")
-    return _view(s, qid, user.email)
+    return _view(s, qid, user)
 
 
 @router.post("/quotes/{qid}/return")
@@ -412,7 +428,7 @@ def send_back(qid: UUID, body: NoteIn, user: Principal = Depends(signed_in), s: 
     s.execute(text("UPDATE quotations SET status = 'draft', approval_note = :n, updated_at = now() WHERE id = :i"),
               {"i": qid, "n": f"{ap.DUTIES[step.duty]}: {note}"})
     log_activity(s, "opportunity", r.opportunity_id, "change", f"Quotation {r.number} sent back by the {ap.DUTIES[step.duty]}: {note}", user)
-    return _view(s, qid, user.email)
+    return _view(s, qid, user)
 
 
 @router.post("/quotes/{qid}/revise", status_code=201)
@@ -440,12 +456,13 @@ def revise(qid: UUID, user: Principal = Depends(EDIT), s: Session = Depends(tena
          "t": _j(pr.totals_json(t)), "g": r.gst_rate, "pt": _j(r.payment_terms), "tar": r.tariff_per_kwh,
          "v": max(r.valid_until, dt.date.today() + dt.timedelta(days=p.validity_days)), "cn": r.customer_note, "by": user.email}).scalar_one()
     log_activity(s, "opportunity", r.opportunity_id, "change", f"Quotation {r.number} revision {rev} started", user)
-    return _view(s, new, user.email)
+    return _view(s, new, user)
 
 
 @router.get("/opportunities/{opp_id}")
 def for_opportunity(opp_id: UUID, ctx: UserContext = Depends(user_context), s: Session = Depends(tenant_db)) -> dict[str, Any]:
     rows = s.execute(text(SQL + " WHERE q.opportunity_id = :o AND q.status <> 'superseded' ORDER BY q.revision DESC"), {"o": opp_id})
     design = s.execute(text("SELECT id FROM designs WHERE opportunity_id = :o AND status = 'approved'"), {"o": opp_id}).scalar()
-    return {"quotes": [_summary(r) for r in rows], "approved_design_id": str(design) if design else None,
-            "can_edit": allows(ctx.levels, "commercial", "edit")}
+    lvl = vis.level(s, ctx.principal)
+    return {"quotes": [vis.mask_quote(_summary(r), lvl) for r in rows], "approved_design_id": str(design) if design else None,
+            "can_edit": allows(ctx.levels, "commercial", "edit"), "visibility": vis.level(s, ctx.principal)}

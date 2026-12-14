@@ -11,7 +11,8 @@ import { ago, date, kwp } from "../../lib/format";
 import { LoadError, Loading } from "../Dashboard";
 import { Fact } from "../crm/LeadDetail";
 
-type Form = { data: Record<string, string>; checklist: Record<string, boolean | null>; notes: string };
+type Answer = boolean | "na" | null;
+type Form = { data: Record<string, string>; checklist: Record<string, Answer>; checklist_notes: Record<string, string>; notes: string };
 
 export default function SurveyDetail() {
   const { id = "" } = useParams();
@@ -29,7 +30,7 @@ export default function SurveyDetail() {
   const [locating, setLocating] = useState(false);
 
   useEffect(() => {
-    if (q.data && !dirty) setForm({ data: { ...q.data.data }, checklist: { ...q.data.checklist }, notes: q.data.notes });
+    if (q.data && !dirty) setForm({ data: { ...q.data.data }, checklist: { ...q.data.checklist }, checklist_notes: { ...q.data.checklist_notes }, notes: q.data.notes });
   }, [q.data, dirty]);
 
   const refresh = (s: Survey) => {
@@ -80,7 +81,8 @@ export default function SurveyDetail() {
   const ownSubmission = s.submitted_by === me?.email;
 
   const setField = (k: string, v: string) => { setDirty(true); setNotice(null); setForm((f) => f && { ...f, data: { ...f.data, [k]: v } }); };
-  const setCheck = (k: string, v: boolean) => { setDirty(true); setNotice(null); setForm((f) => f && { ...f, checklist: { ...f.checklist, [k]: v } }); };
+  const setCheck = (k: string, v: Answer) => { setDirty(true); setNotice(null); setForm((f) => f && { ...f, checklist: { ...f.checklist, [k]: v } }); };
+  const setCheckNote = (k: string, v: string) => { setDirty(true); setNotice(null); setForm((f) => f && { ...f, checklist_notes: { ...f.checklist_notes, [k]: v } }); };
   const missing = new Set(error?.missing ?? []);
 
   function locate() {
@@ -164,19 +166,31 @@ export default function SurveyDetail() {
             <div className="panel-head"><h2 id="sec-checks">Site checklist</h2><span className="aside">{s.progress.checklist} of {s.progress.checklist_total} answered</span></div>
             <div className="panel-body">
               <ul className="checklist">
-                {m.checklist.map((c) => {
+                {s.checklist_spec.map((c) => {
                   const v = form.checklist[c.key];
+                  const note = form.checklist_notes[c.key] ?? "";
+                  const noteMissing = missing.has(`Note for "No": ${c.label}`);
                   return (
-                    <li key={c.key} className={missing.has(c.label) ? "has-error" : ""}>
-                      <span>{c.label}</span>
-                      {editable ? (
-                        <span className="yesno" role="radiogroup" aria-label={c.label}>
-                          <button type="button" role="radio" aria-checked={v === true} className={v === true ? "on yes" : ""} onClick={() => setCheck(c.key, true)}>Yes</button>
-                          <button type="button" role="radio" aria-checked={v === false} className={v === false ? "on no" : ""} onClick={() => setCheck(c.key, false)}>No</button>
-                        </span>
-                      ) : (
-                        <span className={v === true ? "good-text" : v === false ? "bad-text" : "muted"}>{v === true ? "Yes" : v === false ? "No" : "Not answered"}</span>
-                      )}
+                    <li key={c.key} className={missing.has(c.label) || noteMissing ? "has-error" : ""}>
+                      <div className="check-row">
+                        <span>{c.label}{!c.required && <span className="muted"> (optional)</span>}</span>
+                        {editable ? (
+                          <span className="yesno" role="radiogroup" aria-label={c.label}>
+                            <button type="button" role="radio" aria-checked={v === true} className={v === true ? "on yes" : ""} onClick={() => setCheck(c.key, true)}>Yes</button>
+                            <button type="button" role="radio" aria-checked={v === false} className={v === false ? "on no" : ""} onClick={() => setCheck(c.key, false)}>No</button>
+                            {c.allow_na && <button type="button" role="radio" aria-checked={v === "na"} className={v === "na" ? "on na" : ""} onClick={() => setCheck(c.key, "na")}>N/A</button>}
+                          </span>
+                        ) : (
+                          <span className={v === true ? "good-text" : v === false ? "bad-text" : "muted"}>
+                            {v === true ? "Yes" : v === false ? "No" : v === "na" ? "Not applicable" : "Not answered"}
+                          </span>
+                        )}
+                      </div>
+                      {v === false && (editable ? (
+                        <input className={`check-note${noteMissing ? " has-error-input" : ""}`} aria-label={`Why: ${c.label}`} value={note}
+                               placeholder={c.note_on_no ? "Needed: what is wrong and what must happen first" : "Optional: what is wrong"}
+                               onChange={(e) => setCheckNote(c.key, e.target.value)} />
+                      ) : note && <p className="chain-note">{note}</p>)}
                     </li>
                   );
                 })}

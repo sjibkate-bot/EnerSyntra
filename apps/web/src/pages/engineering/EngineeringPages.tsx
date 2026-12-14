@@ -162,7 +162,7 @@ export function DesignList() {
           <div className="panel-body table-wrap">
             {q.data!.length === 0 ? <p className="empty">No designs yet. Approve a site survey, then start the design from it.</p> : (
               <table className="data">
-                <thead><tr><th>Design</th><th>Customer</th><th className="r">DC</th><th className="r">AC</th><th className="r">Energy a year</th><th className="r">Material and installation</th><th>Status</th></tr></thead>
+                <thead><tr><th>Design</th><th>Customer</th><th className="r">DC</th><th className="r">AC</th><th className="r">Energy a year</th>{q.data!.some((d) => d.bom_total != null) && <th className="r">Material and installation</th>}<th>Status</th></tr></thead>
                 <tbody>
                   {q.data!.map((d) => (
                     <tr key={d.id} className="clickable" onClick={() => navigate(`/app/engineering/designs/${d.id}`)}>
@@ -171,7 +171,7 @@ export function DesignList() {
                       <td className="r nowrap">{kwp(d.dc_kwp)}</td>
                       <td className="r nowrap">{Number(d.ac_kw).toLocaleString("en-IN")} kW</td>
                       <td className="r nowrap">{Number(d.annual_kwh).toLocaleString("en-IN")} kWh</td>
-                      <td className="r nowrap">{inrCompact(d.bom_total)}<span className="sub">₹{d.cost_per_wp} per Wp</span></td>
+                      {d.bom_total != null && <td className="r nowrap">{inrCompact(d.bom_total)}<span className="sub">₹{d.cost_per_wp} per Wp</span></td>}
                       <td>
                         <span className={`pill ${designPill(d.status)}`}>{d.status_label}</span>
                         {!d.ok && <span className="sub bad-text">Has failing checks</span>}
@@ -190,6 +190,7 @@ export function DesignList() {
 
 export function ItemList() {
   const q = useItems();
+  const seesCost = !!q.data?.some((i) => i.unit_cost != null);
   const groups = useMemo(() => {
     const g: { cat: string; items: NonNullable<typeof q.data> }[] = [];
     q.data?.forEach((i) => {
@@ -201,22 +202,22 @@ export function ItemList() {
   }, [q.data]);
   return (
     <div className="page">
-      <EngHeader title="Survey & engineering" summary="Standard items and costs used to build each bill of materials. Costs are before GST." />
+      <EngHeader title="Survey & engineering" summary={seesCost ? "Standard items and costs used to build each bill of materials. Costs are before GST." : "Standard items used to build each bill of materials. Costs are hidden for your role."} />
       {q.isLoading ? <Loading /> : q.error ? <LoadError message={(q.error as Error).message} /> : (
         <section className="panel">
           <div className="panel-body table-wrap">
             <table className="data">
-              <thead><tr><th>Code</th><th>Item</th><th>Rating</th><th>Unit</th><th className="r">Standard cost</th></tr></thead>
+              <thead><tr><th>Code</th><th>Item</th><th>Rating</th><th>Unit</th>{seesCost && <th className="r">Standard cost</th>}</tr></thead>
               {groups.map((g) => (
                 <tbody key={g.cat}>
-                  <tr className="group-row"><td colSpan={5}>{CATEGORY_LABEL[g.cat] ?? g.cat}</td></tr>
+                  <tr className="group-row"><td colSpan={seesCost ? 5 : 4}>{CATEGORY_LABEL[g.cat] ?? g.cat}</td></tr>
                   {g.items.map((i) => (
                     <tr key={i.code}>
                       <td className="nowrap">{i.code}</td>
                       <td>{i.name}{i.make && <span className="sub">{i.make}</span>}</td>
                       <td className="nowrap">{i.watt_peak ? `${i.watt_peak} Wp` : Number(i.ac_kw) ? `${Number(i.ac_kw)} kW` : ""}</td>
                       <td>{i.unit}</td>
-                      <td className="r">{inr(i.unit_cost)}</td>
+                      {seesCost && <td className="r">{inr(i.unit_cost!)}</td>}
                     </tr>
                   ))}
                 </tbody>

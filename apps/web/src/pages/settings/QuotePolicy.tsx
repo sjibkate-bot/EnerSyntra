@@ -4,6 +4,7 @@ import { CheckIcon } from "../../components/Brand";
 import { ApiError, api } from "../../lib/api";
 import { Term } from "../../lib/commercial";
 import { PendingChange } from "../../lib/approvals";
+import { inrCompact } from "../../lib/format";
 import { LoadError, Loading } from "../Dashboard";
 import { SettingsHeader } from "./SettingsTabs";
 
@@ -12,12 +13,21 @@ type Policy = {
   margin_floor_pct: string; default_margin_pct: string; gst_rate: string; validity_days: number; tariff_per_kwh: string;
   payment_terms: Term[]; customer_note: string; gst_rates: string[]; approval_rules: Rule[];
   duties: { key: string; label: string }[]; pending: PendingChange[]; ceo: string | null;
+  visibility: { role: string; label: string; level: string }[]; visibility_levels: { key: string; label: string }[];
   result?: { status: "applied" | "pending" | "unchanged"; message: string };
 };
 const EDITABLE = ["default_margin_pct", "gst_rate", "validity_days", "tariff_per_kwh", "payment_terms", "customer_note", "approval_rules"] as const;
-const pick = (p: Policy) => Object.fromEntries(EDITABLE.map((k) => [k, k === "approval_rules"
-  ? p.approval_rules.map(({ name, below_margin_pct, above_value_inr, below_cost, steps }) => ({ name, below_margin_pct, above_value_inr, below_cost, steps }))
-  : p[k]]));
+const pick = (p: Policy) => ({
+  ...Object.fromEntries(EDITABLE.map((k) => [k, k === "approval_rules"
+    ? p.approval_rules.map(({ name, below_margin_pct, above_value_inr, below_cost, steps }) => ({ name, below_margin_pct, above_value_inr, below_cost, steps }))
+    : p[k]])),
+  cost_visibility: Object.fromEntries(p.visibility.map((v) => [v.role, v.level])),
+});
+const LEVEL_HELP: Record<string, string> = {
+  full: "Item costs, design costs, margins",
+  margin: "The overall margin %, and costs of lines they add",
+  prices: "Selling prices only; told when approval is needed",
+};
 
 export default function QuotePolicy() {
   const qc = useQueryClient();
@@ -76,7 +86,8 @@ export default function QuotePolicy() {
                   <td className="nowrap"><input className="num-in" aria-label={`${r.name}: margin under`} inputMode="decimal" placeholder="Any" disabled={!!pending}
                                                 value={r.below_margin_pct ?? ""} onChange={(e) => setRule(i, (x) => { x.below_margin_pct = e.target.value || null; })} /> %</td>
                   <td className="nowrap">₹ <input className="num-in wide" aria-label={`${r.name}: price above`} inputMode="decimal" placeholder="Any" disabled={!!pending}
-                                                  value={r.above_value_inr ?? ""} onChange={(e) => setRule(i, (x) => { x.above_value_inr = e.target.value || null; })} /></td>
+                                                  value={r.above_value_inr ?? ""} onChange={(e) => setRule(i, (x) => { x.above_value_inr = e.target.value || null; })} />
+                    {r.above_value_inr && Number(r.above_value_inr) > 0 && <span className="sub">{inrCompact(r.above_value_inr)}</span>}</td>
                   <td><input type="checkbox" aria-label={`${r.name}: a line below cost`} checked={r.below_cost} disabled={!!pending}
                              onChange={(e) => setRule(i, (x) => { x.below_cost = e.target.checked; })} /></td>
                   <td>
@@ -101,6 +112,28 @@ export default function QuotePolicy() {
             {ruleError && <p className="field-error">{ruleError}</p>}
             <p className="fine">When conditions are combined in one rule, all of them must hold. Quotations meeting no rule are approved when the salesperson finalises them.</p>
           </div>
+        </div>
+      </section>
+      <section className="panel" aria-labelledby="qp-v">
+        <div className="panel-head"><h2 id="qp-v">Who sees costs and margins</h2><span className="aside">Anyone holding an approval duty always sees everything</span></div>
+        <div className="panel-body table-wrap">
+          <table className="data visibility">
+            <thead><tr><th>Role</th>{f.visibility_levels.map((l) => <th key={l.key}>{l.label}<span className="sub">{LEVEL_HELP[l.key]}</span></th>)}</tr></thead>
+            <tbody>
+              {f.visibility.map((v, i) => (
+                <tr key={v.role}>
+                  <td><strong>{v.label}</strong></td>
+                  {f.visibility_levels.map((l) => (
+                    <td key={l.key}>
+                      <input type="radio" name={`vis-${v.role}`} aria-label={`${v.label}: ${l.label}`} checked={v.level === l.key} disabled={!!pending}
+                             onChange={() => edit((d) => { d.visibility[i].level = l.key; })} />
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <p className="fine" style={{ padding: "8px 16px 14px", margin: 0 }}>Hidden figures are removed before they leave the server, so they cannot be read from the browser either. Applies to quotations, designs and the item list.</p>
         </div>
       </section>
       <div className="setup-grid">

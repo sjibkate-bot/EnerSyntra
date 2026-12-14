@@ -41,7 +41,7 @@ export function OpportunityEngineering({ opportunityId, open }: { opportunityId:
                 <Link to={`/app/engineering/designs/${d.id}`}>Design {d.number}, revision {d.revision}</Link>
                 <span className={`pill ${designPill(d.status)}`}>{d.status_label}</span>
                 <span className="meta">
-                  {kwp(d.dc_kwp)} DC, {Number(d.ac_kw).toLocaleString("en-IN")} kW AC · {Number(d.annual_kwh).toLocaleString("en-IN")} kWh a year · materials and installation {inrCompact(d.bom_total)}
+                  {kwp(d.dc_kwp)} DC, {Number(d.ac_kw).toLocaleString("en-IN")} kW AC · {Number(d.annual_kwh).toLocaleString("en-IN")} kWh a year{d.bom_total != null && <> · materials and installation {inrCompact(d.bom_total)}</>}
                 </span>
               </li>
             ))}

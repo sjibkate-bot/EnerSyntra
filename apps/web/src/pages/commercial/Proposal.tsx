@@ -1,5 +1,5 @@
 import { useEffect } from "react";
-import { Navigate, useParams } from "react-router-dom";
+import { Link, Navigate, useParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { api, session } from "../../lib/api";
 import { Quote } from "../../lib/commercial";
@@ -28,8 +28,10 @@ export default function Proposal() {
   return (
     <div className="proposal-wrap">
       <div className="proposal-bar no-print">
-        <span>{draft ? "Preview only: this revision is not approved, so it must not be sent." : "Use Print, then Save as PDF, to send it."}</span>
-        <button className="btn btn-primary" onClick={() => window.print()}>Print or save as PDF</button>
+        <Link className="btn btn-ghost" to={`/app/commercial/quotes/${x.id}`}>Back to the quotation</Link>
+        <span className="proposal-hint">{draft ? "Preview only: this revision is not approved, so it must not be sent."
+          : "This is what the customer sees. To send it, choose Print, then Save as PDF as the printer."}</span>
+        <button className="btn btn-primary" onClick={() => window.print()} disabled={draft} title={draft ? "Approve the quotation first" : undefined}>Print or save as PDF</button>
       </div>
       <article className="proposal">
         {draft && <div className="proposal-draft" aria-hidden="true">Draft</div>}
