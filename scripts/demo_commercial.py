@@ -58,3 +58,23 @@ def seed_commercial(s: Session, tid: Any) -> None:
     api.approve(r2["id"], api.NoteIn(note="Module price can drop about 2% on the next order with Suryadeep; costs hold."),
                 user=meera, s=s)
     api.approve(r2["id"], api.NoteIn(note="10.5% is acceptable with 10% advance; cash flow stays positive."), user=amit, s=s)
+
+
+def seed_branding(s: Session, by: str = "demo@iniksa.com") -> None:
+    """Letterhead for printed documents. All details are fictional."""
+    from pathlib import Path
+
+    from enersynvra.platform import branding, tenant_config
+
+    branding.save(s, branding.clean({
+        "colour": "#007a32",
+        "address": "Office 402, Sai Radhe Complex\nRaja Bahadur Mill Road, Sangamvadi\nPune, Maharashtra 411001",
+        "phone": "+91 20 4000 1234", "email": "projects@iniksa-demo.in", "website": "www.iniksa-demo.in",
+        "pan": "AAGCI5501N", "cin": "U40106PN2021PTC123456",
+        "bank_account_name": "Iniksa Demo EPC Pvt Ltd", "bank_name": "HDFC Bank", "bank_account_number": "50200012345678",
+        "bank_ifsc": "HDFC0001234", "bank_branch": "Pune Camp",
+        "signatory_name": "Suresh Joshi", "signatory_title": "Director",
+        "footer": "Subject to Pune jurisdiction. This is a computer-generated document.",
+    }), by)
+    logo = Path(__file__).with_name("assets") / "demo-logo.png"
+    tenant_config.put(s, branding.LOGO_KEY, branding.logo_from_bytes(logo.read_bytes()), by)

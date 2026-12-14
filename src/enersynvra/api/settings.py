@@ -14,7 +14,7 @@ from decimal import Decimal
 from typing import Any, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
@@ -24,7 +24,7 @@ from ..commercial import policy as quote_policy
 from ..commercial import pricing
 from ..commercial import visibility
 from ..engineering import checklist as survey_checklist
-from ..platform import approval_store, approvals
+from ..platform import approval_store, approvals, branding
 from ..crm import pipeline, setup
 from ..platform import tenant_config
 from ..platform import roles as catalog
@@ -723,3 +723,54 @@ def put_checklist(body: ChecklistIn, admin: Principal = Depends(require_admin), 
         tenant_config.put(s, survey_checklist.KEY, points, admin.email)
         _audit(s, admin, "engineering", "Survey checklist", "; ".join(changes))
     return {"points": points}
+
+
+# ---- branding: one letterhead for every printed document --------------------------------------------
+
+def _shown(key: str, value: str) -> str:
+    """How a branding value appears in the change history; bank account numbers are masked."""
+    if not value:
+        return "blank"
+    return f"ending {value[-4:]}" if key == "bank_account_number" else value.replace("\n", ", ")
+
+
+@router.get("/branding")
+def get_branding(_: Principal = Depends(require_admin), s: Session = Depends(tenant_db)) -> dict[str, Any]:
+    return branding.letterhead(s)
+
+
+@router.put("/branding")
+def put_branding(body: dict[str, Any], admin: Principal = Depends(require_admin), s: Session = Depends(tenant_db)) -> dict[str, Any]:
+    before = branding.load(s)
+    try:
+        after = branding.clean(body)
+    except branding.BrandingError as err:
+        raise HTTPException(422, str(err)) from None
+    changes = []
+    for k, label in branding.LABELS.items():
+        old, new = getattr(before, k), getattr(after, k)
+        if old != new:
+            changes.append(f"{label}: {_shown(k, old)} to {_shown(k, new)}")
+    if changes:
+        branding.save(s, after, admin.email)
+        _audit(s, admin, "company", "Branding", "; ".join(changes))
+    return branding.letterhead(s)
+
+
+@router.post("/branding/logo")
+async def upload_logo(file: UploadFile = File(...), admin: Principal = Depends(require_admin), s: Session = Depends(tenant_db)) -> dict[str, Any]:
+    data = await file.read(branding.MAX_LOGO + 1)
+    try:
+        logo = branding.logo_from_bytes(data)
+    except branding.BrandingError as err:
+        raise HTTPException(422, str(err)) from None
+    tenant_config.put(s, branding.LOGO_KEY, logo, admin.email)
+    _audit(s, admin, "company", "Branding", f"Logo changed ({file.filename or 'image'}, {len(data) // 1024} KB)")
+    return branding.letterhead(s)
+
+
+@router.delete("/branding/logo")
+def remove_logo(admin: Principal = Depends(require_admin), s: Session = Depends(tenant_db)) -> dict[str, Any]:
+    tenant_config.put(s, branding.LOGO_KEY, None, admin.email)
+    _audit(s, admin, "company", "Branding", "Logo removed")
+    return branding.letterhead(s)

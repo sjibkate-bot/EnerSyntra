@@ -809,10 +809,10 @@ table.terms td input:not(.num-in) { width: 100%; height: 32px; padding: 0 8px; }
 .proposal-bar { max-width: 210mm; margin: 0 auto 16px; display: flex; justify-content: space-between; align-items: center; gap: 12px; font-size: var(--t-s); color: var(--slate); flex-wrap: wrap; }
 .proposal-loading { padding: 40px; text-align: center; color: var(--slate); }
 .proposal { position: relative; max-width: 210mm; margin: 0 auto; background: #fff; padding: 18mm 16mm; color: #1b2430; box-shadow: 0 1px 3px rgba(0,0,0,.12); font-size: 10.5pt; line-height: 1.5; overflow: hidden; }
-.proposal h1 { font-size: 17pt; line-height: 1.25; margin: 10px 0 0; color: var(--navy); }
-.proposal h2 { font-size: 11pt; margin: 22px 0 8px; color: var(--navy); border-bottom: 2px solid var(--canopy); padding-bottom: 4px; }
+.proposal h1 { font-size: 17pt; line-height: 1.25; margin: 10px 0 0; color: #1b2430; }
+.proposal h2 { font-size: 11pt; margin: 22px 0 8px; color: var(--doc-accent, var(--canopy)); border-bottom: 2px solid var(--doc-accent, var(--canopy)); padding-bottom: 4px; }
 .pp-head { display: flex; justify-content: space-between; gap: 24px; padding-bottom: 14px; border-bottom: 1px solid #d5dbd5; }
-.pp-company { font-size: 15pt; font-weight: 700; color: var(--canopy); }
+.pp-company { font-size: 15pt; font-weight: 700; color: var(--doc-accent, var(--canopy)); }
 .pp-small { font-size: 9pt; color: #5b6573; }
 .pp-ref { margin: 0; display: grid; gap: 2px; font-size: 9.5pt; text-align: right; }
 .pp-ref div { display: flex; gap: 10px; justify-content: flex-end; }
@@ -822,14 +822,14 @@ table.terms td input:not(.num-in) { width: 100%; height: 32px; padding: 0 8px; }
 .pp-customer { font-size: 13pt; font-weight: 700; }
 .pp-figures { display: grid; grid-template-columns: repeat(5, 1fr); gap: 1px; background: #d5dbd5; border: 1px solid #d5dbd5; margin: 16px 0 4px; }
 .pp-figures div { background: #f6f9f6; padding: 10px; font-size: 8.5pt; color: #5b6573; }
-.pp-figures span { display: block; font-size: 12pt; font-weight: 700; color: var(--navy); font-variant-numeric: tabular-nums; margin-bottom: 2px; }
+.pp-figures span { display: block; font-size: 12pt; font-weight: 700; color: var(--doc-accent, var(--navy)); font-variant-numeric: tabular-nums; margin-bottom: 2px; }
 .pp-table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
 .pp-table th { text-align: left; font-size: 9pt; color: #5b6573; font-weight: 600; border-bottom: 1px solid #c9d0c9; padding: 6px 4px; }
 .pp-table td { padding: 6px 4px; border-bottom: 1px solid #edf0ed; }
 .pp-table .r { text-align: right; }
 .pp-table tfoot td { border-bottom: 0; padding-top: 4px; }
 .pp-table tfoot tr:first-child td { border-top: 1px solid #c9d0c9; padding-top: 8px; }
-.pp-grand td { font-weight: 700; font-size: 11.5pt; border-top: 2px solid var(--navy) !important; }
+.pp-grand td { font-weight: 700; font-size: 11.5pt; border-top: 2px solid var(--doc-accent, var(--navy)) !important; }
 .pp-terms { white-space: pre-wrap; margin: 0; font-size: 9.5pt; }
 .pp-sign { display: grid; grid-template-columns: 1fr 1fr; gap: 32px; margin-top: 36px; font-size: 9pt; color: #5b6573; }
 .pp-line { border-bottom: 1px solid #1b2430; height: 40px; margin-bottom: 6px; }
@@ -916,3 +916,53 @@ table.visibility td:not(:first-child), table.visibility th:not(:first-child) { t
 table.visibility th:not(:first-child) .sub { max-width: 200px; margin: 0 auto; }
 table.visibility th .sub, table.rules td .sub { display: block; font-size: var(--t-xs); color: var(--slate); font-weight: 400; margin-top: 2px; }
 table.checklist-edit td:nth-child(2) { width: 50%; } table.checklist-edit td input:not([type=checkbox]) { min-width: 340px; }
+
+/* ---- Shared letterhead ---- */
+.proposal { border-top: 5px solid var(--doc-accent, var(--canopy)); }
+.pp-from { min-width: 0; }
+.pp-logo { display: block; max-height: 56px; max-width: 240px; object-fit: contain; margin-bottom: 6px; }
+.pp-line-text { display: block; }
+.pp-foot { margin-top: 18px; padding-top: 8px; border-top: 1px solid #d5dbd5; font-size: 8.5pt; color: #5b6573; text-align: center; }
+.pp-bank { display: grid; gap: 1px; font-size: 9pt; padding: 8px 10px; background: #f6f9f6; border: 1px solid #d5dbd5; margin-top: 12px; }
+.pp-sign .pp-line-text { margin-top: 2px; }
+/* ---- Branding settings ---- */
+.brand-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 520px); gap: 20px; align-items: start; }
+.brand-preview { position: sticky; top: 16px; }
+.brand-preview-label { font-size: var(--t-xs); color: var(--slate); margin-bottom: 8px; }
+.brand-sheet { padding: 24px 22px; font-size: 9pt; box-shadow: 0 1px 4px rgba(0, 0, 0, .12); }
+.brand-sheet .pp-ref { font-size: 8.5pt; }
+.brand-logo-row { display: grid; grid-template-columns: 200px 1fr; gap: 16px; align-items: start; }
+.brand-logo-box { height: 80px; border: 1px dashed var(--line-strong); border-radius: var(--radius-s); display: grid; place-items: center; padding: 8px; background: #fff; text-align: center; font-size: var(--t-xs); }
+.brand-logo-box img { max-width: 100%; max-height: 64px; object-fit: contain; }
+.brand-logo-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.brand-logo-actions .field-hint { flex-basis: 100%; }
+.brand-colour { grid-column: 1 / -1; max-width: 340px; }
+.brand-colour input[type=color] { width: 44px; height: 40px; padding: 2px; flex: none; }
+@media (max-width: 1100px) { .brand-layout { grid-template-columns: 1fr; } .brand-preview { position: static; } }
+@media (max-width: 640px) { .brand-logo-row { grid-template-columns: 1fr; } }
+.pp-head { align-items: flex-start; }
+.pp-ref { flex: none; }
+.pp-ref dd { white-space: nowrap; }
+@media print {
+  .pp-title { padding: 10px 0 2px; }
+  .pp-figures { margin: 10px 0 2px; }
+  .pp-figures div { padding: 7px 10px; }
+  .proposal h1 { font-size: 15pt; margin-top: 6px; }
+  .pp-foot { margin-top: 10px; }
+}
+@media print {
+  .proposal { padding: 10mm 13mm; font-size: 9.5pt; line-height: 1.4; }
+  .proposal h2 { margin: 10px 0 4px; }
+  .pp-table td { padding: 3px 4px; }
+  .pp-table th { padding: 4px; }
+  .pp-sign { margin-top: 14px; }
+  .pp-line { height: 26px; }
+}
+@media print {
+  html, body, #root { background: #fff !important; }
+  .proposal-wrap { min-height: 0; }
+  .proposal { border-top-width: 4px; padding-top: 8mm; padding-bottom: 6mm; }
+  .pp-head { padding-bottom: 8px; }
+  .pp-terms { font-size: 9pt; }
+  .pp-foot { margin-top: 6px; padding-top: 5px; }
+}

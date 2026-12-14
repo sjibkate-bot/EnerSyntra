@@ -1,5 +1,6 @@
 import { useEffect } from "react";
-import { Link, Navigate, useParams } from "react-router-dom";
+import { Navigate, useParams } from "react-router-dom";
+import { DocFooter, DocHeader, DocumentPage, useLetterhead } from "../../components/Letterhead";
 import { useQuery } from "@tanstack/react-query";
 import { api, session } from "../../lib/api";
 import { Quote } from "../../lib/commercial";
@@ -10,42 +11,30 @@ export default function Proposal() {
   const { id = "" } = useParams();
   const signedIn = !!session.user();
   const q = useQuery({ queryKey: ["com", "quote", id], queryFn: () => api<Quote>(`/api/commercial/quotes/${id}`), enabled: signedIn });
+  const brand = useLetterhead();
   useEffect(() => {
     if (q.data) document.title = `${q.data.number}-R${q.data.revision} ${q.data.customer} proposal`;
   }, [q.data]);
   if (!signedIn) return <Navigate to="/login" replace />;
-  if (q.isLoading) return <p className="proposal-loading">Preparing the proposal…</p>;
+  if (q.isLoading || brand.isLoading) return <p className="proposal-loading">Preparing the proposal…</p>;
+  if (!brand.data) return <p className="proposal-loading">The company letterhead could not be loaded. Reload the page.</p>;
   if (q.error || !q.data) return <p className="proposal-loading">{(q.error as Error)?.message ?? "Quotation not found."}</p>;
   const x = q.data;
   const t = x.totals;
   const draft = x.status !== "approved";
   const issued = x.approved_at ?? x.updated_at;
   // Place of supply from the first two digits of each GSTIN: same state = CGST + SGST, otherwise IGST.
-  const ours = x.company.gstin?.slice(0, 2), theirs = x.gstin?.slice(0, 2);
+  const ours = (brand.data.gstin || x.company.gstin)?.slice(0, 2), theirs = x.gstin?.slice(0, 2);
   const split = ours && theirs ? (ours === theirs ? "intra" : "inter") : null;
   const half = (Number(t.gst) / 2).toFixed(2), halfRate = Number(t.gst_rate) / 2;
 
   return (
-    <div className="proposal-wrap">
-      <div className="proposal-bar no-print">
-        <Link className="btn btn-ghost" to={`/app/commercial/quotes/${x.id}`}>Back to the quotation</Link>
-        <span className="proposal-hint">{draft ? "Preview only: this revision is not approved, so it must not be sent."
-          : "This is what the customer sees. To send it, choose Print, then Save as PDF as the printer."}</span>
-        <button className="btn btn-primary" onClick={() => window.print()} disabled={draft} title={draft ? "Approve the quotation first" : undefined}>Print or save as PDF</button>
-      </div>
-      <article className="proposal">
+    <DocumentPage brand={brand.data} back={`/app/commercial/quotes/${x.id}`} backLabel="Back to the quotation"
+                  hint={draft ? "Preview only: this revision is not approved, so it must not be sent."
+                    : "This is what the customer sees. To send it, choose Print, then Save as PDF as the printer."}
+                  canPrint={!draft} printBlockedReason="Approve the quotation first">
         {draft && <div className="proposal-draft" aria-hidden="true">Draft</div>}
-        <header className="pp-head">
-          <div>
-            <div className="pp-company">{x.company.name}</div>
-            <div className="pp-small">{x.company.legal_name}{x.company.gstin && <> · GSTIN {x.company.gstin}</>} · {x.company.state}</div>
-          </div>
-          <dl className="pp-ref">
-            <div><dt>Quotation</dt><dd>{x.number} rev. {x.revision}</dd></div>
-            <div><dt>Date</dt><dd>{date(issued)}</dd></div>
-            <div><dt>Valid until</dt><dd>{date(x.valid_until)}</dd></div>
-          </dl>
-        </header>
+        <DocHeader brand={brand.data} refs={[["Quotation", `${x.number} rev. ${x.revision}`], ["Date", date(issued)], ["Valid until", date(x.valid_until)]]} />
 
         <section className="pp-title">
           <div className="pp-small">Prepared for</div>
@@ -103,11 +92,7 @@ export default function Proposal() {
           Actual generation depends on weather and site conditions.
         </p>
 
-        <section className="pp-sign">
-          <div><div className="pp-line" />For {x.company.name}</div>
-          <div><div className="pp-line" />Accepted for {x.customer}: name, signature and date</div>
-        </section>
-      </article>
-    </div>
+        <DocFooter brand={brand.data} counterparty={x.customer} />
+    </DocumentPage>
   );
 }

@@ -21,6 +21,7 @@ One platform, from lead generation to lifetime energy asset management.
 | Approval chain: duties (Purchase head, Finance head, CEO) with stand-ins; configurable rules; steps in order, each a different person; approvals inbox; business-rule changes take effect only after the CEO approves | `src/enersynvra/platform/approvals.py`, `src/enersynvra/api/approvals.py`, `apps/web/src/pages/Approvals.tsx` | Built, 13 tests |
 | Configurable survey checklist (reword, add, reorder, switch off; required, N/A, note on No); each survey keeps the checklist it was scheduled with | `src/enersynvra/engineering/checklist.py` | Built, 4 tests |
 | Cost and margin visibility per role (costs and margins / margin only / prices only), masked on the server; approvers always see all | `src/enersynvra/commercial/visibility.py` | Built, 2 tests |
+| Branding: logo, colour (checked readable on white), address, PAN/CIN, bank, signatory, footer; one shared letterhead for every printed document | `src/enersynvra/platform/branding.py`, `apps/web/src/components/Letterhead.tsx` | Built, 5 tests |
 | Procurement, asset lifecycle screens | `apps/web` placeholders | Planned (see build plan) |
 
 ## Run everything in Docker

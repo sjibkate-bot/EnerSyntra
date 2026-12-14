@@ -11,7 +11,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from ..platform import db
-from ..platform import roles, tenant_config
+from ..platform import branding, roles, tenant_config
 from ..platform.access import LEVEL_LABELS, MODULES, allows
 from ..platform.auth import Principal, hash_password, issue_token, verify_password
 from .deps import UserContext, current_user, load_context, require_access, signed_in, tenant_db, user_context
@@ -209,3 +209,9 @@ def dashboard(user: Principal = Depends(signed_in), ctx: UserContext = Depends(u
         "recent_journals": recent if see["finance"] else [],
         "ledger_balanced": sum(tb.values(), Decimal(0)) == 0 if see["finance"] else None,
     }
+
+
+@router.get("/branding")
+def letterhead(_: Principal = Depends(signed_in), s: Session = Depends(tenant_db)) -> dict[str, Any]:
+    """The letterhead for printed documents; any signed-in user can print."""
+    return branding.letterhead(s)
