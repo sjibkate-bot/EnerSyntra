@@ -16,7 +16,8 @@ pytestmark = pytest.mark.skipif(not POSTGRES, reason="PostgreSQL not reachable")
 
 
 def body(q, **kw):
-    b = {k: q[k] for k in ("lines", "gst_rate", "payment_terms", "tariff_per_kwh", "valid_until", "customer_note", "internal_note")}
+    b = {k: q[k] for k in ("lines", "gst_rate", "payment_terms", "tariff_per_kwh", "valid_until", "customer_note", "internal_note",
+                           "bill_to", "ship_to", "freight")}
     b.update(kw)
     return b
 
@@ -67,7 +68,10 @@ def test_quote_from_design_through_to_approval(client):
     assert client.post(f"/api/engineering/designs/{d['id']}/approve", headers=sneha).status_code == 200
 
     q = client.post("/api/commercial/quotes", headers=ananya, json={"design_id": d["id"]}).json()
-    assert q["status"] == "draft" and q["totals"]["margin_pct"] == "18.0" and not q["totals"]["below_floor"]
+    # Lines start at the 18% margin; freight included as a cost brings the real margin a little lower.
+    full = client.get(f"/api/commercial/quotes/{q['id']}", headers=sneha).json()
+    assert q["status"] == "draft" and q["freight"]["mode"] == "included" and q["freight"]["amount"] is None
+    assert Decimal(full["freight"]["amount"]) > 0 and Decimal("12") < Decimal(q["totals"]["margin_pct"]) < Decimal("18")
     assert client.post("/api/commercial/quotes", headers=ananya, json={"design_id": d["id"]}).status_code == 409
 
     # Design lines keep the design's quantity and cost whatever the screen sends; prices are the salesperson's.
@@ -236,3 +240,42 @@ def test_prices_only_users_keep_stored_costs_and_cannot_add_lines(client):
     assert bad.status_code == 422 and "can see costs" in bad.json()["detail"]
     r = client.put("/api/settings/quotations", headers=sneha, json={**base, "cost_visibility": {"sales": "margin"}}).json()
     client.post(f"/api/approvals/changes/{r['pending'][0]['id']}/approve", headers=suresh, json={})
+
+
+def test_bill_to_ship_to_place_of_supply_and_freight(client):
+    sneha, ananya = login(client, "demo@iniksa.com"), login(client, "sales@iniksa.com")
+    aravali = next(x for x in client.get("/api/commercial/quotes", headers=sneha).json() if x["customer"] == "Aravali Polymers")
+    q = client.get(f"/api/commercial/quotes/{aravali['id']}", headers=sneha).json()
+    if q["status"] != "draft":
+        open_rev = next((r for r in q["revisions"] if r["status"] == "draft"), None)
+        q = client.get(f"/api/commercial/quotes/{open_rev['id']}", headers=sneha).json() if open_rev else \
+            client.post(f"/api/commercial/quotes/{q['id']}/revise", headers=sneha).json()
+    assert q["bill_to"]["address"].startswith("4th Floor") and q["ship_to"]["address"].startswith("Plot E-112")
+    # Company in Maharashtra, site in Rajasthan: IGST.
+    assert q["place_of_supply"] == "Rajasthan" and q["supply_type"] == "inter" and "igst" in q["gst_split"]
+    # Site moved within Maharashtra (with the customer's Maharashtra GSTIN): CGST + SGST, split evenly.
+    ship = dict(q["ship_to"], same_as_bill_to=False, state="Maharashtra", gstin="27AAECA7731X1Z4", address="Chakan MIDC, Pune")
+    r = client.put(f"/api/commercial/quotes/{q['id']}", headers=sneha, json=body(q, ship_to=ship)).json()
+    assert r["supply_type"] == "intra" and Decimal(r["gst_split"]["cgst"]) + Decimal(r["gst_split"]["sgst"]) == Decimal(r["totals"]["gst"])
+    bad = client.put(f"/api/commercial/quotes/{q['id']}", headers=sneha, json=body(q, ship_to=dict(ship, state="Gujarat")))
+    assert bad.status_code == 422 and "registered in Maharashtra" in bad.json()["detail"]
+    # Freight as a separate line: priced on the proposal; at actuals: out of the totals.
+    cost_incl = Decimal(r["totals"]["cost"])
+    line = client.put(f"/api/commercial/quotes/{q['id']}", headers=sneha,
+                      json=body(r, freight=dict(r["freight"], mode="line", price="0")))
+    assert line.status_code == 422
+    line = client.put(f"/api/commercial/quotes/{q['id']}", headers=sneha, json=body(r, freight=dict(r["freight"], mode="line", price="210000"))).json()
+    assert any(g["label"] == "Delivery and freight to site" and Decimal(g["amount"]) == 210000 for g in line["proposal_groups"])
+    act = client.put(f"/api/commercial/quotes/{q['id']}", headers=sneha, json=body(line, freight=dict(line["freight"], mode="actuals"))).json()
+    assert Decimal(act["totals"]["cost"]) == cost_incl - Decimal(r["freight"]["amount"])
+    assert all(ln["source"] != "freight" for ln in act["lines"])
+    # Sales cannot see the freight cost, and saving keeps it.
+    s_view = client.get(f"/api/commercial/quotes/{q['id']}", headers=ananya).json()
+    assert s_view["freight"]["amount"] is None
+    client.put(f"/api/commercial/quotes/{q['id']}", headers=ananya, json=body(s_view, freight=dict(s_view["freight"], mode="included")))
+    after = client.get(f"/api/commercial/quotes/{q['id']}", headers=sneha).json()
+    assert after["freight"]["amount"] == r["freight"]["amount"] and after["freight"]["mode"] == "included"
+    # Addresses are needed before finalising.
+    blank = client.put(f"/api/commercial/quotes/{q['id']}", headers=sneha, json=body(after, bill_to=dict(after["bill_to"], address=""))).json()
+    fin = client.post(f"/api/commercial/quotes/{blank['id']}/finalise", headers=sneha)
+    assert fin.status_code == 422 and fin.json()["detail"]["missing"] == ["Bill to address"]

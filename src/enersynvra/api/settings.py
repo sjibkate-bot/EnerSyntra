@@ -542,6 +542,8 @@ class QuotePolicyIn(BaseModel):
     customer_note: str = Field(default="", max_length=3000)
     approval_rules: list[dict[str, Any]] = Field(min_length=1)
     cost_visibility: dict[str, str] = {}
+    freight_mode: str = "included"
+    freight_rate_per_kwp: str = "0"
 
 
 def _visibility(s: Session, p: Any) -> list[dict[str, Any]]:
@@ -554,7 +556,9 @@ def _policy_json(s: Session, p: Any) -> dict[str, Any]:
     return {**asdict(p), "approval_rules": approvals.rules_json(p.rules), "gst_rates": [pricing.plain(x) for x in pricing.GST_RATES],
             "duties": [{"key": k, "label": v} for k, v in approvals.DUTIES.items()],
             "pending": approval_store.pending(s, "quotations"), "ceo": _ceo_name(s),
-            "visibility": _visibility(s, p), "visibility_levels": [{"key": k, "label": v} for k, v in visibility.LEVELS.items()]}
+            "visibility": _visibility(s, p), "visibility_levels": [{"key": k, "label": v} for k, v in visibility.LEVELS.items()],
+            "freight_modes": [{"key": "included", "label": "Included in prices"}, {"key": "line", "label": "Separate line on the proposal"},
+                              {"key": "actuals", "label": "At actuals, invoiced on delivery"}]}
 
 
 def _ceo_name(s: Session) -> str | None:
@@ -588,13 +592,20 @@ def put_quote_policy(body: QuotePolicyIn, admin: Principal = Depends(require_adm
         if any(v not in visibility.LEVELS for v in cv.values()):
             raise pricing.PricingError("Choose what each role sees from the list.")
         cv = {**{k: x["level"] for x in _visibility(s, before) for k in [x["role"]]}, **cv}
+        if body.freight_mode not in ("included", "line", "actuals"):
+            raise pricing.PricingError("Choose how delivery and freight are charged by default.")
+        rate = pricing.d(body.freight_rate_per_kwp or "0")
+        if rate < 0:
+            raise pricing.PricingError("The freight rate cannot be negative.")
     except (pricing.PricingError, approvals.ApprovalError) as err:
         raise HTTPException(422, str(err)) from None
     after = quote_policy.Policy(pricing.plain(floor), pricing.plain(start), pricing.plain(gst), body.validity_days,
                                 str(pricing.d(body.tariff_per_kwh).quantize(Decimal("0.01"))), terms, body.customer_note.strip(),
-                                [{k: v for k, v in r.items() if k != "describe"} for r in approvals.rules_json(rules)], cv)
+                                [{k: v for k, v in r.items() if k != "describe"} for r in approvals.rules_json(rules)], cv,
+                                body.freight_mode, pricing.plain(rate))
     changes = []
-    labels = {"default_margin_pct": "Starting margin", "gst_rate": "Default GST rate",
+    labels = {"default_margin_pct": "Starting margin", "gst_rate": "Default GST rate", "freight_mode": "Freight charged",
+              "freight_rate_per_kwp": "Freight estimate (₹ per kWp)",
               "validity_days": "Quotation validity (days)", "tariff_per_kwh": "Typical tariff (₹/kWh)"}
     for k, label in labels.items():
         if str(getattr(before, k)) != str(getattr(after, k)):

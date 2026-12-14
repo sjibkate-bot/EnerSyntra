@@ -53,6 +53,8 @@ def mask_quote(q: dict[str, Any], lvl: str) -> dict[str, Any]:
     if lvl == "prices":
         q["margin_pct"] = None
         q["below_floor"] = None
+    if q.get("freight"):
+        q["freight"] = {**q["freight"], "amount": None}
     return q
 
 

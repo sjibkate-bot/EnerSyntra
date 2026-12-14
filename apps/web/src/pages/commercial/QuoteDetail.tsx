@@ -6,12 +6,12 @@ import { Dialog } from "../../components/Dialog";
 import { ApiError, api } from "../../lib/api";
 import { useCan } from "../../lib/access";
 import { CATEGORY_LABEL } from "../../lib/engineering";
-import { Quote, QuoteLine, QuoteTotals, Term, quoteBody, quotePill, useCommercialSetup } from "../../lib/commercial";
+import { Address, CommercialSetup, Freight, FreightMode, Quote, QuoteLine, QuoteTotals, Term, quoteBody, quotePill, useCommercialSetup } from "../../lib/commercial";
 import { ago, date, inr, inrCompact, kwp } from "../../lib/format";
 import { LoadError, Loading } from "../Dashboard";
 
-type Draft = Pick<Quote, "lines" | "gst_rate" | "payment_terms" | "tariff_per_kwh" | "valid_until" | "customer_note" | "internal_note">;
-type Live = { lines: QuoteLine[]; totals: QuoteTotals; savings: Quote["savings"]; needed: string[] };
+type Draft = Pick<Quote, "lines" | "gst_rate" | "payment_terms" | "tariff_per_kwh" | "valid_until" | "customer_note" | "internal_note" | "bill_to" | "ship_to" | "freight">;
+type Live = { lines: QuoteLine[]; totals: QuoteTotals; savings: Quote["savings"]; needed: string[]; freight: Freight };
 
 export default function QuoteDetail() {
   const { id = "" } = useParams();
@@ -31,8 +31,8 @@ export default function QuoteDetail() {
 
   useEffect(() => {
     if (q.data && !dirty) {
-      const { lines, gst_rate, payment_terms, tariff_per_kwh, valid_until, customer_note, internal_note } = q.data;
-      setDraft(structuredClone({ lines, gst_rate, payment_terms, tariff_per_kwh, valid_until, customer_note, internal_note }));
+      const { lines, gst_rate, payment_terms, tariff_per_kwh, valid_until, customer_note, internal_note, bill_to, ship_to, freight } = q.data;
+      setDraft(structuredClone({ lines, gst_rate, payment_terms, tariff_per_kwh, valid_until, customer_note, internal_note, bill_to, ship_to, freight }));
       setLive(null);
     }
   }, [q.data, dirty]);
@@ -94,6 +94,7 @@ export default function QuoteDetail() {
   const seesCost = vis === "full";
   const seesMargin = vis !== "prices";
   const neededNow = live?.needed ?? ap.needed.map((n) => n.label);
+  const freightLine = lines.find((l) => l.source === "freight");
   const termsTotal = draft.payment_terms.reduce((a, t) => a + (Number(t.percent) || 0), 0);
   const marginPct = Number(totals.margin_pct ?? 0);
   const floor = Number(totals.floor_pct);
@@ -205,7 +206,8 @@ export default function QuoteDetail() {
                 <thead><tr><th>Item</th><th className="r">Quantity</th>{seesMargin && <th className="r">Unit cost</th>}<th className="r">Unit price</th><th className="r">Amount</th>{seesCost && <th className="r">Margin</th>}{editable && <th aria-label="Remove" />}</tr></thead>
                 <tbody>
                   {draft.lines.map((ln, i) => {
-                    const calc = lines[i];
+                    if (ln.source === "freight") return null;
+                    const calc = lines.find((c) => c.source === ln.source && c.code === ln.code && c.name === ln.name);
                     const loss = seesCost && calc && calc.cost != null && Number(calc.price) < Number(calc.cost);
                     const added = ln.source === "added";
                     return (
@@ -243,6 +245,17 @@ export default function QuoteDetail() {
                       </tr>
                     );
                   })}
+                  {freightLine && (
+                    <tr>
+                      <td>{freightLine.name}<span className="sub">{draft.freight.mode === "included" ? "A cost only: included in the prices above" : "Set under Delivery and freight"}</span></td>
+                      <td className="r nowrap">1 <span className="muted">lot</span></td>
+                      {seesMargin && <td className="r nowrap">{freightLine.unit_cost != null ? inr(freightLine.unit_cost) : <span className="muted">–</span>}</td>}
+                      <td className="r nowrap">{draft.freight.mode === "included" ? <span className="muted">Included</span> : inr(freightLine.unit_price)}</td>
+                      <td className="r nowrap">{draft.freight.mode === "included" ? "–" : inr(freightLine.price ?? "0")}</td>
+                      {seesCost && <td className="r nowrap">{freightLine.margin_pct != null && draft.freight.mode !== "included" ? `${freightLine.margin_pct}%` : "–"}</td>}
+                      {editable && <td />}
+                    </tr>
+                  )}
                 </tbody>
                 <tfoot>
                   <tr><td colSpan={seesMargin ? 4 : 3}>Price before GST</td><td className="r nowrap">{inr(totals.price)}</td>{seesCost && <td className="r">{totals.margin_pct}%</td>}{editable && <td />}</tr>
@@ -257,6 +270,10 @@ export default function QuoteDetail() {
               </p>
             </div>
           </section>
+
+          <AddressPanel draft={draft} quote={x} setup={st} editable={editable} onChange={(fn) => edit(fn)} />
+          <FreightPanel freight={draft.freight} saved={live?.freight ?? x.freight} setup={st} editable={editable} seesCost={seesCost}
+                        onChange={(f) => edit((d) => { d.freight = f; })} />
 
           <section className="panel" aria-labelledby="qt-terms">
             <div className="panel-head"><h2 id="qt-terms">Payment milestones</h2><span className={`aside${termsTotal !== 100 ? " bad-text" : ""}`}>{termsTotal}% of 100%</span></div>
@@ -423,5 +440,110 @@ function DecisionDialog({ kind, quote, step, onClose, onDone }: { kind: "approve
         </div>
       </form>
     </Dialog>
+  );
+}
+
+
+function AddressBlock({ title, a, states, editable, onChange }: { title: string; a: Address; states: string[]; editable: boolean; onChange: (a: Address) => void }) {
+  if (!editable) {
+    return (
+      <div className="addr">
+        <div className="addr-title">{title}</div>
+        <strong>{a.name}</strong>
+        {a.address.split("\n").map((l) => <span key={l}>{l}</span>)}
+        <span className="muted">{a.state}{a.gstin && ` · GSTIN ${a.gstin}`}</span>
+        {a.contact && <span className="muted">Contact: {a.contact}</span>}
+      </div>
+    );
+  }
+  const set = (k: keyof Address, v: string) => onChange({ ...a, [k]: v });
+  return (
+    <div className="addr">
+      <div className="addr-title">{title}</div>
+      <label className="field"><span className="field-label">Name</span><input value={a.name} onChange={(e) => set("name", e.target.value)} /></label>
+      <label className="field"><span className="field-label">Address<span className="req" aria-label="required"> *</span></span>
+        <textarea className="full" rows={3} value={a.address} onChange={(e) => set("address", e.target.value)} /></label>
+      <div className="form-grid">
+        <label className="field"><span className="field-label">State</span>
+          <select value={a.state} onChange={(e) => set("state", e.target.value)}>{states.map((s) => <option key={s}>{s}</option>)}</select></label>
+        <label className="field"><span className="field-label">GSTIN</span><input value={a.gstin} placeholder="Optional" onChange={(e) => set("gstin", e.target.value.toUpperCase())} /></label>
+      </div>
+    </div>
+  );
+}
+
+function AddressPanel({ draft, quote, setup, editable, onChange }: {
+  draft: Draft; quote: Quote; setup: CommercialSetup; editable: boolean; onChange: (fn: (d: Draft) => void) => void;
+}) {
+  const same = draft.ship_to.same_as_bill_to;
+  const place = same ? draft.bill_to.state : draft.ship_to.state;
+  return (
+    <section className="panel" aria-labelledby="qt-addr">
+      <div className="panel-head"><h2 id="qt-addr">Customer addresses</h2>
+        <span className="aside">Place of supply: {place}{quote.place_code && place === quote.place_of_supply ? ` (${quote.place_code})` : ""}</span></div>
+      <div className="panel-body">
+        <div className="addr-grid">
+          <AddressBlock title="Bill to" a={draft.bill_to} states={setup.states} editable={editable} onChange={(a) => onChange((d) => { d.bill_to = a; })} />
+          <div>
+            {editable && (
+              <label className="check-inline">
+                <input type="checkbox" checked={same} onChange={(e) => onChange((d) => { d.ship_to.same_as_bill_to = e.target.checked; })} />
+                Ship to the same address
+              </label>
+            )}
+            {same ? <div className="addr"><div className="addr-title">Ship to</div><span className="muted">Same as bill to</span></div>
+              : <AddressBlock title="Ship to (the installation site)" a={draft.ship_to} states={setup.states} editable={editable}
+                              onChange={(a) => onChange((d) => { d.ship_to = { ...d.ship_to, ...a }; })} />}
+          </div>
+        </div>
+        <p className="fine" style={{ marginTop: 10 }}>
+          GST follows the site: {quote.supply_type === "intra" ? "CGST and SGST" : "IGST"} on this quotation
+          {editable ? " (recalculated when you save)" : ""}. Have your CA confirm place of supply for unusual cases.
+          The billing address is remembered for this customer's next quotation and invoices.
+        </p>
+      </div>
+    </section>
+  );
+}
+
+function FreightPanel({ freight, saved, setup, editable, seesCost, onChange }: {
+  freight: Freight; saved: Freight; setup: CommercialSetup; editable: boolean; seesCost: boolean; onChange: (f: Freight) => void;
+}) {
+  const modes = Object.entries(setup.freight_modes) as [FreightMode, string][];
+  const help: Record<FreightMode, string> = {
+    included: "The customer sees one all-in price. The freight estimate counts as a cost, so the margin is real.",
+    line: "Shown on the proposal as its own line, at the price you set.",
+    actuals: "Not in the price. The proposal says freight is billed at actuals with the delivery milestone; the estimate stays internal.",
+  };
+  return (
+    <section className="panel" aria-labelledby="qt-fr">
+      <div className="panel-head"><h2 id="qt-fr">Delivery and freight</h2></div>
+      <div className="panel-body">
+        <div className="freight-modes" role="radiogroup" aria-label="How freight is charged">
+          {modes.map(([k, label]) => (
+            <label key={k} className={`freight-mode${freight.mode === k ? " on" : ""}`}>
+              <input type="radio" name="freight-mode" checked={freight.mode === k} disabled={!editable} onChange={() => onChange({ ...freight, mode: k })} />
+              <span><strong>{label}</strong><span className="sub">{help[k]}</span></span>
+            </label>
+          ))}
+        </div>
+        <div className="form-grid" style={{ marginTop: 12 }}>
+          {seesCost && (
+            <label className="field"><span className="field-label">Estimated freight cost (₹)</span>
+              <input inputMode="decimal" value={freight.amount ?? ""} disabled={!editable} onChange={(e) => onChange({ ...freight, amount: e.target.value })} />
+              <span className="field-hint">Started from the company's rate per kWp; change it if you have a transporter's quote.</span>
+            </label>
+          )}
+          {freight.mode === "line" && (
+            <label className="field"><span className="field-label">Price on the proposal (₹)<span className="req" aria-label="required"> *</span></span>
+              <input inputMode="decimal" value={freight.price} disabled={!editable} onChange={(e) => onChange({ ...freight, price: e.target.value })} />
+            </label>
+          )}
+          {freight.mode === "actuals" && saved.amount != null && Number(saved.amount) > 0 && (
+            <p className="fine">Estimate for the approver: {inr(saved.amount)}. It is not in the quoted price or the margin.</p>
+          )}
+        </div>
+      </div>
+    </section>
   );
 }

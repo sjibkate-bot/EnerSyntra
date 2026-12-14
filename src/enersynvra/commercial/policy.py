@@ -33,6 +33,8 @@ class Policy:
     customer_note: str = DEFAULT_NOTE
     approval_rules: list[dict[str, Any]] = field(default_factory=lambda: [dict(r) for r in approvals.DEFAULT_RULES])
     cost_visibility: dict[str, str] = field(default_factory=dict)       # role key: full, margin or prices
+    freight_mode: str = "included"          # included in prices, a separate line, or at actuals
+    freight_rate_per_kwp: str = "0"         # starting estimate of delivery cost per kWp; 0 until the company sets it
 
     @property
     def rules(self) -> list[approvals.Rule]:

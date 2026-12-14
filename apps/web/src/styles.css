@@ -966,3 +966,32 @@ table.checklist-edit td:nth-child(2) { width: 50%; } table.checklist-edit td inp
   .pp-terms { font-size: 9pt; }
   .pp-foot { margin-top: 6px; padding-top: 5px; }
 }
+/* ---- Addresses and freight on quotations ---- */
+.addr-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+.addr { display: grid; gap: 2px; font-size: var(--t-s); }
+.addr .field { margin-top: 6px; }
+.addr-title { font-size: var(--t-xs); font-weight: 700; color: var(--slate); margin-bottom: 4px; }
+.check-inline { display: inline-flex; gap: 8px; align-items: center; font-size: var(--t-s); margin-bottom: 10px; cursor: pointer; }
+.freight-modes { display: grid; gap: 8px; }
+.freight-mode { display: grid; grid-template-columns: 20px 1fr; gap: 8px; padding: 10px 12px; border: 1px solid var(--line-strong); border-radius: var(--radius-s); cursor: pointer; font-size: var(--t-s); }
+.freight-mode.on { border-color: var(--canopy); background: #f1f9f4; }
+.freight-mode .sub { display: block; color: var(--slate); font-size: var(--t-xs); margin-top: 2px; }
+@media (max-width: 760px) { .addr-grid { grid-template-columns: 1fr; } }
+.pp-parties { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; padding-top: 12px; }
+.pp-customer-s { font-size: 11pt; }
+.pp-muted { color: #5b6573; font-style: italic; }
+@media (max-width: 640px) { .pp-parties { grid-template-columns: 1fr; gap: 10px; } }
+@media print { .pp-parties { padding-top: 8px; } .pp-title { padding-top: 6px; } }
+@media print {
+  .pp-foot { position: fixed; bottom: 5mm; left: 13mm; right: 13mm; margin: 0; background: #fff; }
+  .proposal { padding-bottom: 14mm; }
+}
+@media print {
+  .pp-table td { padding: 2px 4px; }
+  .proposal h2 { margin: 8px 0 3px; padding-bottom: 2px; }
+  .pp-figures div { padding: 5px 8px; }
+  .pp-figures span { font-size: 11pt; }
+  .pp-sign { margin-top: 10px; gap: 24px; }
+  .pp-line { height: 22px; }
+  .pp-head { padding-bottom: 6px; }
+}

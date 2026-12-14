@@ -41,6 +41,12 @@ def seed_commercial(s: Session, tid: Any) -> None:
         {"duty": "finance_head", "user_id": ids["finance@iniksa.com"]},
         {"duty": "ceo", "user_id": ids["owner@iniksa.com"], "delegate_user_id": None},
     ], "demo@iniksa.com")
+    from enersynvra.commercial import policy as pol
+    p = pol.load(s)
+    p.freight_rate_per_kwp = "350"          # fictional demo estimate: truck freight and unloading per kWp
+    pol.save(s, p, "demo@iniksa.com")
+    s.execute(text("UPDATE parties SET billing_address = :a WHERE name = 'Aravali Polymers'"),
+              {"a": "4th Floor, Apex Tower, Tonk Road\nJaipur, Rajasthan 302018"})
     design = s.execute(text("SELECT d.id FROM designs d JOIN opportunities o ON o.id = d.opportunity_id "
                             "WHERE o.title = 'Rooftop with net metering' AND d.status = 'approved'")).scalar_one()
     q = api.start(api.StartIn(design_id=design), user=ananya, s=s)
@@ -51,7 +57,7 @@ def seed_commercial(s: Session, tid: Any) -> None:
     q = api.finalise(q["id"], user=ananya, s=s)               # 18% margin: approved straight away
 
     r2 = api.revise(q["id"], user=ananya, s=s)
-    r2 = api.save(r2["id"], _body(r2, apply_margin_pct="10.5", internal_note=(
+    r2 = api.save(r2["id"], _body(r2, apply_margin_pct="11.3", internal_note=(
         "Aravali has a competing offer about 8% lower. Matching it wins a 480 kWp reference plant in Bhiwadi, "
         "and they have a second plant in Neemrana coming up next year.")), user=ananya, s=s)
     api.finalise(r2["id"], user=ananya, s=s)                   # under the floor on a ₹2 Cr+ deal: Purchase, Finance, CEO

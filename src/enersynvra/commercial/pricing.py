@@ -19,7 +19,7 @@ GST_RATES = (Decimal("0"), Decimal("5"), Decimal("12"), Decimal("18"), Decimal("
 PROPOSAL_GROUPS = {
     "module": "Solar modules", "inverter": "Inverters", "structure": "Mounting structure",
     "cable": "Cables and balance of system", "bos": "Cables and balance of system", "battery": "Battery storage",
-    "service": "Installation, commissioning and approvals", "other": "Other",
+    "service": "Installation, commissioning and approvals", "freight": "Delivery and freight to site", "other": "Other",
 }
 
 
@@ -61,7 +61,7 @@ class Line:
     qty: Decimal
     unit_cost: Decimal
     unit_price: Decimal
-    source: str = "design"          # design (from the approved design) or added (by the salesperson)
+    source: str = "design"          # design (from the approved design), added (by the salesperson) or freight
 
     @property
     def cost(self) -> Decimal:
@@ -99,7 +99,7 @@ def totals(lines: list[Line], gst_rate: Decimal, floor_pct: Decimal) -> Totals:
     pct = (margin / price * 100).quantize(Decimal("0.1")) if price else Decimal("0")
     gst = (price * gst_rate / 100).quantize(PAISA)
     return Totals(cost, price, margin, pct, gst_rate, gst, price + gst, floor_pct, pct < floor_pct,
-                  [ln.name for ln in lines if ln.price < ln.cost])
+                  [ln.name for ln in lines if ln.price < ln.cost and ln.source != "freight"])
 
 
 def check_lines(lines: list[Line]) -> None:
@@ -136,6 +136,8 @@ def proposal_groups(lines: list[Line]) -> list[dict[str, str]]:
     order: list[str] = []
     sums: dict[str, Decimal] = {}
     for ln in lines:
+        if ln.source == "freight" and ln.price == 0:
+            continue                    # included in the other prices; the proposal says so in words
         g = PROPOSAL_GROUPS.get(ln.category, PROPOSAL_GROUPS["other"])
         if g not in sums:
             order.append(g)

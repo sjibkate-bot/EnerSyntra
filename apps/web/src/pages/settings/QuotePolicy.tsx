@@ -14,9 +14,11 @@ type Policy = {
   payment_terms: Term[]; customer_note: string; gst_rates: string[]; approval_rules: Rule[];
   duties: { key: string; label: string }[]; pending: PendingChange[]; ceo: string | null;
   visibility: { role: string; label: string; level: string }[]; visibility_levels: { key: string; label: string }[];
+  freight_mode: string; freight_rate_per_kwp: string; freight_modes: { key: string; label: string }[];
   result?: { status: "applied" | "pending" | "unchanged"; message: string };
 };
-const EDITABLE = ["default_margin_pct", "gst_rate", "validity_days", "tariff_per_kwh", "payment_terms", "customer_note", "approval_rules"] as const;
+const EDITABLE = ["default_margin_pct", "gst_rate", "validity_days", "tariff_per_kwh", "payment_terms", "customer_note", "approval_rules",
+  "freight_mode", "freight_rate_per_kwp"] as const;
 const pick = (p: Policy) => ({
   ...Object.fromEntries(EDITABLE.map((k) => [k, k === "approval_rules"
     ? p.approval_rules.map(({ name, below_margin_pct, above_value_inr, below_cost, steps }) => ({ name, below_margin_pct, above_value_inr, below_cost, steps }))
@@ -160,6 +162,16 @@ export default function QuotePolicy() {
               </label>
               <label className="field"><span className="field-label">Valid for (days)</span>
                 <input inputMode="numeric" value={f.validity_days} onChange={(e) => edit((d) => { d.validity_days = Number(e.target.value) || 0; })} />
+              </label>
+              <label className="field"><span className="field-label">Freight, by default</span>
+                <select value={f.freight_mode} disabled={!!pending} onChange={(e) => edit((d) => { d.freight_mode = e.target.value; })}>
+                  {f.freight_modes.map((m) => <option key={m.key} value={m.key}>{m.label}</option>)}
+                </select>
+                <span className="field-hint">Salespeople can change it on each quotation.</span>
+              </label>
+              <label className="field"><span className="field-label">Freight estimate (₹ per kWp)</span>
+                <input inputMode="decimal" value={f.freight_rate_per_kwp} disabled={!!pending} onChange={(e) => edit((d) => { d.freight_rate_per_kwp = e.target.value; })} />
+                <span className="field-hint">{Number(f.freight_rate_per_kwp) > 0 ? `About ₹${(Number(f.freight_rate_per_kwp) * 500 / 100000).toFixed(2)} L for a 500 kWp plant.` : "Set it from your recent transporter bills; 0 means no freight is counted."}</span>
               </label>
               <label className="field"><span className="field-label">Typical tariff (₹ per kWh)</span>
                 <input inputMode="decimal" value={f.tariff_per_kwh} onChange={(e) => edit((d) => { d.tariff_per_kwh = e.target.value; })} />

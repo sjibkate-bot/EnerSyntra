@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import re
 from decimal import Decimal
 from typing import Any
 from uuid import UUID
@@ -25,7 +26,7 @@ from ..commercial import policy as pol
 from ..commercial import pricing as pr
 from ..commercial import visibility as vis
 from ..crm import pipeline
-from ..platform import approval_store
+from ..platform import approval_store, india
 from ..platform import approvals as ap
 from ..platform.access import allows
 from ..platform.auth import Principal
@@ -39,9 +40,11 @@ router = APIRouter(prefix="/api/commercial", tags=["commercial"], dependencies=[
 EDIT = require_access("commercial", "edit")
 STATUS = {"draft": "Draft", "pending_approval": "Waiting for approval", "approved": "Approved", "superseded": "Replaced by a newer revision"}
 ADDED_CATEGORIES = {"service": "Service", "bos": "Balance of system", "other": "Other"}
+FREIGHT_MODES = {"included": "Included in prices", "line": "Separate line on the proposal", "actuals": "At actuals, invoiced on delivery"}
+FREIGHT_NAME = "Delivery and freight to site"
 
 SQL = """
-SELECT q.*, o.title, o.stage, o.capacity_kwp, o.value_inr, pa.name AS customer, pa.city, pa.gstin, pa.segment,
+SELECT q.*, o.title, o.stage, o.capacity_kwp, o.value_inr, pa.name AS customer, pa.city, pa.gstin, pa.segment, pa.state AS party_state,
        d.number AS design_number, d.revision AS design_revision, d.status AS design_status, d.results AS design_results,
        (SELECT full_name FROM users u WHERE u.email = q.created_by) AS created_name,
        (SELECT full_name FROM users u WHERE u.email = q.submitted_by) AS submitted_name,
@@ -135,7 +138,23 @@ def _full(s: Session, r: Any, viewer: str) -> dict[str, Any]:
     newer = s.execute(text("SELECT id FROM designs WHERE opportunity_id = :o AND status = 'approved'"), {"o": r.opportunity_id}).scalar()
     out["newer_design"] = bool(newer and str(newer) != str(r.design_id))
     out["approval"] = _approval(s, r, viewer)
+    out.update(_addresses(s, r))
     return out
+
+
+def _addresses(s: Session, r: Any) -> dict[str, Any]:
+    bill = r.bill_to or {}
+    ship = r.ship_to or {}
+    place = bill.get("state") if ship.get("same_as_bill_to") else ship.get("state")
+    place = place or r.party_state
+    company_state = (s.execute(text("SELECT value FROM tenant_config WHERE key = 'company.profile'")).scalar() or {}).get("state", "Maharashtra")
+    kind = india.supply_type(company_state, place)
+    gst = Decimal(r.totals["gst"])
+    split = ({"cgst": str((gst / 2).quantize(Decimal("0.01"))), "sgst": str(gst - (gst / 2).quantize(Decimal("0.01")))}
+             if kind == "intra" else {"igst": str(gst)})
+    freight = r.freight or {"mode": "included", "amount": "0", "price": "0", "note": ""}
+    return {"bill_to": bill, "ship_to": ship, "place_of_supply": place, "place_code": india.CODE_OF.get(place or "", ""),
+            "supply_type": kind, "gst_split": split, "freight": freight, "freight_modes": FREIGHT_MODES}
 
 
 def _view(s: Session, qid: Any, user: Principal) -> dict[str, Any]:
@@ -158,12 +177,24 @@ def _design_lines(bom: list[dict[str, Any]], margin: Decimal, keep: dict[str, De
     return out
 
 
+def _freight_lines(f: dict[str, Any]) -> list[pr.Line]:
+    """Freight as a quotation line: a cost with no price when included, a priced line when separate, none at actuals."""
+    if f.get("mode") == "actuals":
+        return []
+    cost = pr.d(f.get("amount") or "0")
+    price = pr.d(f.get("price") or "0") if f.get("mode") == "line" else Decimal("0")
+    if cost == 0 and price == 0:
+        return []
+    return [pr.Line("FREIGHT", FREIGHT_NAME, "freight", "lot", Decimal("1"), cost, price, "freight")]
+
+
 @router.get("/setup")
 def setup(ctx: UserContext = Depends(user_context), s: Session = Depends(tenant_db)) -> dict[str, Any]:
     p = pol.load(s)
     return {"margin_floor_pct": p.margin_floor_pct, "default_margin_pct": p.default_margin_pct, "gst_rates": [pr.plain(x) for x in pr.GST_RATES],
             "added_categories": [{"key": k, "label": v} for k, v in ADDED_CATEGORIES.items()],
-            "can_edit": allows(ctx.levels, "commercial", "edit"), "visibility": vis.level(s, ctx.principal)}
+            "can_edit": allows(ctx.levels, "commercial", "edit"), "visibility": vis.level(s, ctx.principal),
+            "states": sorted(india.CODE_OF), "freight_modes": FREIGHT_MODES}
 
 
 @router.get("/ready-designs")
@@ -193,8 +224,10 @@ class StartIn(BaseModel):
 
 @router.post("/quotes", status_code=201)
 def start(body: StartIn, user: Principal = Depends(EDIT), s: Session = Depends(tenant_db)) -> dict[str, Any]:
-    d = s.execute(text("SELECT d.id, d.status, d.bom, d.opportunity_id, d.number, o.stage FROM designs d "
-                       "JOIN opportunities o ON o.id = d.opportunity_id WHERE d.id = :i"), {"i": body.design_id}).first()
+    d = s.execute(text("SELECT d.id, d.status, d.bom, d.opportunity_id, d.number, d.results, o.stage, o.title, "
+                       "pa.name, pa.gstin, pa.city, pa.state, pa.billing_address, sv.data AS site FROM designs d "
+                       "JOIN opportunities o ON o.id = d.opportunity_id JOIN parties pa ON pa.id = o.party_id "
+                       "LEFT JOIN site_surveys sv ON sv.id = d.survey_id WHERE d.id = :i"), {"i": body.design_id}).first()
     if not d:
         raise HTTPException(422, "Choose a design from the list.")
     if d.status != "approved":
@@ -204,16 +237,26 @@ def start(body: StartIn, user: Principal = Depends(EDIT), s: Session = Depends(t
     if s.execute(text("SELECT 1 FROM quotations WHERE opportunity_id = :o"), {"o": d.opportunity_id}).first():
         raise HTTPException(409, "This opportunity already has a quotation. Open it, or start a new revision from it.")
     p = pol.load(s)
-    lines = _design_lines(d.bom, p.default_margin)
+    bill_to = {"name": d.name, "address": d.billing_address or f"{d.city}, {d.state}", "gstin": d.gstin or "",
+               "state": india.state_of_gstin(d.gstin) or d.state}
+    site = (d.site or {}).get("address", "")
+    ship_to = {"same_as_bill_to": not site, "name": f"{d.name}, {d.title}", "address": site, "gstin": d.gstin or "",
+               "state": bill_to["state"], "contact": (d.site or {}).get("contact_on_site", "")}
+    amount = pr.rupees(Decimal(p.freight_rate_per_kwp) * Decimal(d.results["dc_kwp"]))
+    freight = {"mode": p.freight_mode, "amount": str(amount),
+               "price": str(pr.price_for_margin(amount, p.default_margin)) if p.freight_mode == "line" else "0", "note": ""}
+    lines = _design_lines(d.bom, p.default_margin) + _freight_lines(freight)
     t = pr.totals(lines, Decimal(p.gst_rate), p.floor)
     number = next_number(s, "QT")
     qid: Any = s.execute(text(
         "INSERT INTO quotations (tenant_id, number, revision, opportunity_id, design_id, lines, totals, gst_rate, payment_terms, "
-        "tariff_per_kwh, valid_until, customer_note, created_by) VALUES (current_setting('app.tenant_id')::uuid, :n, 1, :o, :d, "
-        "CAST(:l AS jsonb), CAST(:t AS jsonb), :g, CAST(:pt AS jsonb), :tar, :v, :cn, :by) RETURNING id"),
+        "tariff_per_kwh, valid_until, customer_note, bill_to, ship_to, freight, created_by) VALUES (current_setting('app.tenant_id')::uuid, "
+        ":n, 1, :o, :d, CAST(:l AS jsonb), CAST(:t AS jsonb), :g, CAST(:pt AS jsonb), :tar, :v, :cn, CAST(:bt AS jsonb), CAST(:st AS jsonb), "
+        "CAST(:fr AS jsonb), :by) RETURNING id"),
         {"n": number, "o": d.opportunity_id, "d": d.id, "l": _j([pr.line_json(x) for x in lines]), "t": _j(pr.totals_json(t)),
          "g": Decimal(p.gst_rate), "pt": _j(p.payment_terms), "tar": Decimal(p.tariff_per_kwh),
-         "v": dt.date.today() + dt.timedelta(days=p.validity_days), "cn": p.customer_note, "by": user.email}).scalar_one()
+         "v": dt.date.today() + dt.timedelta(days=p.validity_days), "cn": p.customer_note, "bt": _j(bill_to), "st": _j(ship_to),
+         "fr": _j(freight), "by": user.email}).scalar_one()
     log_activity(s, "opportunity", d.opportunity_id, "change", f"Quotation {number} started from design {d.number}", user)
     return _view(s, qid, user)
 
@@ -243,9 +286,44 @@ class QuoteIn(BaseModel):
     customer_note: str = Field(default="", max_length=3000)
     internal_note: str = Field(default="", max_length=2000)
     apply_margin_pct: str | None = None     # reprice every line to this margin (the "Apply margin" button)
+    bill_to: dict[str, Any] | None = None
+    ship_to: dict[str, Any] | None = None
+    freight: dict[str, Any] | None = None
 
 
-def _build(s: Session, r: Any, body: QuoteIn, lvl: str = "full") -> tuple[list[pr.Line], pr.Totals, list[dict[str, str]]]:
+def _addr(raw: dict[str, Any] | None, stored: dict[str, Any] | None, what: str, ship: bool = False) -> dict[str, Any]:
+    src = raw if raw is not None else (stored or {})
+    out: dict[str, Any] = {k: " ".join(str(src.get(k, "") or "").split()) for k in ("name", "gstin", "state", "contact")}
+    out["address"] = "\n".join(x.strip() for x in str(src.get("address", "") or "").splitlines() if x.strip())[:400]
+    out["gstin"] = out["gstin"].upper()
+    if ship:
+        out["same_as_bill_to"] = bool(src.get("same_as_bill_to"))
+    if out["state"] and out["state"] not in india.CODE_OF:
+        raise pr.PricingError(f"{what}: choose a state from the list.")
+    if out["gstin"]:
+        if not re.fullmatch(r"\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]", out["gstin"]):
+            raise pr.PricingError(f"{what}: enter a valid GSTIN, or leave it blank.")
+        if india.state_of_gstin(out["gstin"]) != out["state"]:
+            raise pr.PricingError(f"{what}: the GSTIN is registered in {india.state_of_gstin(out['gstin'])}, not {out['state'] or 'the state shown'}.")
+    return out
+
+
+def _freight(raw: dict[str, Any] | None, stored: dict[str, Any] | None, lvl: str) -> dict[str, Any]:
+    old = stored or {"mode": "included", "amount": "0", "price": "0", "note": ""}
+    src = raw if raw is not None else old
+    mode = src.get("mode") or old["mode"]
+    if mode not in FREIGHT_MODES:
+        raise pr.PricingError("Choose how delivery and freight are charged.")
+    amount = pr.d(old.get("amount") or "0") if lvl != "full" or src.get("amount") in (None, "") else pr.d(src["amount"])
+    price = pr.d(src.get("price") or "0") if mode == "line" else Decimal("0")
+    if amount < 0 or price < 0:
+        raise pr.PricingError("Freight amounts cannot be negative.")
+    if mode == "line" and price <= 0:
+        raise pr.PricingError("Enter the freight price to show on the proposal, or choose another way to charge it.")
+    return {"mode": mode, "amount": str(pr.rupees(amount)), "price": str(pr.rupees(price)), "note": " ".join(str(src.get("note", "")).split())[:200]}
+
+
+def _build(s: Session, r: Any, body: QuoteIn, lvl: str = "full") -> tuple[list[pr.Line], pr.Totals, list[dict[str, str]], dict[str, Any]]:
     """Lines as the salesperson set them, with design lines held to the design's quantities and costs.
 
     Someone who cannot see costs keeps the stored cost of each added line; with prices only, they cannot add lines."""
@@ -257,6 +335,8 @@ def _build(s: Session, r: Any, body: QuoteIn, lvl: str = "full") -> tuple[list[p
         lines: list[pr.Line] = []
         seen: set[str] = set()
         for x in body.lines:
+            if x.source == "freight":
+                continue                          # rebuilt from the freight settings below
             if x.source == "design":
                 b = design.get(x.code)
                 if b is None or x.code in seen:
@@ -282,6 +362,12 @@ def _build(s: Session, r: Any, body: QuoteIn, lvl: str = "full") -> tuple[list[p
             m = pr.d(body.apply_margin_pct)
             for ln in lines:
                 ln.unit_price = pr.price_for_margin(ln.unit_cost, m)
+        freight = _freight(body.freight, r.freight, lvl)
+        if body.apply_margin_pct not in (None, "") and freight["mode"] == "line":
+            freight["price"] = str(pr.price_for_margin(pr.d(freight["amount"]), pr.d(body.apply_margin_pct)))
+        lines += _freight_lines(freight)
+        extras = {"freight": freight, "bill_to": _addr(body.bill_to, r.bill_to, "Bill to"),
+                  "ship_to": _addr(body.ship_to, r.ship_to, "Ship to", ship=True)}
         pr.check_lines(lines)
         terms = pr.check_terms(body.payment_terms)
         if pr.d(body.tariff_per_kwh) <= 0:
@@ -289,19 +375,19 @@ def _build(s: Session, r: Any, body: QuoteIn, lvl: str = "full") -> tuple[list[p
         t = pr.totals(lines, pr.d(body.gst_rate), p.floor)
     except pr.PricingError as err:
         raise HTTPException(422, str(err)) from None
-    return lines, t, terms
+    return lines, t, terms, extras
 
 
 @router.post("/quotes/{qid}/preview")
 def preview(qid: UUID, body: QuoteIn, ctx: UserContext = Depends(user_context), s: Session = Depends(tenant_db)) -> dict[str, Any]:
     r = _get(s, qid)
     lvl = vis.level(s, ctx.principal)
-    lines, t, _ = _build(s, r, body, lvl)
+    lines, t, _, extras = _build(s, r, body, lvl)
     res = r.design_results
     hit, needed = ap.match(pol.load(s).rules, t.margin_pct, t.price, bool(t.loss_lines))
     out = {"lines": [pr.line_json(x) for x in lines], "totals": pr.totals_json(t),
            "savings": pr.savings(Decimal(res["annual_kwh"]), pr.d(body.tariff_per_kwh), t.total),
-           "needed": [ap.DUTIES[d] for d in needed]}
+           "needed": [ap.DUTIES[d] for d in needed], "freight": extras["freight"]}
     return vis.mask_quote(out, lvl)
 
 
@@ -313,11 +399,18 @@ def save(qid: UUID, body: QuoteIn, user: Principal = Depends(EDIT), s: Session =
                             else "This revision is approved and locked. Start a new revision to change it.")
     if body.valid_until < dt.date.today():
         raise HTTPException(422, "The validity date has passed; choose a later date.")
-    lines, t, terms = _build(s, r, body, vis.level(s, user))
+    lines, t, terms, extras = _build(s, r, body, vis.level(s, user))
     s.execute(text("UPDATE quotations SET lines = CAST(:l AS jsonb), totals = CAST(:t AS jsonb), gst_rate = :g, payment_terms = CAST(:pt AS jsonb), "
-                   "tariff_per_kwh = :tar, valid_until = :v, customer_note = :cn, internal_note = :inn, updated_at = now() WHERE id = :i"),
+                   "tariff_per_kwh = :tar, valid_until = :v, customer_note = :cn, internal_note = :inn, bill_to = CAST(:bt AS jsonb), "
+                   "ship_to = CAST(:st AS jsonb), freight = CAST(:fr AS jsonb), updated_at = now() WHERE id = :i"),
               {"i": qid, "l": _j([pr.line_json(x) for x in lines]), "t": _j(pr.totals_json(t)), "g": t.gst_rate, "pt": _j(terms),
-               "tar": pr.d(body.tariff_per_kwh), "v": body.valid_until, "cn": body.customer_note.strip(), "inn": body.internal_note.strip()})
+               "tar": pr.d(body.tariff_per_kwh), "v": body.valid_until, "cn": body.customer_note.strip(), "inn": body.internal_note.strip(),
+               "bt": _j(extras["bill_to"]), "st": _j(extras["ship_to"]), "fr": _j(extras["freight"])})
+    # The customer's billing address is remembered for the next quotation and, later, invoices.
+    if extras["bill_to"]["address"]:
+        s.execute(text("UPDATE parties SET billing_address = :a FROM opportunities o WHERE o.id = :o AND parties.id = o.party_id "
+                       "AND (parties.billing_address IS NULL OR parties.billing_address = '')"),
+                  {"a": extras["bill_to"]["address"], "o": r.opportunity_id})
     return _view(s, qid, user)
 
 
@@ -345,6 +438,12 @@ def finalise(qid: UUID, user: Principal = Depends(EDIT), s: Session = Depends(te
         raise HTTPException(409, "Only a draft can be finalised.")
     if Decimal(r.totals["price"]) <= 0:
         raise HTTPException(422, "Price the quotation before finalising it.")
+    gaps = [label for label, a in (("Bill to address", (r.bill_to or {}).get("address")),
+                                   ("Ship to address", (r.ship_to or {}).get("address") or (r.ship_to or {}).get("same_as_bill_to")))
+            if not a]
+    if gaps:
+        raise HTTPException(422, {"code": "address_needed", "missing": gaps,
+                                  "message": "Add the customer's addresses before finalising, so the proposal and invoices show them."})
     # Judged against today's rules, not those in force when the draft was last saved.
     hit, needed = _rules_hit(s, r)
     if not hit:
@@ -445,16 +544,17 @@ def revise(qid: UUID, user: Principal = Depends(EDIT), s: Session = Depends(tena
     p = pol.load(s)
     old = _lines(r.lines)
     keep = {ln.code: ln.unit_price for ln in old if ln.source == "design"}
-    lines = _design_lines(design.bom, p.default_margin, keep) + [ln for ln in old if ln.source == "added"]
+    lines = _design_lines(design.bom, p.default_margin, keep) + [ln for ln in old if ln.source == "added"] + _freight_lines(r.freight or {})
     t = pr.totals(lines, Decimal(r.gst_rate), p.floor)
     rev = int(s.execute(text("SELECT max(revision) FROM quotations WHERE number = :n"), {"n": r.number}).scalar_one()) + 1
     new: Any = s.execute(text(
         "INSERT INTO quotations (tenant_id, number, revision, opportunity_id, design_id, lines, totals, gst_rate, payment_terms, tariff_per_kwh, "
-        "valid_until, customer_note, internal_note, created_by) VALUES (current_setting('app.tenant_id')::uuid, :n, :rev, :o, :d, CAST(:l AS jsonb), "
-        "CAST(:t AS jsonb), :g, CAST(:pt AS jsonb), :tar, :v, :cn, '', :by) RETURNING id"),
+        "valid_until, customer_note, internal_note, bill_to, ship_to, freight, created_by) VALUES (current_setting('app.tenant_id')::uuid, :n, :rev, :o, :d, CAST(:l AS jsonb), "
+        "CAST(:t AS jsonb), :g, CAST(:pt AS jsonb), :tar, :v, :cn, '', CAST(:bt AS jsonb), CAST(:st AS jsonb), CAST(:fr AS jsonb), :by) RETURNING id"),
         {"n": r.number, "rev": rev, "o": r.opportunity_id, "d": design.id, "l": _j([pr.line_json(x) for x in lines]),
          "t": _j(pr.totals_json(t)), "g": r.gst_rate, "pt": _j(r.payment_terms), "tar": r.tariff_per_kwh,
-         "v": max(r.valid_until, dt.date.today() + dt.timedelta(days=p.validity_days)), "cn": r.customer_note, "by": user.email}).scalar_one()
+         "v": max(r.valid_until, dt.date.today() + dt.timedelta(days=p.validity_days)), "cn": r.customer_note,
+         "bt": _j(r.bill_to), "st": _j(r.ship_to), "fr": _j(r.freight), "by": user.email}).scalar_one()
     log_activity(s, "opportunity", r.opportunity_id, "change", f"Quotation {r.number} revision {rev} started", user)
     return _view(s, new, user)
 
@@ -465,4 +565,5 @@ def for_opportunity(opp_id: UUID, ctx: UserContext = Depends(user_context), s: S
     design = s.execute(text("SELECT id FROM designs WHERE opportunity_id = :o AND status = 'approved'"), {"o": opp_id}).scalar()
     lvl = vis.level(s, ctx.principal)
     return {"quotes": [vis.mask_quote(_summary(r), lvl) for r in rows], "approved_design_id": str(design) if design else None,
-            "can_edit": allows(ctx.levels, "commercial", "edit"), "visibility": vis.level(s, ctx.principal)}
+            "can_edit": allows(ctx.levels, "commercial", "edit"), "visibility": vis.level(s, ctx.principal),
+            "states": sorted(india.CODE_OF), "freight_modes": FREIGHT_MODES}

@@ -24,9 +24,10 @@ export default function Proposal() {
   const draft = x.status !== "approved";
   const issued = x.approved_at ?? x.updated_at;
   // Place of supply from the first two digits of each GSTIN: same state = CGST + SGST, otherwise IGST.
-  const ours = (brand.data.gstin || x.company.gstin)?.slice(0, 2), theirs = x.gstin?.slice(0, 2);
-  const split = ours && theirs ? (ours === theirs ? "intra" : "inter") : null;
-  const half = (Number(t.gst) / 2).toFixed(2), halfRate = Number(t.gst_rate) / 2;
+  // Place of supply follows the site (ship to); the server works out CGST + SGST or IGST.
+  const split = x.supply_type;
+  const halfRate = Number(t.gst_rate) / 2;
+  const ship = x.ship_to.same_as_bill_to ? x.bill_to : x.ship_to;
 
   return (
     <DocumentPage brand={brand.data} back={`/app/commercial/quotes/${x.id}`} backLabel="Back to the quotation"
@@ -36,12 +37,26 @@ export default function Proposal() {
         {draft && <div className="proposal-draft" aria-hidden="true">Draft</div>}
         <DocHeader brand={brand.data} refs={[["Quotation", `${x.number} rev. ${x.revision}`], ["Date", date(issued)], ["Valid until", date(x.valid_until)]]} />
 
+        <section className="pp-parties">
+          <div>
+            <div className="pp-small">Bill to</div>
+            <div className="pp-customer">{x.bill_to.name}</div>
+            <div className="pp-small">{x.bill_to.address.split("\n").join(", ")}{x.bill_to.gstin && <span className="pp-line-text">GSTIN {x.bill_to.gstin}</span>}</div>
+          </div>
+          <div>
+            <div className="pp-small">Ship to (site)</div>
+            {x.ship_to.same_as_bill_to ? <div className="pp-small">Same as bill to</div> : (
+              <>
+                <div className="pp-customer pp-customer-s">{ship.name}</div>
+                <div className="pp-small">{ship.address.split("\n").join(", ")}{ship.gstin && <span className="pp-line-text">GSTIN {ship.gstin}</span>}</div>
+              </>
+            )}
+            <div className="pp-small pp-line-text">Place of supply: {x.place_of_supply}{x.place_code && ` (${x.place_code})`}</div>
+          </div>
+        </section>
         <section className="pp-title">
-          <div className="pp-small">Prepared for</div>
-          <div className="pp-customer">{x.customer}</div>
-          <div className="pp-small">{x.city}{x.gstin && <> · GSTIN {x.gstin}</>}</div>
           <h1>Proposal for a {kwp(x.design.dc_kwp)} solar plant</h1>
-          <div className="pp-sub">{x.opportunity}</div>
+          {x.ship_to.same_as_bill_to && <div className="pp-sub">{x.opportunity}</div>}
         </section>
 
         <section className="pp-figures" aria-label="The plant at a glance">
@@ -58,15 +73,17 @@ export default function Proposal() {
             <thead><tr><th>Scope</th><th className="r">Amount (₹)</th></tr></thead>
             <tbody>
               {x.proposal_groups.map((g) => <tr key={g.label}><td>{g.label}</td><td className="r">{inr(g.amount)}</td></tr>)}
+              {x.freight.mode === "included" && <tr><td>Delivery and freight to site</td><td className="r pp-muted">Included</td></tr>}
+              {x.freight.mode === "actuals" && <tr><td>Delivery and freight to site</td><td className="r pp-muted">At actuals, invoiced on delivery</td></tr>}
             </tbody>
             <tfoot>
               <tr><td>Total before GST</td><td className="r">{inr(t.price)}</td></tr>
               {split === "intra" ? (
                 <>
-                  <tr><td>CGST at {halfRate}%</td><td className="r">{inr(half)}</td></tr>
-                  <tr><td>SGST at {halfRate}%</td><td className="r">{inr((Number(t.gst) - Number(half)).toFixed(2))}</td></tr>
+                  <tr><td>CGST at {halfRate}%</td><td className="r">{inr(x.gst_split.cgst ?? "0")}</td></tr>
+                  <tr><td>SGST at {halfRate}%</td><td className="r">{inr(x.gst_split.sgst ?? "0")}</td></tr>
                 </>
-              ) : <tr><td>{split === "inter" ? "IGST" : "GST"} at {t.gst_rate}%</td><td className="r">{inr(t.gst)}</td></tr>}
+              ) : <tr><td>IGST at {t.gst_rate}%</td><td className="r">{inr(t.gst)}</td></tr>}
               <tr className="pp-grand"><td>Total payable</td><td className="r">{inr(t.total)}</td></tr>
             </tfoot>
           </table>
@@ -88,6 +105,7 @@ export default function Proposal() {
         <p className="pp-small">
           {split === "inter" && "Inter-state supply: IGST applies. "}
           {split === "intra" && "Supply within the state: CGST and SGST apply. "}
+          {x.freight.mode === "actuals" && "Delivery and freight are not in the total above; they are billed at actual cost with the delivery milestone. "}
           Energy and savings are estimates for the site as surveyed, using an expected yield of {Number(x.design.yield_kwh_per_kwp).toLocaleString("en-IN")} kWh per kWp a year.
           Actual generation depends on weather and site conditions.
         </p>

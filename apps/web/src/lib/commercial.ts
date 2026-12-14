@@ -5,7 +5,7 @@ import { api } from "./api";
 export type QuoteStatus = "draft" | "pending_approval" | "approved" | "superseded";
 export type QuoteLine = {
   code: string; name: string; category: string; unit: string; qty: string; unit_cost: string | null; unit_price: string;
-  source: "design" | "added"; cost?: string; price?: string; margin_pct?: string | null;
+  source: "design" | "added" | "freight"; cost?: string | null; price?: string; margin_pct?: string | null;
 };
 export type Term = { label: string; percent: string };
 export type QuoteTotals = {
@@ -30,7 +30,14 @@ export type Quote = QuoteSummary & {
   newer_design: boolean;
   approval: Approval;
   visibility: Visibility;
+  bill_to: Address; ship_to: Address & { same_as_bill_to: boolean };
+  place_of_supply: string; place_code: string; supply_type: "intra" | "inter";
+  gst_split: { igst?: string; cgst?: string; sgst?: string };
+  freight: Freight;
 };
+export type Address = { name: string; address: string; gstin: string; state: string; contact?: string };
+export type FreightMode = "included" | "line" | "actuals";
+export type Freight = { mode: FreightMode; amount: string | null; price: string; note: string };
 export type Visibility = "full" | "margin" | "prices";
 export type ApprovalStep = {
   seq: number; duty: string; label: string; status: "pending" | "approved" | "returned" | "cancelled"; reasons: string;
@@ -44,6 +51,7 @@ export type Approval = {
 export type CommercialSetup = {
   margin_floor_pct: string; default_margin_pct: string; gst_rates: string[];
   added_categories: { key: string; label: string }[]; can_edit: boolean; visibility: Visibility;
+  states: string[]; freight_modes: Record<FreightMode, string>;
 };
 
 export const useCommercialSetup = () =>
@@ -53,9 +61,9 @@ export const quotePill = (s: QuoteStatus) =>
   s === "approved" ? "pill-good" : s === "pending_approval" ? "pill-warning" : s === "draft" ? "pill-info" : "pill-muted";
 
 /** The body the API takes for save and preview. */
-export const quoteBody = (q: Pick<Quote, "lines" | "gst_rate" | "payment_terms" | "tariff_per_kwh" | "valid_until" | "customer_note" | "internal_note">,
+export const quoteBody = (q: Pick<Quote, "lines" | "gst_rate" | "payment_terms" | "tariff_per_kwh" | "valid_until" | "customer_note" | "internal_note" | "bill_to" | "ship_to" | "freight">,
   extra: Record<string, unknown> = {}) => ({
-  lines: q.lines.map(({ code, name, category, unit, qty, unit_cost, unit_price, source }) => ({ code, name, category, unit, qty, unit_cost, unit_price, source })),
+  lines: q.lines.filter((l) => l.source !== "freight").map(({ code, name, category, unit, qty, unit_cost, unit_price, source }) => ({ code, name, category, unit, qty, unit_cost, unit_price, source })),
   gst_rate: q.gst_rate, payment_terms: q.payment_terms, tariff_per_kwh: q.tariff_per_kwh, valid_until: q.valid_until,
-  customer_note: q.customer_note, internal_note: q.internal_note, ...extra,
+  customer_note: q.customer_note, internal_note: q.internal_note, bill_to: q.bill_to, ship_to: q.ship_to, freight: q.freight, ...extra,
 });

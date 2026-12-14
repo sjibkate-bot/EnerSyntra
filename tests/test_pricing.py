@@ -69,3 +69,13 @@ def test_savings_and_payback():
 def test_floats_are_refused():
     with pytest.raises(p.PricingError):
         p.d(1.5)
+
+
+def test_included_freight_counts_as_cost_but_is_not_a_loss_line_or_a_proposal_group():
+    freight = p.Line("FREIGHT", "Delivery and freight to site", "freight", "lot", D("1"), D("50000"), D("0"), "freight")
+    t = p.totals([line("80", "100", qty="1000"), freight], D("18"), D("12"))
+    assert t.cost == D("130000.00") and t.margin_pct == D("-30.0")
+    assert t.loss_lines == []
+    assert [g["label"] for g in p.proposal_groups([line("80", "100"), freight])] == ["Solar modules"]
+    charged = p.Line("FREIGHT", "Delivery and freight to site", "freight", "lot", D("1"), D("50000"), D("55000"), "freight")
+    assert p.proposal_groups([charged])[0]["label"] == "Delivery and freight to site"
