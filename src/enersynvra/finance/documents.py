@@ -32,6 +32,9 @@ COMPANY = "IN01"
 PREFIX = {"customer_invoice": "INV", "customer_receipt": "RCPT", "customer_advance": "RCPT",
           "vendor_bill": "BILL", "supplier_payment": "PAY", "advance_applied": "ADJ"}
 ZERO = Decimal("0.00")
+GST_TREATMENTS = {"itc": "Input credit claimed", "no_itc": "No input credit (ITC)",
+                  "exempt": "Exempt", "nil": "Nil rated", "non_gst": "Non-GST"}
+NO_GST = ("exempt", "nil", "non_gst")
 
 
 class FinanceError(Exception):
@@ -90,18 +93,18 @@ def _insert(s: Session, doc_id: str, doc_type: str, number: str, on: date, *, to
             taxable: Decimal = ZERO, gst: Decimal = ZERO, tds: Decimal = ZERO, cgst: Decimal = ZERO, sgst: Decimal = ZERO,
             igst: Decimal = ZERO, lines: list[dict[str, str]] | None = None, milestone_id: Any = None,
             place: str | None = None, bill_to: dict[str, Any] | None = None, ship_to: dict[str, Any] | None = None,
-            tds_nature: str | None = None) -> None:
+            tds_nature: str | None = None, gst_treatment: str | None = None) -> None:
     s.execute(text(
         "INSERT INTO finance_documents (id, tenant_id, company, doc_type, number, doc_date, due_date, party_id, vendor_id, "
         "project_code, bill_kind, description, reference, taxable, gst, tds, total, journal_id, created_by, cgst, sgst, igst, "
-        "tax_lines, milestone_id, place_of_supply, bill_to, ship_to, tds_nature) VALUES "
+        "tax_lines, milestone_id, place_of_supply, bill_to, ship_to, tds_nature, gst_treatment) VALUES "
         "(:id, current_setting('app.tenant_id')::uuid, :co, :t, :n, :d, :due, :p, :v, :prj, :bk, :desc, :ref, :tx, :g, :tds, :tot, :j, :by, "
-        ":cg, :sg, :ig, CAST(:lines AS jsonb), :ms, :pos, CAST(:bt AS jsonb), CAST(:st AS jsonb), :tn)"),
+        ":cg, :sg, :ig, CAST(:lines AS jsonb), :ms, :pos, CAST(:bt AS jsonb), CAST(:st AS jsonb), :tn, :gt)"),
         {"id": doc_id, "co": COMPANY, "t": doc_type, "n": number, "d": on, "due": due, "p": party_id, "v": vendor_id,
          "prj": project, "bk": bill_kind, "desc": description, "ref": reference, "tx": taxable, "g": gst, "tds": tds,
          "tot": total, "j": journal_id, "by": by, "cg": cgst, "sg": sgst, "ig": igst, "lines": json.dumps(lines or []),
          "ms": milestone_id, "pos": place, "bt": json.dumps(bill_to) if bill_to else None,
-         "st": json.dumps(ship_to) if ship_to else None, "tn": tds_nature})
+         "st": json.dumps(ship_to) if ship_to else None, "tn": tds_nature, "gt": gst_treatment})
 
 
 def _allocate(s: Session, payment_id: str, target_id: str, amount: Decimal, journal_id: str | None = None) -> None:
@@ -299,10 +302,13 @@ def grni_balance(s: Session) -> Decimal:
 
 def record_bill(s: Session, poster: Poster, *, vendor_id: Any, kind: str, project: str | None, description: str,
                 taxable: Decimal, gst_rate: Decimal, tds: Decimal | None, on: date, due: date | None, reference: str,
-                tds_nature: str | None = None) -> str:
+                tds_nature: str | None = None, gst_treatment: str = "itc") -> str:
     """A supplier's bill. Goods bills clear goods received; service bills are charged to the project.
     Input GST is CGST and SGST from a supplier in the company's state, IGST from another state. TDS is
-    worked out from the TDS type chosen, or taken as entered."""
+    worked out from the TDS type chosen, or taken as entered.
+
+    GST treatment: "itc" claims the input credit; "no_itc" means the GST is paid but cannot be claimed, so it
+    becomes cost (charged to the project when the bill has one); "exempt", "nil" and "non_gst" carry no GST."""
     from . import setup
     from ..platform import india
 
@@ -330,19 +336,31 @@ def record_bill(s: Session, poster: Poster, *, vendor_id: Any, kind: str, projec
     tds = money(tds or 0)
     if tds < 0 or tds > taxable:
         raise FinanceError("TDS must be between zero and the amount before GST.")
+    if gst_treatment not in GST_TREATMENTS:
+        raise FinanceError("Choose how GST on this bill is treated.")
+    if gst_treatment in NO_GST and gst_rate != 0:
+        raise FinanceError(f"A {GST_TREATMENTS[gst_treatment].lower()} supply carries no GST; set the rate to 0%.")
+    if gst_treatment in ("itc", "no_itc") and gst_rate == 0:
+        raise FinanceError("Choose the GST rate, or mark the supply as exempt, nil rated or non-GST.")
     gst = gst_on(taxable, gst_rate)
     kind_of_supply = india.supply_type(setup.company_state(s), india.state_of_gstin(v.gstin) or setup.company_state(s))
     cgst, sgst, igst = setup.split_gst(gst, kind_of_supply)
+    # GST that cannot be claimed is a cost: it goes to the project, or to "GST not claimable", not to input GST.
+    claim = (cgst, sgst, igst) if gst_treatment == "itc" else (ZERO, ZERO, ZERO)
+    cost_project = gst if gst_treatment == "no_itc" and project else ZERO
+    cost_other = gst if gst_treatment == "no_itc" and not project else ZERO
     payable = taxable + gst - tds
     due = due or on + timedelta(days=int(v.payment_days))
     doc_id, number = str(uuid.uuid4()), next_number(s, PREFIX["vendor_bill"])
     attrs = {"bill_type": "SERVICE"} if kind == "service" else {}
     dims = {"project": project} if project else {}
     jid = poster.post(f"DOC-{doc_id}", "VENDOR_BILL_POSTED", on, number,
-                      {"goods": taxable, "cgst": cgst, "sgst": sgst, "igst": igst, "tds": tds, "payable": payable}, attrs, dims)
+                      {"goods": taxable, "cgst": claim[0], "sgst": claim[1], "igst": claim[2], "gst_cost_project": cost_project,
+                       "gst_cost_other": cost_other, "tds": tds, "payable": payable}, attrs, dims)
     _insert(s, doc_id, "vendor_bill", number, on, due=due, vendor_id=v.id, project=project, bill_kind=kind,
             description=description, reference=reference.strip(), taxable=taxable, gst=gst, tds=tds, total=payable,
-            journal_id=jid, by=poster.by, cgst=cgst, sgst=sgst, igst=igst, tds_nature=nature["key"] if nature else None)
+            journal_id=jid, by=poster.by, cgst=cgst, sgst=sgst, igst=igst, tds_nature=nature["key"] if nature else None,
+            gst_treatment=gst_treatment)
     return doc_id
 
 

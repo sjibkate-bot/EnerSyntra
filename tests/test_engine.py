@@ -133,7 +133,7 @@ def test_missing_amount_key(eng):
 
 def test_unbalanced_bill_is_refused(eng):
     bad = t.ev("B1", "VENDOR_BILL_POSTED", date(2026, 7, 12), "BILL",
-               {"goods": "100", "cgst": "0", "sgst": "0", "igst": "18", "tds": "0", "payable": "117"})
+               {"goods": "100", "cgst": "0", "sgst": "0", "igst": "18", "gst_cost_project": "0", "gst_cost_other": "0", "tds": "0", "payable": "117"})
     with pytest.raises(Unbalanced):
         eng.post(bad, by="u")
     assert_nothing_posted(eng)
@@ -146,7 +146,7 @@ def test_all_zero_event_is_refused(eng):
 
 def test_tds_line_posts_when_present(eng):
     bill = t.ev("B1", "VENDOR_BILL_POSTED", date(2026, 7, 12), "BILL",
-                {"goods": "100000", "cgst": "9000", "sgst": "9000", "igst": "0", "tds": "2000", "payable": "116000"})
+                {"goods": "100000", "cgst": "9000", "sgst": "9000", "igst": "0", "gst_cost_project": "0", "gst_cost_other": "0", "tds": "2000", "payable": "116000"})
     lines = eng.post(bill, by="u").journal.lines
     assert [(ln.account, ln.side, ln.amount) for ln in lines] == [
         ("210200", Side.DEBIT, Decimal("100000.00")),

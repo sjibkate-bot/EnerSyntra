@@ -44,6 +44,7 @@ CHART: list[tuple[str, str, AccountType, str]] = [
     ("320100", "Retained earnings", AccountType.EQUITY, "Reserves"),
     ("410100", "Project revenue", AccountType.INCOME, "Revenue from projects"),
     ("510100", "Project cost of sales", AccountType.EXPENSE, "Direct costs"),
+    ("520100", "GST not claimable", AccountType.EXPENSE, "Taxes not recoverable"),
 ]
 ACCOUNTS = [Account(code, name, typ) for code, name, typ, _ in CHART]
 GROUPS = {code: group for code, _, _, group in CHART}
@@ -64,6 +65,7 @@ PURPOSES: list[tuple[str, str, AccountType, str]] = [
     ("input_sgst", "GST paid: SGST", AccountType.ASSET, "140120"),
     ("input_igst", "GST paid: IGST", AccountType.ASSET, "140100"),
     ("tds_payable", "TDS deducted from suppliers", AccountType.LIABILITY, "240200"),
+    ("gst_no_itc", "GST paid with no input credit, not charged to a project", AccountType.EXPENSE, "520100"),
     ("inventory_panels", "Stock of solar panels", AccountType.ASSET, "130100"),
     ("inventory_other", "Stock of other materials", AccountType.ASSET, "130900"),
     ("wip", "Project work in progress", AccountType.ASSET, "131000"),
@@ -119,6 +121,8 @@ def rules(mapping: dict[str, str] | None = None, version: int = 1) -> list[Posti
             RuleLine(DR, acc("input_cgst"), "cgst", "Input CGST"),
             RuleLine(DR, acc("input_sgst"), "sgst", "Input SGST"),
             RuleLine(DR, acc("input_igst"), "igst", "Input IGST"),
+            RuleLine(DR, acc("wip"), "gst_cost_project", "GST with no input credit, to the project"),
+            RuleLine(DR, acc("gst_no_itc"), "gst_cost_other", "GST with no input credit"),
             RuleLine(CR, acc("tds_payable"), "tds", "TDS deducted"),
             RuleLine(CR, acc("payables"), "payable", "Vendor payable"),
         ], description="Vendor bill matched to receipt; tax lines drop out when zero"),
@@ -127,6 +131,8 @@ def rules(mapping: dict[str, str] | None = None, version: int = 1) -> list[Posti
             RuleLine(DR, acc("input_cgst"), "cgst", "Input CGST"),
             RuleLine(DR, acc("input_sgst"), "sgst", "Input SGST"),
             RuleLine(DR, acc("input_igst"), "igst", "Input IGST"),
+            RuleLine(DR, acc("wip"), "gst_cost_project", "GST with no input credit, to the project"),
+            RuleLine(DR, acc("gst_no_itc"), "gst_cost_other", "GST with no input credit"),
             RuleLine(CR, acc("tds_payable"), "tds", "TDS deducted"),
             RuleLine(CR, acc("payables"), "payable", "Vendor payable"),
         ], selectors={"bill_type": "SERVICE"}, required_dimensions=frozenset({"project"}),
@@ -208,7 +214,8 @@ def golden_scenario() -> list[PostingEvent]:
         ev("E03", "GRN_POSTED", date(2026, 7, 10), "GRN-0001", {"value": "200000"},
            {"document_type": "PO", "item_class": "SOLAR_PANEL"}, SITE),
         ev("E04", "VENDOR_BILL_POSTED", date(2026, 7, 12), "BILL-0001",
-           {"goods": "200000", "cgst": "0", "sgst": "0", "igst": "36000", "tds": "0", "payable": "236000"}),
+           {"goods": "200000", "cgst": "0", "sgst": "0", "igst": "36000", "gst_cost_project": "0", "gst_cost_other": "0",
+            "tds": "0", "payable": "236000"}),
         ev("E05", "SUPPLIER_PAYMENT", date(2026, 7, 20), "PAY-0001", {"amount": "236000"}, BANK_ATTR),
         ev("E06", "MATERIAL_ISSUED", date(2026, 7, 22), "ISS-0001", {"cost": "150000"}, {"item_class": "SOLAR_PANEL"}, SITE),
         ev("E07", "PROJECT_COST_ACCRUED", date(2026, 7, 31), "SUBCON-0001", {"amount": "50000"}, {}, PROJECT),

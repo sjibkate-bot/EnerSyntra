@@ -34,7 +34,7 @@ def _s(v: Decimal | int | float | None) -> str:
 DOC_SQL = """
 SELECT d.id, d.doc_type, d.number, d.doc_date, d.due_date, d.project_code, d.bill_kind, d.description, d.reference,
        d.taxable, d.gst, d.tds, d.total, d.journal_id, d.created_by, d.cgst, d.sgst, d.igst, d.tax_lines,
-       d.place_of_supply, d.bill_to, d.ship_to, d.milestone_id, d.tds_nature,
+       d.place_of_supply, d.bill_to, d.ship_to, d.milestone_id, d.tds_nature, d.gst_treatment,
        (SELECT m.name FROM project_milestones m WHERE m.id = d.milestone_id) AS milestone_name,
        COALESCE(pa.name, v.name) AS counterparty, COALESCE(d.party_id, d.vendor_id) AS counterparty_id,
        COALESCE((SELECT SUM(a.amount) FROM finance_allocations a WHERE a.target_id = d.id), 0) AS settled,
@@ -71,7 +71,7 @@ def doc_json(r: Any, today: date) -> dict[str, Any]:
         "cgst": _s(r.cgst), "sgst": _s(r.sgst), "igst": _s(r.igst), "tax_lines": r.tax_lines or [],
         "place_of_supply": r.place_of_supply, "bill_to": r.bill_to, "ship_to": r.ship_to,
         "milestone_id": str(r.milestone_id) if r.milestone_id else None, "milestone_name": r.milestone_name,
-        "tds_nature": r.tds_nature,
+        "tds_nature": r.tds_nature, "gst_treatment": r.gst_treatment,
     }
 
 

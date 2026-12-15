@@ -186,6 +186,7 @@ def setup(_: Principal = Depends(VIEW), s: Session = Depends(tenant_db)) -> dict
     cfg = fs.tax(s)
     lock = fs.lock_date(s)
     return {"projects": projects, "vendors": vendors, "gst_rates": cfg["gst_rates"], "tax": cfg,
+            "gst_treatments": [{"key": k, "label": v} for k, v in docs.GST_TREATMENTS.items()],
             "lock_date": lock.isoformat() if lock else None, "goods_not_billed": str(docs.grni_balance(s))}
 
 
@@ -347,6 +348,7 @@ class BillIn(GstMixin):
     reference: str = Field(default="", max_length=60)
     taxable: Decimal = Field(gt=0, le=Decimal("1000000000"))
     tds_nature: str | None = None
+    gst_treatment: str = Field(default="itc", pattern="^(itc|no_itc|exempt|nil|non_gst)$")
     tds: Decimal | None = Field(default=None, ge=0)
     date: dt.date
     due_date: dt.date | None = None
@@ -357,7 +359,8 @@ def record_bill(body: BillIn, user: Principal = Depends(EDIT), s: Session = Depe
     doc_id = _run(lambda: docs.record_bill(s, _poster(s, user), vendor_id=body.vendor_id, kind=body.kind,
                                            project=body.project or None, description=body.description.strip(),
                                            taxable=body.taxable, gst_rate=body.rate(s), tds=body.tds, on=body.date,
-                                           due=body.due_date, reference=body.reference, tds_nature=body.tds_nature or None))
+                                           due=body.due_date, reference=body.reference, tds_nature=body.tds_nature or None,
+                                           gst_treatment=body.gst_treatment))
     return _doc(s, doc_id)
 
 

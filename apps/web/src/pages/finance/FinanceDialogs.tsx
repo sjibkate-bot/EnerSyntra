@@ -4,7 +4,7 @@ import { Dialog, Drawer } from "../../components/Dialog";
 import { Field } from "../../components/LeadFields";
 import { ApiError, api } from "../../lib/api";
 import { useNavigate } from "react-router-dom";
-import { FIN_KEYS, FinDoc, InvoicePreview, Proforma, statusPill, useFinanceSetup, useMilestones } from "../../lib/finance";
+import { FIN_KEYS, FinDoc, GstTreatment, InvoicePreview, Proforma, statusPill, useFinanceSetup, useMilestones } from "../../lib/finance";
 import { date, inr2, inrCompact, todayIso } from "../../lib/format";
 
 const plusDays = (iso: string, n: number) => {
@@ -228,13 +228,15 @@ export function RecordBillDialog({ onClose, onDone }: { onClose: () => void; onD
   const [reference, setReference] = useState("");
   const [taxable, setTaxable] = useState("");
   const [rate, setRate] = useState("18");
+  const [treatment, setTreatment] = useState<GstTreatment>("itc");
+  const noGst = treatment === "exempt" || treatment === "nil" || treatment === "non_gst";
   const [nature, setNature] = useState("");
   const [on, setOn] = useState(todayIso());
   const [tried, setTried] = useState(false);
   const { m, error, setError } = useSave("/api/finance/bills", onDone);
   const v = setup.data?.vendors.find((x) => x.id === vendor);
   const tdsType = setup.data?.tax.tds.find((x) => x.key === nature);
-  const gst = amountOk(taxable) ? Math.round(num(taxable) * Number(rate)) / 100 : 0;
+  const gst = amountOk(taxable) && !noGst ? Math.round(num(taxable) * Number(rate)) / 100 : 0;
   const tdsN = tdsType && amountOk(taxable) ? Math.round(num(taxable) * Number(tdsType.rate)) / 100 : 0;
   const lock = setup.data?.lock_date;
   const open = Number(setup.data?.goods_not_billed ?? 0);
@@ -251,7 +253,7 @@ export function RecordBillDialog({ onClose, onDone }: { onClose: () => void; onD
     e.preventDefault(); setTried(true); setError(null);
     if (Object.values(errs).some(Boolean)) return;
     m.mutate({ vendor_id: vendor, kind, project: project || null, description: description.trim(), reference: reference.trim(),
-               taxable: taxable.replace(/,/g, ""), gst_rate: rate, tds_nature: nature || null, date: on });
+               taxable: taxable.replace(/,/g, ""), gst_rate: noGst ? "0" : rate, gst_treatment: treatment, tds_nature: nature || null, date: on });
   }
   return (
     <Dialog title="Record a supplier bill" onClose={onClose}>
@@ -293,8 +295,16 @@ export function RecordBillDialog({ onClose, onDone }: { onClose: () => void; onD
           <Field label="Amount before GST (₹)" required error={tried ? errs.taxable : undefined} k="bill-amt">
             <input inputMode="decimal" value={taxable} onChange={(e) => setTaxable(e.target.value)} />
           </Field>
+          <Field label="GST on this bill" hint={treatment === "no_itc" ? (project ? "The GST is paid but not claimed; it is added to the project's cost."
+                 : "The GST is paid but not claimed; it is booked as GST not claimable.") : undefined}>
+            <select value={treatment} onChange={(e) => setTreatment(e.target.value as GstTreatment)}>
+              {setup.data?.gst_treatments.map((x) => <option key={x.key} value={x.key}>{x.label}</option>)}
+            </select>
+          </Field>
           <Field label="GST rate">
-            <select value={rate} onChange={(e) => setRate(e.target.value)}>{setup.data?.gst_rates.map((r) => <option key={r} value={r}>{Number(r)}%</option>)}</select>
+            <select value={noGst ? "0" : rate} disabled={noGst} onChange={(e) => setRate(e.target.value)}>
+              {setup.data?.gst_rates.filter((r) => noGst || Number(r) > 0).map((r) => <option key={r} value={r}>{Number(r)}%</option>)}
+            </select>
           </Field>
           <Field label="TDS to deduct" hint="Types and rates are set in Finance setup; your CA confirms them.">
             <select value={nature} onChange={(e) => setNature(e.target.value)}>
@@ -304,7 +314,8 @@ export function RecordBillDialog({ onClose, onDone }: { onClose: () => void; onD
           </Field>
         </div>
         <dl className="totals">
-          <div><dt>Bill total with GST</dt><dd>{amountOk(taxable) ? inr2(num(taxable) + gst) : "–"}</dd></div>
+          {treatment === "no_itc" && gst > 0 && <div><dt>GST added to cost (no input credit)</dt><dd>{inr2(gst)}</dd></div>}
+          <div><dt>{noGst ? "Bill total (no GST)" : "Bill total with GST"}</dt><dd>{amountOk(taxable) ? inr2(num(taxable) + gst) : "–"}</dd></div>
           <div><dt>Less TDS{tdsType ? ` at ${Number(tdsType.rate)}%` : ""}</dt><dd>{tdsN ? `− ${inr2(tdsN)}` : "–"}</dd></div>
           <div className="grand"><dt>To pay {v ? `in ${v.payment_days} days` : ""}</dt><dd>{amountOk(taxable) ? inr2(num(taxable) + gst - tdsN) : "–"}</dd></div>
         </dl>
@@ -345,6 +356,7 @@ export function DocumentDrawer({ id, onClose, canEdit, onPay }: { id: string; on
             {d.place_of_supply && <div><dt>Place of supply</dt><dd>{d.place_of_supply}</dd></div>}
             {d.reference && <div><dt>{isInv ? "Reference" : "Supplier invoice"}</dt><dd>{d.reference}</dd></div>}
             {d.bill_kind && <div><dt>Type</dt><dd>{d.bill_kind === "goods" ? "Goods received" : "Service or subcontract"}</dd></div>}
+            {d.gst_treatment && d.gst_treatment !== "itc" && <div><dt>GST</dt><dd>{{ no_itc: "No input credit (added to cost)", exempt: "Exempt", nil: "Nil rated", non_gst: "Non-GST" }[d.gst_treatment]}</dd></div>}
             <div><dt>Journal</dt><dd>{d.journal_id}</dd></div>
           </dl>
           <dl className="totals">{rows.map(([k, v], i) => <div key={k} className={i === rows.length - 1 ? "grand" : undefined}><dt>{k}</dt><dd>{v}</dd></div>)}</dl>

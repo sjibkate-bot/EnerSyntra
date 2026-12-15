@@ -183,7 +183,7 @@ def _extra_events() -> list:
         t.ev("X03", "GRN_POSTED", d + timedelta(days=7), "GRN-0032", {"value": "415000"},
              {"document_type": "PO", "item_class": "CABLE"}, site2),
         t.ev("X04", "VENDOR_BILL_POSTED", d + timedelta(days=9), "BILL-0088",
-             {"goods": "2860000", "cgst": "0", "sgst": "0", "igst": "343200", "tds": "2860", "payable": "3200340"}),
+             {"goods": "2860000", "cgst": "0", "sgst": "0", "igst": "343200", "gst_cost_project": "0", "gst_cost_other": "0", "tds": "2860", "payable": "3200340"}),
         t.ev("X05", "GRN_POSTED", d + timedelta(days=12), "GRN-0035", {"value": "3640000"},
              {"document_type": "PO", "item_class": "SOLAR_PANEL"}, site4),
         t.ev("X06", "MATERIAL_ISSUED", d + timedelta(days=15), "ISS-0042", {"cost": "3120000"}, {"item_class": "SOLAR_PANEL"}, site4),

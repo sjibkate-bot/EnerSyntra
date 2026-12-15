@@ -27,7 +27,7 @@ def event_specs(draw):
     if kind == "grn":
         return "GRN_POSTED", {"value": a}, {"document_type": "PO", "item_class": item}, t.SITE
     if kind == "bill":
-        return "VENDOR_BILL_POSTED", {"goods": a, "cgst": 0, "sgst": 0, "igst": b, "tds": tds, "payable": a + b - tds}, {}, {}
+        return "VENDOR_BILL_POSTED", {"goods": a, "cgst": 0, "sgst": 0, "igst": b, "gst_cost_project": 0, "gst_cost_other": 0, "tds": tds, "payable": a + b - tds}, {}, {}
     if kind == "pay":
         return "SUPPLIER_PAYMENT", {"amount": a}, t.BANK_ATTR, {}
     if kind == "issue":

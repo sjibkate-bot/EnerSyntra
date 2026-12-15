@@ -13,6 +13,7 @@ export type FinDoc = {
   journal_id: string; created_by: string; counterparty: string; counterparty_id: string;
   cgst: string; sgst: string; igst: string; tax_lines: TaxLine[]; place_of_supply: string | null;
   bill_to: Party | null; ship_to: Party | null; milestone_id: string | null; milestone_name: string | null; tds_nature: string | null;
+  gst_treatment: GstTreatment | null;
   allocations?: { number: string; type: DocType; date: string; amount: string; journal_id: string }[];
 };
 
@@ -53,6 +54,7 @@ export type ProfitLoss = {
   projects: { project: string | null; name: string; project_name: string; revenue: string; cost_of_sales: string | null; gross_profit: string | null; gross_margin_pct: string | null }[];
 };
 
+export type GstTreatment = "itc" | "no_itc" | "exempt" | "nil" | "non_gst";
 export type TdsNature = { key: string; label: string; section: string; rate: string };
 export type TaxSetup = {
   gst_rates: string[];
@@ -67,6 +69,7 @@ export type FinanceSetup = {
   vendors: { id: string; name: string; category: string; payment_days: number }[];
   gst_rates: string[];
   tax: TaxSetup;
+  gst_treatments: { key: GstTreatment; label: string }[];
   lock_date: string | null;
   goods_not_billed: string;
 };

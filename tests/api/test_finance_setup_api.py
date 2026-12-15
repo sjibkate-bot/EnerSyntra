@@ -302,3 +302,26 @@ def test_proforma_for_other_work_cancel_and_convert(client):
     assert r.status_code == 422 and "another project" in r.text
     assert client.post("/api/finance/proformas", headers=login(client, "vikram@iniksa.com"),
                        json={"project": "PRJ-001", "description": "x", "amount": "1", "date": TODAY}).status_code == 403
+
+
+def test_purchase_gst_treatments(client):
+    h = login(client, "finance@iniksa.com")
+    setup = client.get("/api/finance/setup", headers=h).json()
+    assert [t["key"] for t in setup["gst_treatments"]] == ["itc", "no_itc", "exempt", "nil", "non_gst"]
+    patil = next(v["id"] for v in setup["vendors"] if v["name"].startswith("Patil"))
+    wip0, cgst0, other0 = ledger(client, h, "131000"), ledger(client, h, "140110"), ledger(client, h, "520100")
+    bill = {"vendor_id": patil, "kind": "service", "project": "PRJ-005", "description": "Crew meals at site", "taxable": "10000",
+            "gst_rate": "18", "date": TODAY}
+    # No input credit: the GST is paid but becomes project cost, not input GST.
+    r = client.post("/api/finance/bills", headers=h, json={**bill, "reference": "PE/T/21", "gst_treatment": "no_itc"})
+    b = r.json()
+    assert r.status_code == 201 and b["gst_treatment"] == "no_itc" and b["gst"] == "1800.00" and b["total"] == "11800.00"
+    assert ledger(client, h, "131000") == wip0 + Decimal("11800") and ledger(client, h, "140110") == cgst0
+    # Exempt, nil rated and non-GST carry no GST.
+    r = client.post("/api/finance/bills", headers=h, json={**bill, "reference": "PE/T/22", "gst_treatment": "exempt"})
+    assert r.status_code == 422 and "0%" in r.text
+    r = client.post("/api/finance/bills", headers=h, json={**bill, "reference": "PE/T/22", "gst_treatment": "non_gst", "gst_rate": "0"})
+    assert r.status_code == 201 and r.json()["gst"] == "0.00" and r.json()["total"] == "10000.00"
+    r = client.post("/api/finance/bills", headers=h, json={**bill, "reference": "PE/T/23", "gst_rate": "0"})
+    assert r.status_code == 422 and "exempt" in r.text
+    assert ledger(client, h, "520100") == other0
