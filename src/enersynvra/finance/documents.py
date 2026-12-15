@@ -169,18 +169,26 @@ def bank(s: Session) -> dict[str, str]:
 # ---- customers --------------------------------------------------------------------------------
 
 def raise_invoice(s: Session, poster: Poster, *, project: str, description: str, taxable: Decimal, on: date, due: date,
-                  milestone_id: Any = None, treatment: str | None = None, gst_rate: Decimal | None = None) -> str:
+                  milestone_id: Any = None, treatment: str | None = None, gst_rate: Decimal | None = None,
+                  proforma_id: Any = None) -> str:
     """A tax invoice to the project's customer: receivable, revenue and output GST (CGST and SGST, or IGST).
 
     Billed on a milestone, the amount is the milestone's and a milestone can be invoiced only once.
     The GST lines follow Finance setup: the 70:30 goods and services split, or one rate.
     """
-    from . import setup
+    from . import proforma, setup
 
     _check_date(on, s)
     if due < on:
         raise FinanceError("The due date cannot be before the invoice date.")
     party_id, _ = _project(s, project)
+    if proforma_id:
+        # Raising the tax invoice for a proforma: the milestone, or the amount and description, come from it.
+        pf = proforma.for_invoice(s, proforma_id, project)
+        if pf["milestone_id"]:
+            milestone_id = pf["milestone_id"]
+        else:
+            milestone_id, taxable, description = None, Decimal(pf["amount"]), description or pf["description"]
     if milestone_id:
         _lock(s, f"milestone:{milestone_id}")
         m = s.execute(text("SELECT id, project_code, name, amount FROM project_milestones WHERE id = :i"), {"i": milestone_id}).first()
@@ -210,6 +218,7 @@ def raise_invoice(s: Session, poster: Poster, *, project: str, description: str,
     _insert(s, doc_id, "customer_invoice", number, on, due=due, party_id=party_id, project=project, description=description.strip(),
             taxable=taxable, gst=gst, total=total, journal_id=jid, by=poster.by, cgst=cgst, sgst=sgst, igst=igst, lines=lines,
             milestone_id=milestone_id, place=parties["place_of_supply"], bill_to=parties["bill_to"], ship_to=parties["ship_to"])
+    proforma.mark_converted(s, doc_id, poster.by, proforma_id, milestone_id)
     return doc_id
 
 

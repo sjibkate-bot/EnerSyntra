@@ -33,11 +33,12 @@ from .documents import COMPANY, FinanceError
 MAPPING_KEY, PENDING_KEY, TAX_KEY, LOCK_KEY = "finance.mapping", "finance.mapping_pending", "finance.tax", "finance.lock"
 TYPE_LABELS = {"asset": "Assets", "liability": "Liabilities", "equity": "Equity", "income": "Income", "expense": "Expenses"}
 
-# Starting points for the company's CA to confirm. Solar EPC contracts are commonly invoiced on the
-# 70:30 deemed split (70% goods at the renewable-energy device rate, 30% services at the standard rate).
+# Starting points for the company's CA to confirm. Project invoices start at one rate (18%), as most EPCs
+# invoice today. The 70:30 split (70% goods at the goods rate, 30% services at 18%) is kept as an option
+# for companies whose CA applies it; it is off unless the finance manager chooses it.
 DEFAULT_TAX: dict[str, Any] = {
-    "gst_rates": ["0", "5", "18"],
-    "invoice_treatment": "split",
+    "gst_rates": ["0", "5", "18", "40"],
+    "invoice_treatment": "single",
     "split": {"goods_pct": "70", "goods_rate": "5", "goods_code": "8541", "goods_label": "Solar power generating system: supply",
               "service_rate": "18", "service_code": "9954", "service_label": "Installation and commissioning services"},
     "single": {"rate": "18", "code": "9954", "label": "Solar power plant: supply and installation"},
@@ -411,20 +412,23 @@ def milestones(s: Session, project: str) -> dict[str, Any]:
     contract = _contract(s, project)
     rows = s.execute(text(
         "SELECT m.id, m.seq, m.name, m.percent, m.amount, d.id AS doc_id, d.number, d.doc_date, d.total, "
-        "d.total - COALESCE((SELECT SUM(amount) FROM finance_allocations a WHERE a.target_id = d.id), 0) AS open "
+        "d.total - COALESCE((SELECT SUM(amount) FROM finance_allocations a WHERE a.target_id = d.id), 0) AS open, "
+        "(SELECT f.id FROM proforma_invoices f WHERE f.milestone_id = m.id AND f.status = 'issued') AS pf_id, "
+        "(SELECT f.number FROM proforma_invoices f WHERE f.milestone_id = m.id AND f.status = 'issued') AS pf_number "
         "FROM project_milestones m LEFT JOIN finance_documents d ON d.milestone_id = m.id "
         "WHERE m.project_code = :p ORDER BY m.seq, m.created_at"), {"p": project}).all()
     items = []
     for r in rows:
         if r.doc_id is None:
-            status, label = "to_bill", "Not yet invoiced"
+            status, label = "to_bill", f"Proforma {r.pf_number} sent" if r.pf_number else "Not yet invoiced"
         elif Decimal(r.open) <= 0:
             status, label = "paid", f"Invoiced {r.number} · paid"
         else:
             status, label = "invoiced", f"Invoiced {r.number}"
         items.append({"id": str(r.id), "seq": r.seq, "name": r.name, "percent": plain(Decimal(r.percent)), "amount": str(r.amount),
                       "status": status, "status_label": label, "invoice_id": str(r.doc_id) if r.doc_id else None,
-                      "invoice_number": r.number, "invoice_date": r.doc_date.isoformat() if r.doc_date else None})
+                      "invoice_number": r.number, "invoice_date": r.doc_date.isoformat() if r.doc_date else None,
+                      "proforma_id": str(r.pf_id) if r.pf_id else None, "proforma_number": r.pf_number})
     other = s.execute(text("SELECT COALESCE(SUM(taxable), 0), COUNT(*) FROM finance_documents WHERE project_code = :p "
                            "AND doc_type = 'customer_invoice' AND milestone_id IS NULL"), {"p": project}).one()
     planned = sum((Decimal(i["amount"]) for i in items), Decimal(0))

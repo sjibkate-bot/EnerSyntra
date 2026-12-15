@@ -47,8 +47,8 @@ def test_trial_balance_balances(client):
     tb = client.get("/api/finance/trial-balance", headers=login(client)).json()
     assert tb["total"] == "0.00"
     # Golden scenario and extra events (34,85,980) plus the demo finance story's receipts and payments, with project
-    # invoices taxed on the 70:30 split (8.9%) and 2% TDS deducted by Kaveri on its first milestone.
-    assert {r["account"]: r["balance"] for r in tb["rows"]}["110100"] == "4702855.00"
+    # invoices at 18% GST and 2% TDS (2,52,000) deducted by Kaveri on its first milestone.
+    assert {r["account"]: r["balance"] for r in tb["rows"]}["110100"] == "6784480.00"
 
 
 # ---- tenant isolation (row-level security) ------------------------------------------------

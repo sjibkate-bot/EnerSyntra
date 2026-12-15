@@ -231,3 +231,9 @@ def seed_finance_setup(s: Session, by: str = "finance@iniksa.com", today: date |
     last_month_end = T.replace(day=1) - timedelta(days=1)
     lock = last_month_end.replace(day=1) - timedelta(days=1)
     fs.set_lock(s, lock, "", by, "Amit Deshpande")
+
+    # A proforma sent to Narmada Pharma for the next milestone, waiting to become the tax invoice.
+    from enersynvra.finance import proforma
+    mid = s.execute(text("SELECT id FROM project_milestones WHERE project_code = 'PRJ-004' AND name = 'Installation complete'")).scalar_one()
+    proforma.issue(s, project="PRJ-004", milestone_id=str(mid), description="", amount=None, on=T - timedelta(days=3), valid_days=15,
+                   note="Please release payment on receipt; the tax invoice follows on payment.", by=by)

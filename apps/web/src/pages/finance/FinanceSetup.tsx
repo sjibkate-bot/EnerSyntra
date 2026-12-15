@@ -1,12 +1,13 @@
 // Billing milestones per project, and Finance setup for the finance manager: chart of accounts, account
 // mapping (maker-checker), GST and TDS, and the lock date.
 import { FormEvent, useEffect, useMemo, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CheckIcon } from "../../components/Brand";
 import { Field } from "../../components/LeadFields";
 import { ApiError, api } from "../../lib/api";
 import { useCan } from "../../lib/access";
-import { ChartAccount, FinanceConfig, MilestonePlan, TaxSetup, useFinanceConfig, useFinanceSetup, useMilestones } from "../../lib/finance";
+import { ChartAccount, FinanceConfig, MilestonePlan, Proforma, TaxSetup, useFinanceConfig, useFinanceSetup, useMilestones, useProformas } from "../../lib/finance";
 import { ago, date, inr2, inrCompact } from "../../lib/format";
 import { LoadError, Loading } from "../Dashboard";
 import { FinanceShell, Modal } from "./FinancePages";
@@ -41,6 +42,7 @@ export function FinanceBilling() {
           {plan.data && p && (editing
             ? <MilestoneEditor plan={plan.data} onDone={() => setEditing(false)} />
             : <MilestoneTable plan={plan.data} name={`${p.name}, ${p.customer}`} canEdit={canEdit} open={open} onEdit={() => setEditing(true)} />)}
+          {p && !editing && <ProformaList project={p.code} canEdit={canEdit} open={open} />}
         </>
       )}
     </FinanceShell>
@@ -50,6 +52,7 @@ export function FinanceBilling() {
 function MilestoneTable({ plan, name, canEdit, open, onEdit }: {
   plan: MilestonePlan; name: string; canEdit: boolean; open: (m: Modal) => void; onEdit: () => void;
 }) {
+  const navigate = useNavigate();
   const billedPct = Number(plan.contract_value) ? (Number(plan.billed_on_milestones) / Number(plan.contract_value)) * 100 : 0;
   return (
     <section className="panel" aria-labelledby="ms-h">
@@ -73,9 +76,11 @@ function MilestoneTable({ plan, name, canEdit, open, onEdit }: {
                     <td>{m.name}</td>
                     <td className="r">{Number(m.percent)}%</td>
                     <td className="r">{inr2(m.amount)}</td>
-                    <td><span className={`pill ${msPill[m.status]}`}>{m.status === "to_bill" ? "Not yet invoiced" : m.status === "paid" ? "Paid" : "Invoiced"}</span>
+                    <td><span className={`pill ${msPill[m.status]}`}>{m.status === "to_bill" ? (m.proforma_id ? "Proforma sent" : "Not yet invoiced") : m.status === "paid" ? "Paid" : "Invoiced"}</span>
                       {m.invoice_number && <span className="sub">{m.invoice_number} · {date(m.invoice_date!)}</span>}</td>
                     <td className="r">
+                      {m.proforma_id && <button className="link-btn" onClick={() => navigate(`/proforma/${m.proforma_id}`)}>{m.proforma_number}</button>}
+                      {m.status === "to_bill" && canEdit && !m.proforma_id && <button className="btn btn-ghost btn-small" onClick={() => open({ kind: "proforma", project: plan.project, milestone: m.id })}>Proforma</button>}{" "}
                       {m.status === "to_bill" && canEdit && <button className="btn btn-primary btn-small" onClick={() => open({ kind: "invoice", project: plan.project, milestone: m.id })}>Invoice</button>}
                       {m.invoice_id && <button className="link-btn" onClick={() => open({ kind: "doc", id: m.invoice_id! })}>Open {m.invoice_number}</button>}
                     </td>
@@ -86,6 +91,60 @@ function MilestoneTable({ plan, name, canEdit, open, onEdit }: {
           </div>
         )}
         {plan.items.length > 0 && !plan.complete && <p className="form-error">The milestones do not add up to the contract value. Edit them so the whole contract is billed.</p>}
+      </div>
+    </section>
+  );
+}
+
+const pfPill = { issued: "pill-info", converted: "pill-good", cancelled: "" } as const;
+
+/** Proforma invoices for one project: sent without GST, then converted into the tax invoice or cancelled. */
+function ProformaList({ project, canEdit, open }: { project: string; canEdit: boolean; open: (m: Modal) => void }) {
+  const q = useProformas(project);
+  const navigate = useNavigate();
+  const qc = useQueryClient();
+  const [cancelling, setCancelling] = useState<string | null>(null);
+  const [reason, setReason] = useState("");
+  const cancel = useMutation({
+    mutationFn: (id: string) => api<Proforma>(`/api/finance/proformas/${id}/cancel`, { method: "POST", body: JSON.stringify({ reason }) }),
+    onSuccess: () => { setCancelling(null); setReason(""); qc.invalidateQueries({ queryKey: ["fin"] }); },
+  });
+  return (
+    <section className="panel" aria-labelledby="pf-h">
+      <div className="panel-head"><h2 id="pf-h">Proforma invoices</h2>
+        {canEdit && <button className="btn btn-ghost btn-small" onClick={() => open({ kind: "proforma", project })}>New proforma</button>}</div>
+      <div className="panel-body">
+        <p className="muted">A request for payment before the tax invoice, without GST. It posts nothing to the books until the tax invoice is raised.</p>
+        {q.data && !q.data.length && <p>None yet.</p>}
+        {q.data && q.data.length > 0 && (
+          <div className="table-wrap">
+            <table className="data">
+              <thead><tr><th>Proforma</th><th>For</th><th className="r">Amount (no GST)</th><th>Status</th><th /></tr></thead>
+              <tbody>{q.data.map((pf) => (
+                <tr key={pf.id}>
+                  <td><button className="link-btn" onClick={() => navigate(`/proforma/${pf.id}`)}>{pf.number}</button><span className="sub">{date(pf.date)}</span></td>
+                  <td>{pf.milestone_name ?? pf.description}{pf.cancel_reason && <span className="sub">Cancelled: {pf.cancel_reason}</span>}</td>
+                  <td className="r">{inr2(pf.amount)}</td>
+                  <td><span className={`pill ${pf.expired ? "pill-warning" : pfPill[pf.status]}`}>{pf.status_label}</span></td>
+                  <td className="r">
+                    {pf.status === "issued" && canEdit && (cancelling === pf.id ? (
+                      <span className="inline-cancel">
+                        <input aria-label="Why cancel" value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Reason" autoFocus />
+                        <button className="btn btn-ghost btn-small" disabled={reason.trim().length < 3 || cancel.isPending} onClick={() => cancel.mutate(pf.id)}>Cancel it</button>
+                        <button className="link-btn" onClick={() => setCancelling(null)}>Keep</button>
+                      </span>
+                    ) : (
+                      <>
+                        <button className="btn btn-primary btn-small" onClick={() => open({ kind: "invoice", proforma: pf })}>Raise tax invoice</button>{" "}
+                        <button className="link-btn" onClick={() => { setCancelling(pf.id); setReason(""); }}>Cancel</button>
+                      </>
+                    ))}
+                  </td>
+                </tr>
+              ))}</tbody>
+            </table>
+          </div>
+        )}
       </div>
     </section>
   );

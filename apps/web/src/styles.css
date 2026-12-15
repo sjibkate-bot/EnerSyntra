@@ -1042,3 +1042,6 @@ table.data td input:focus, table.data td select:focus { border-color: var(--cano
   table.coa-table td:nth-child(3) { width: 120px; }
   table.coa-table td:nth-child(1) { width: 64px; }
 }
+.inline-cancel { display: inline-flex; gap: 6px; align-items: center; flex-wrap: wrap; justify-content: flex-end; }
+.inline-cancel input { width: 160px; height: 32px; }
+.pf-not-tax { margin-top: 10px; font-weight: 600; }

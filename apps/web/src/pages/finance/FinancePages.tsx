@@ -5,13 +5,14 @@ import { CheckIcon } from "../../components/Brand";
 import { AgeingBars, CashFlowChart, ProjectMarginBars } from "../../components/FinanceCharts";
 import { api } from "../../lib/api";
 import { useCan } from "../../lib/access";
-import { FinDoc, Overview as OverviewData, Payables as PayablesData, ProfitLoss as PL, Receivables as ReceivablesData, statusPill } from "../../lib/finance";
+import { FinDoc, Proforma, Overview as OverviewData, Payables as PayablesData, ProfitLoss as PL, Receivables as ReceivablesData, statusPill } from "../../lib/finance";
 import type { Journal, TrialBalance } from "../../lib/types";
 import { date, dayMonth, eventLabel, inr, inr2, inrCompact } from "../../lib/format";
 import { LoadError, Loading } from "../Dashboard";
-import { DocumentDrawer, PaymentDialog, RaiseInvoiceDialog, RecordBillDialog } from "./FinanceDialogs";
+import { DocumentDrawer, PaymentDialog, ProformaDialog, RaiseInvoiceDialog, RecordBillDialog } from "./FinanceDialogs";
 
-export type Modal = { kind: "invoice"; project?: string; milestone?: string } | { kind: "bill" } | { kind: "pay"; doc: FinDoc } | { kind: "doc"; id: string } | null;
+export type Modal = { kind: "invoice"; project?: string; milestone?: string; proforma?: Proforma } | { kind: "bill" }
+  | { kind: "proforma"; project: string; milestone?: string } | { kind: "pay"; doc: FinDoc } | { kind: "doc"; id: string } | null;
 
 /** Header, tabs and the two everyday actions, shared by all Finance screens. */
 export function FinanceShell({ title, summary, children }: { title: string; summary: string; children: (open: (m: Modal) => void) => ReactNode }) {
@@ -41,7 +42,9 @@ export function FinanceShell({ title, summary, children }: { title: string; summ
       </nav>
       {notice && <div className="notice" role="status"><CheckIcon />{notice}<button className="link-btn" onClick={() => setNotice(null)}>Dismiss</button></div>}
       {children(setModal)}
-      {modal?.kind === "invoice" && <RaiseInvoiceDialog project={modal.project} milestone={modal.milestone} onClose={() => setModal(null)} onDone={(d) => done(`${d.number} raised to ${d.counterparty} for ${inr2(d.total)} and posted to the books.`)} />}
+      {modal?.kind === "proforma" && <ProformaDialog project={modal.project} milestone={modal.milestone} onClose={() => setModal(null)}
+        onDone={(pf) => done(`${pf.number} saved for ${inr2(pf.amount)}, without GST. Open it to print or save as PDF.`)} />}
+      {modal?.kind === "invoice" && <RaiseInvoiceDialog project={modal.project} milestone={modal.milestone} proforma={modal.proforma} onClose={() => setModal(null)} onDone={(d) => done(`${d.number} raised to ${d.counterparty} for ${inr2(d.total)} and posted to the books.`)} />}
       {modal?.kind === "bill" && <RecordBillDialog onClose={() => setModal(null)} onDone={(d) => done(`${d.number} from ${d.counterparty} recorded: ${inr2(d.total)} to pay by ${d.due_date ? date(d.due_date) : "the due date"}.`)} />}
       {modal?.kind === "pay" && <PaymentDialog doc={modal.doc} onClose={() => setModal(null)}
         onDone={(d) => done(d.status === "paid" ? `${d.number} is now fully paid.` : `Payment recorded on ${d.number}; ${inr2(d.outstanding)} still outstanding.`)} />}

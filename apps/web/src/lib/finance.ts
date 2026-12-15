@@ -74,7 +74,17 @@ export type FinanceSetup = {
 export type Milestone = {
   id: string; seq: number; name: string; percent: string; amount: string; status: "to_bill" | "invoiced" | "paid";
   status_label: string; invoice_id: string | null; invoice_number: string | null; invoice_date: string | null;
+  proforma_id: string | null; proforma_number: string | null;
 };
+
+export type Proforma = {
+  id: string; number: string; project: string; project_name: string; customer: string; milestone_id: string | null;
+  milestone_name: string | null; description: string; amount: string; date: string; valid_until: string; note: string;
+  bill_to: Party; ship_to: Party; status: "issued" | "converted" | "cancelled"; status_label: string; expired: boolean;
+  invoice_id: string | null; invoice_number: string | null; cancel_reason: string | null; amount_in_words: string;
+};
+export const useProformas = (project: string) =>
+  useQuery({ queryKey: ["fin", "proformas", project], queryFn: () => api<Proforma[]>(`/api/finance/proformas?project=${project}`), enabled: !!project });
 export type MilestonePlan = {
   project: string; contract_value: string; items: Milestone[]; planned: string; billed_on_milestones: string; left_to_bill: string;
   other_invoices: string; other_invoice_count: number; complete: boolean; template: { name: string; percent: string }[];

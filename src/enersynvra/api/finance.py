@@ -226,6 +226,7 @@ def get_document(doc_id: str, _: Principal = Depends(VIEW), s: Session = Depends
 class InvoiceIn(BaseModel):
     project: str = Field(min_length=1, max_length=20)
     milestone_id: str | None = None
+    proforma_id: str | None = None
     description: str = Field(default="", max_length=200)
     taxable: Decimal | None = Field(default=None, gt=0, le=Decimal("1000000000"))
     treatment: str | None = Field(default=None, pattern="^(split|single)$")
@@ -236,9 +237,10 @@ class InvoiceIn(BaseModel):
 
 @router.post("/invoices", status_code=201)
 def raise_invoice(body: InvoiceIn, user: Principal = Depends(EDIT), s: Session = Depends(tenant_db)) -> dict[str, Any]:
-    if not body.milestone_id and body.taxable is None:
+    if not body.milestone_id and not body.proforma_id and body.taxable is None:
         raise HTTPException(422, "Enter the amount before GST, or choose a milestone.")
     doc_id = _run(lambda: docs.raise_invoice(s, _poster(s, user), project=body.project, milestone_id=body.milestone_id,
+                                             proforma_id=body.proforma_id,
                                              description=body.description.strip(), taxable=body.taxable or Decimal(0),
                                              treatment=body.treatment, gst_rate=body.gst_rate, on=body.date,
                                              due=body.due_date or body.date + timedelta(days=30)))
@@ -561,3 +563,47 @@ def invoice_print(doc_id: str, _: Principal = Depends(VIEW), s: Session = Depend
     d["place_code"] = india.CODE_OF.get(d.get("place_of_supply") or "", "")
     d["amount_in_words"] = fs.rupees_in_words(Decimal(d["total"]))
     return d
+
+
+# ---- proforma invoices: a request for payment without GST, before the tax invoice -----------------
+
+from ..finance import proforma as pf  # noqa: E402
+
+
+class ProformaIn(BaseModel):
+    project: str = Field(min_length=1, max_length=20)
+    milestone_id: str | None = None
+    description: str = Field(default="", max_length=200)
+    amount: Decimal | None = Field(default=None, gt=0, le=Decimal("1000000000"))
+    date: dt.date
+    valid_days: int = Field(default=15, ge=1, le=180)
+    note: str = Field(default="", max_length=500)
+
+
+@router.get("/proformas")
+def proformas(project: str | None = None, _: Principal = Depends(VIEW), s: Session = Depends(tenant_db)) -> list[dict[str, Any]]:
+    return pf.list_for(s, project)
+
+
+@router.post("/proformas", status_code=201)
+def issue_proforma(body: ProformaIn, user: Principal = Depends(EDIT), s: Session = Depends(tenant_db)) -> dict[str, Any]:
+    pid = _run(lambda: pf.issue(s, project=body.project, milestone_id=body.milestone_id, description=body.description,
+                                amount=body.amount, on=body.date, valid_days=body.valid_days, note=body.note, by=user.email))
+    out: dict[str, Any] = _run(lambda: pf.get(s, pid))
+    return out
+
+
+@router.get("/proformas/{pid}")
+def get_proforma(pid: str, _: Principal = Depends(VIEW), s: Session = Depends(tenant_db)) -> dict[str, Any]:
+    out: dict[str, Any] = _run(lambda: pf.get(s, pid))
+    return out
+
+
+class CancelIn(BaseModel):
+    reason: str = Field(max_length=300)
+
+
+@router.post("/proformas/{pid}/cancel")
+def cancel_proforma(pid: str, body: CancelIn, user: Principal = Depends(EDIT), s: Session = Depends(tenant_db)) -> dict[str, Any]:
+    out: dict[str, Any] = _run(lambda: pf.cancel(s, pid, body.reason, user.email))
+    return out

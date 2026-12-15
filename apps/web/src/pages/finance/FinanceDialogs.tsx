@@ -4,7 +4,7 @@ import { Dialog, Drawer } from "../../components/Dialog";
 import { Field } from "../../components/LeadFields";
 import { ApiError, api } from "../../lib/api";
 import { useNavigate } from "react-router-dom";
-import { FIN_KEYS, FinDoc, InvoicePreview, statusPill, useFinanceSetup, useMilestones } from "../../lib/finance";
+import { FIN_KEYS, FinDoc, InvoicePreview, Proforma, statusPill, useFinanceSetup, useMilestones } from "../../lib/finance";
 import { date, inr2, inrCompact, todayIso } from "../../lib/format";
 
 const plusDays = (iso: string, n: number) => {
@@ -26,15 +26,16 @@ function useSave<T>(url: string, onDone: (d: FinDoc) => void) {
   return { m, error, setError };
 }
 
-export function RaiseInvoiceDialog({ onClose, onDone, project: initial, milestone: initialMilestone }: {
-  onClose: () => void; onDone: (d: FinDoc) => void; project?: string; milestone?: string;
+export function RaiseInvoiceDialog({ onClose, onDone, project: initial, milestone: initialMilestone, proforma }: {
+  onClose: () => void; onDone: (d: FinDoc) => void; project?: string; milestone?: string; proforma?: Proforma;
 }) {
   const setup = useFinanceSetup();
-  const [project, setProject] = useState(initial ?? "");
+  const [project, setProject] = useState(proforma?.project ?? initial ?? "");
   const plan = useMilestones(project);
-  const [milestone, setMilestone] = useState(initialMilestone ?? "");   // milestone id, "other" or ""
-  const [description, setDescription] = useState("");
-  const [taxable, setTaxable] = useState("");
+  // milestone id, "other" or ""; an invoice for a proforma takes its milestone, or its amount and description
+  const [milestone, setMilestone] = useState(proforma ? (proforma.milestone_id ?? "other") : (initialMilestone ?? ""));
+  const [description, setDescription] = useState(proforma && !proforma.milestone_id ? proforma.description : "");
+  const [taxable, setTaxable] = useState(proforma && !proforma.milestone_id ? proforma.amount : "");
   const tax = setup.data?.tax;
   const [treatment, setTreatment] = useState<"split" | "single" | "">("");
   const [rate, setRate] = useState("");
@@ -68,24 +69,26 @@ export function RaiseInvoiceDialog({ onClose, onDone, project: initial, mileston
   function submit(e: FormEvent) {
     e.preventDefault(); setTried(true); setError(null);
     if (Object.values(errs).some(Boolean)) return;
+    const pf = proforma ? { proforma_id: proforma.id } : {};
     m.mutate(ms
-      ? { project, milestone_id: ms.id, treatment: mode, gst_rate: mode === "single" ? gstRate : null, date: on, due_date: due }
-      : { project, description: description.trim(), taxable: amount, treatment: mode, gst_rate: mode === "single" ? gstRate : null, date: on, due_date: due });
+      ? { ...pf, project, milestone_id: ms.id, treatment: mode, gst_rate: mode === "single" ? gstRate : null, date: on, due_date: due }
+      : { ...pf, project, description: description.trim(), taxable: amount, treatment: mode, gst_rate: mode === "single" ? gstRate : null, date: on, due_date: due });
   }
   const pv = preview.data;
   return (
-    <Dialog title="Raise an invoice" onClose={onClose} wide>
+    <Dialog title={proforma ? `Tax invoice for ${proforma.number}` : "Raise an invoice"} onClose={onClose} wide>
       <form onSubmit={submit} noValidate>
+        {proforma && <p className="muted">The tax invoice for proforma {proforma.number}: same {proforma.milestone_id ? "milestone" : "amount"}, now with GST. The proforma is then closed.</p>}
         <div className="form-grid">
           <Field label="Project" required error={tried ? errs.project : undefined} k="inv-project">
-            <select value={project} onChange={(e) => { setProject(e.target.value); setMilestone(""); }} autoFocus={!initial}>
+            <select value={project} onChange={(e) => { setProject(e.target.value); setMilestone(""); }} autoFocus={!initial && !proforma} disabled={!!proforma}>
               <option value="">Choose…</option>
               {setup.data?.projects.map((x) => <option key={x.code} value={x.code}>{x.code} · {x.customer}</option>)}
             </select>
           </Field>
           <Field label="Milestone" required error={tried ? errs.milestone : undefined} k="inv-milestone"
                  hint={project && plan.data && !items.length ? "This project has no milestones yet. Set them up under Billing." : undefined}>
-            <select value={milestone} onChange={(e) => setMilestone(e.target.value)} disabled={!project}>
+            <select value={milestone} onChange={(e) => setMilestone(e.target.value)} disabled={!project || !!proforma}>
               <option value="">{project ? "Choose…" : "Choose the project first"}</option>
               {items.map((x) => (
                 <option key={x.id} value={x.id} disabled={x.status !== "to_bill"}>
@@ -360,5 +363,81 @@ export function DocumentDrawer({ id, onClose, canEdit, onPay }: { id: string; on
         </div>
       )}
     </Drawer>
+  );
+}
+
+/** A proforma invoice: what the customer is asked to pay, without GST. It posts nothing to the books. */
+export function ProformaDialog({ project, milestone: initial, onClose, onDone }: {
+  project: string; milestone?: string; onClose: () => void; onDone: (p: Proforma) => void;
+}) {
+  const qc = useQueryClient();
+  const setup = useFinanceSetup();
+  const plan = useMilestones(project);
+  const [milestone, setMilestone] = useState(initial ?? "");
+  const [description, setDescription] = useState("");
+  const [amount, setAmount] = useState("");
+  const [on, setOn] = useState(todayIso());
+  const [days, setDays] = useState("15");
+  const [note, setNote] = useState("");
+  const [tried, setTried] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const items = (plan.data?.items ?? []).filter((x) => x.status === "to_bill");
+  const ms = items.find((x) => x.id === milestone);
+  const p = setup.data?.projects.find((x) => x.code === project);
+  const m = useMutation({
+    mutationFn: (body: unknown) => api<Proforma>("/api/finance/proformas", { method: "POST", body: JSON.stringify(body) }),
+    onSuccess: (pf) => { qc.invalidateQueries({ queryKey: ["fin"] }); onDone(pf); },
+    onError: (e) => setError(e instanceof ApiError ? e.message : "This could not be saved. Try again."),
+  });
+  const other = milestone === "other";
+  const errs = {
+    milestone: !milestone ? "Choose the milestone, or Other." : ms?.proforma_number ? `${ms.proforma_number} is already open for this milestone.` : undefined,
+    description: other && description.trim().length < 3 ? "Say what the customer is paying for." : undefined,
+    amount: other && !amountOk(amount) ? "Enter the amount." : undefined,
+    days: !/^\d+$/.test(days) || Number(days) < 1 || Number(days) > 180 ? "Between 1 and 180 days." : undefined,
+  };
+  function submit(e: FormEvent) {
+    e.preventDefault(); setTried(true); setError(null);
+    if (Object.values(errs).some(Boolean)) return;
+    m.mutate(ms ? { project, milestone_id: ms.id, date: on, valid_days: Number(days), note: note.trim() }
+      : { project, description: description.trim(), amount: amount.replace(/,/g, ""), date: on, valid_days: Number(days), note: note.trim() });
+  }
+  const shown = ms ? Number(ms.amount) : amountOk(amount) ? num(amount) : 0;
+  return (
+    <Dialog title="Send a proforma invoice" onClose={onClose}>
+      <form onSubmit={submit} noValidate>
+        <p className="muted">{p ? `${p.customer} · ${p.name}. ` : ""}A proforma asks for payment before the tax invoice. It carries no GST and posts nothing to the books.</p>
+        <Field label="For" required error={tried ? errs.milestone : undefined} k="pf-ms">
+          <select value={milestone} onChange={(e) => setMilestone(e.target.value)} autoFocus={!initial}>
+            <option value="">Choose…</option>
+            {items.map((x) => <option key={x.id} value={x.id} disabled={!!x.proforma_number}>{x.name} · {inrCompact(x.amount)}{x.proforma_number ? ` · ${x.proforma_number} open` : ""}</option>)}
+            <option value="other">Other: a variation or extra work</option>
+          </select>
+        </Field>
+        {other && (
+          <div className="form-grid">
+            <Field label="What is being charged" required wide error={tried ? errs.description : undefined} k="pf-desc">
+              <input value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Additional string of 22 modules" />
+            </Field>
+            <Field label="Amount (₹)" required error={tried ? errs.amount : undefined} k="pf-amt">
+              <input inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} />
+            </Field>
+          </div>
+        )}
+        <div className="form-grid">
+          <Field label="Date" required><input type="date" value={on} max={todayIso()} onChange={(e) => setOn(e.target.value)} /></Field>
+          <Field label="Valid for (days)" required error={tried ? errs.days : undefined} k="pf-days"><input inputMode="numeric" value={days} onChange={(e) => setDays(e.target.value)} /></Field>
+          <Field label="Note to the customer" wide><input value={note} onChange={(e) => setNote(e.target.value)} placeholder="Please release payment on receipt; the tax invoice follows." /></Field>
+        </div>
+        <dl className="totals">
+          <div className="grand"><dt>Amount requested (GST extra on the tax invoice)</dt><dd>{shown ? inr2(shown) : "–"}</dd></div>
+        </dl>
+        {error && <div className="form-error" role="alert">{error}</div>}
+        <div className="form-actions">
+          <button className="btn btn-primary" type="submit" disabled={m.isPending}>{m.isPending ? "Saving…" : "Save proforma"}</button>
+          <button className="btn btn-ghost" type="button" onClick={onClose}>Cancel</button>
+        </div>
+      </form>
+    </Dialog>
   );
 }

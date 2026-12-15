@@ -6,6 +6,7 @@ import Approvers from "./pages/settings/Approvers";
 import { QuoteList } from "./pages/commercial/CommercialPages";
 import QuoteDetail from "./pages/commercial/QuoteDetail";
 import TaxInvoice from "./pages/finance/TaxInvoice";
+import ProformaPrint from "./pages/finance/ProformaPrint";
 import { FinanceBilling, FinanceSetupPage } from "./pages/finance/FinanceSetup";
 import Proposal from "./pages/commercial/Proposal";
 import QuotePolicy from "./pages/settings/QuotePolicy";
@@ -50,6 +51,7 @@ createRoot(document.getElementById("root")!).render(
           <Route path="/login" element={<Login />} />
           <Route path="/proposal/:id" element={<Proposal />} />
           <Route path="/tax-invoice/:id" element={<TaxInvoice />} />
+          <Route path="/proforma/:id" element={<ProformaPrint />} />
           <Route path="/app" element={<AppShell />}>
             <Route index element={<Dashboard />} />
             <Route path="crm" element={<RequireModule module="acquisition"><Pipeline /></RequireModule>} />

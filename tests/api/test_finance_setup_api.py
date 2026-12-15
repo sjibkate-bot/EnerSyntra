@@ -27,6 +27,8 @@ def test_seeded_milestones_show_what_is_billed(client):
     h = login(client, "finance@iniksa.com")
     plan = client.get("/api/finance/projects/PRJ-003/milestones", headers=h).json()
     assert plan["complete"] and plan["planned"] == plan["contract_value"] == "21000000.00"
+    narmada = {m["name"]: m for m in client.get("/api/finance/projects/PRJ-004/milestones", headers=h).json()["items"]}
+    assert narmada["Installation complete"]["proforma_number"] and narmada["Installation complete"]["status"] == "to_bill"
     by = {m["name"]: m for m in plan["items"]}
     assert by["Supply of modules and inverters"]["status"] == "paid"
     assert by["Installation complete"]["status"] == "invoiced"
@@ -34,12 +36,23 @@ def test_seeded_milestones_show_what_is_billed(client):
     assert [x["percent"] for x in plan["template"]] == ["10", "60", "20", "10"]
 
 
-def test_milestone_invoice_splits_gst_70_30_and_bills_once(client):
+def test_milestone_invoice_is_18_percent_and_bills_once(client):
+    h = login(client, "finance@iniksa.com")
+    m = milestone(client, h, "PRJ-003", "Commissioning")
+    r = client.post("/api/finance/invoices", headers=h, json={"project": "PRJ-003", "milestone_id": m["id"], "date": TODAY})
+    inv = r.json()
+    assert r.status_code == 201 and inv["taxable"] == "2100000.00" and inv["igst"] == "378000.00" and inv["total"] == "2478000.00"
+    assert [(x["hsn_sac"], x["rate"]) for x in inv["tax_lines"]] == [("9954", "18")]
+
+
+def test_milestone_invoice_splits_gst_70_30_when_chosen(client):
     h = login(client, "finance@iniksa.com")
     m = milestone(client, h, "PRJ-002", "Installation complete")
-    preview = client.post("/api/finance/invoices/preview", headers=h, json={"project": "PRJ-002", "milestone_id": m["id"]}).json()
+    preview = client.post("/api/finance/invoices/preview", headers=h, json={"project": "PRJ-002", "milestone_id": m["id"],
+                                                                            "treatment": "split"}).json()
     assert preview["supply_type"] == "intra" and preview["place_of_supply"] == "Maharashtra"
-    r = client.post("/api/finance/invoices", headers=h, json={"project": "PRJ-002", "milestone_id": m["id"], "date": TODAY})
+    r = client.post("/api/finance/invoices", headers=h, json={"project": "PRJ-002", "milestone_id": m["id"], "treatment": "split",
+                                                              "date": TODAY})
     assert r.status_code == 201, r.text
     inv = r.json()
     # 50% of 79.2 L: 70% goods at 5% and 30% services at 18%, within Maharashtra so CGST + SGST.
@@ -50,7 +63,7 @@ def test_milestone_invoice_splits_gst_70_30_and_bills_once(client):
     assert preview["total"] == inv["total"]
     again = client.post("/api/finance/invoices", headers=h, json={"project": "PRJ-002", "milestone_id": m["id"], "date": TODAY})
     assert again.status_code == 409 and "already been invoiced" in again.text
-    other = milestone(client, h, "PRJ-003", "Commissioning")
+    other = milestone(client, h, "PRJ-003", "Performance test after 3 months")
     r = client.post("/api/finance/invoices", headers=h, json={"project": "PRJ-002", "milestone_id": other["id"], "date": TODAY})
     assert r.status_code == 422 and "milestone of this project" in r.text
 
@@ -60,7 +73,7 @@ def test_inter_state_invoice_is_igst(client):
     r = client.post("/api/finance/invoices", headers=h, json={"project": "PRJ-005", "description": "Variation: extra earthing pits",
                                                               "taxable": "100000", "date": TODAY})
     inv = r.json()
-    assert r.status_code == 201 and inv["igst"] == "8900.00" and inv["cgst"] == "0.00" and inv["place_of_supply"] == "Gujarat"
+    assert r.status_code == 201 and inv["igst"] == "18000.00" and inv["cgst"] == "0.00" and inv["place_of_supply"] == "Gujarat"
     assert inv["milestone_id"] is None
 
 
@@ -193,13 +206,13 @@ def test_lock_date_closes_the_books(client):
 def test_tax_setup_validation_and_save(client):
     f = login(client, "finance@iniksa.com")
     tax = client.get("/api/finance/config", headers=f).json()["tax"]
-    assert tax["invoice_treatment"] == "split" and tax["split"]["goods_pct"] == "70"
+    assert tax["invoice_treatment"] == "single" and tax["single"]["rate"] == "18" and tax["split"]["goods_pct"] == "70"
     bad = {**tax, "split": {**tax["split"], "goods_pct": "0"}}
     assert client.put("/api/finance/tax", headers=f, json=bad).status_code == 422
-    changed = {**tax, "gst_rates": ["0", "5", "18", "40"]}
+    changed = {**tax, "gst_rates": ["0", "5", "18", "28", "40"]}
     r = client.put("/api/finance/tax", headers=f, json=changed)
-    assert r.status_code == 200 and r.json()["gst_rates"] == ["0", "5", "18", "40"]
-    assert client.put("/api/finance/tax", headers=f, json=tax).json()["gst_rates"] == ["0", "5", "18"]
+    assert r.status_code == 200 and r.json()["gst_rates"] == ["0", "5", "18", "28", "40"]
+    assert client.put("/api/finance/tax", headers=f, json=tax).json()["gst_rates"] == ["0", "5", "18", "40"]
 
 
 def test_tax_invoice_print(client):
@@ -209,7 +222,7 @@ def test_tax_invoice_print(client):
     p = client.get(f"/api/finance/invoices/{inv['id']}/print", headers=h).json()
     assert p["supplier"]["gstin"] == "27AAGCI5501N1Z3" and p["supplier"]["state_code"] == "27"
     assert p["place_of_supply"] == "Tamil Nadu" and p["place_code"] == "33" and Decimal(p["igst"]) > 0
-    assert p["amount_in_words"].startswith("Rupees Forty Five Lakh") and p["amount_in_words"].endswith("Only")
+    assert p["amount_in_words"].startswith("Rupees Forty Nine Lakh Fifty Six Thousand") and p["amount_in_words"].endswith("Only")
     assert p["bill_to"]["name"] == "Kaveri Auto Components"
     # The golden invoice from before the split still prints, as one line with CGST and SGST.
     old = next(d for d in client.get("/api/finance/receivables", headers=h).json()["invoices"] if d["number"] == "INV-0001")
@@ -248,3 +261,44 @@ def test_cash_follows_a_remapped_bank_account(client):
     assert Decimal(client.get("/api/dashboard", headers=f).json()["kpis"]["bank_balance"]) == before + 1000
     client.post("/api/finance/mapping", headers=a, json={"accounts": accounts, "note": "Back to HDFC"})
     assert client.post("/api/finance/mapping/approve", headers=f).status_code == 200
+
+
+def test_proforma_has_no_gst_posts_nothing_and_converts_to_the_tax_invoice(client):
+    h = login(client, "finance@iniksa.com")
+    journals0 = len(client.get("/api/finance/journals?limit=500", headers=h).json())
+    m = next(x for x in client.get("/api/finance/projects/PRJ-005/milestones", headers=h).json()["items"] if x["status"] == "to_bill")
+    r = client.post("/api/finance/proformas", headers=h, json={"project": "PRJ-005", "milestone_id": m["id"], "date": TODAY})
+    pi = r.json()
+    assert r.status_code == 201 and pi["number"].startswith("PI-") and pi["amount"] == m["amount"] and pi["status"] == "issued"
+    assert "gst" not in pi and pi["amount_in_words"].endswith("Only") and pi["bill_to"]["name"] == "Indus Precision Castings"
+    assert len(client.get("/api/finance/journals?limit=500", headers=h).json()) == journals0       # nothing in the books
+    again = client.post("/api/finance/proformas", headers=h, json={"project": "PRJ-005", "milestone_id": m["id"], "date": TODAY})
+    assert again.status_code == 409 and "already open" in again.text
+    # Raising the tax invoice on that milestone closes the proforma, and the invoice carries GST.
+    inv = client.post("/api/finance/invoices", headers=h, json={"project": "PRJ-005", "milestone_id": m["id"], "date": TODAY}).json()
+    assert Decimal(inv["gst"]) > 0
+    done = client.get(f"/api/finance/proformas/{pi['id']}", headers=h).json()
+    assert done["status"] == "converted" and done["invoice_number"] == inv["number"]
+    assert client.post(f"/api/finance/proformas/{pi['id']}/cancel", headers=h, json={"reason": "late"}).status_code == 409
+    r = client.post("/api/finance/proformas", headers=h, json={"project": "PRJ-005", "milestone_id": m["id"], "date": TODAY})
+    assert r.status_code == 409 and "already been invoiced" in r.text
+
+
+def test_proforma_for_other_work_cancel_and_convert(client):
+    h = login(client, "finance@iniksa.com")
+    r = client.post("/api/finance/proformas", headers=h, json={"project": "PRJ-001", "description": "Extra string of 22 modules",
+                                                               "amount": "250000", "date": TODAY, "valid_days": 10})
+    pi = r.json()
+    assert r.status_code == 201 and pi["valid_until"] == (date.today() + timedelta(days=10)).isoformat()
+    assert client.post(f"/api/finance/proformas/{pi['id']}/cancel", headers=h, json={"reason": ""}).status_code == 422
+    assert client.post(f"/api/finance/proformas/{pi['id']}/cancel", headers=h, json={"reason": "Customer revised the scope"}).json()["status"] == "cancelled"
+    pi2 = client.post("/api/finance/proformas", headers=h, json={"project": "PRJ-001", "description": "Extra string of 20 modules",
+                                                                 "amount": "230000", "date": TODAY}).json()
+    inv = client.post("/api/finance/invoices", headers=h, json={"project": "PRJ-001", "proforma_id": pi2["id"], "date": TODAY}).json()
+    assert inv["taxable"] == "230000.00" and inv["gst"] == "41400.00" and inv["description"] == "Extra string of 20 modules"
+    assert client.get(f"/api/finance/proformas/{pi2['id']}", headers=h).json()["status"] == "converted"
+    wrong = client.post("/api/finance/proformas", headers=h, json={"project": "PRJ-001", "description": "Other", "amount": "1000", "date": TODAY}).json()
+    r = client.post("/api/finance/invoices", headers=h, json={"project": "PRJ-002", "proforma_id": wrong["id"], "date": TODAY})
+    assert r.status_code == 422 and "another project" in r.text
+    assert client.post("/api/finance/proformas", headers=login(client, "vikram@iniksa.com"),
+                       json={"project": "PRJ-001", "description": "x", "amount": "1", "date": TODAY}).status_code == 403
