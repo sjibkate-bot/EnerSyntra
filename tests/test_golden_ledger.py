@@ -29,7 +29,7 @@ def test_gross_profit_and_net_gst():
     eng, _ = run_golden()
     tb = eng.ledger.trial_balance(t.COMPANY)
     assert -tb["410100"] - tb["510100"] == Decimal("100000.00")
-    assert -tb["220100"] - tb["140100"] == Decimal("18000.00")
+    assert -tb["220110"] - tb["220120"] - tb["140100"] == Decimal("18000.00")   # CGST + SGST out, IGST in
 
 
 def test_po_approval_is_commitment_only():

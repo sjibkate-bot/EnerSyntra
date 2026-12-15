@@ -33,10 +33,11 @@ export function Projects() {
                   <td><strong>{p.code}</strong> {p.name}<span className="sub">{p.customer} · {p.city} · {kwp(p.capacity_kwp)}</span></td>
                   <td><span className="pill">{stageLabel[p.stage]}</span></td>
                   <td className="r">{inrCompact(p.contract_value)}</td>
-                  <td className="r">{inrCompact(p.eac)}<span className="sub">{inrCompact(p.actual_cost)} spent, {inrCompact(p.committed_cost)} committed</span></td>
-                  <td className="r">{pct(p.budget_margin_pct)}</td>
+                  <td className="r">{p.eac === null ? <span className="muted" title="Your role does not see project costs">Not shown</span> : (
+                    <>{inrCompact(p.eac)}<span className="sub">{inrCompact(p.actual_cost ?? 0)} spent, {inrCompact(p.committed_cost ?? 0)} committed</span></>)}</td>
+                  <td className="r">{p.budget_margin_pct === null ? <span className="muted">Not shown</span> : pct(p.budget_margin_pct)}</td>
                   <td className="r">
-                    {p.at_risk ? (
+                    {p.forecast_margin_pct === null ? <span className="muted">Not shown</span> : p.at_risk ? (
                       <span className="pill pill-critical"><SeverityIcon severity="critical" />{pct(p.forecast_margin_pct)} at risk</span>
                     ) : pct(p.forecast_margin_pct)}
                   </td>

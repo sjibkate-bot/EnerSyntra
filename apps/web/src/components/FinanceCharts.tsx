@@ -89,7 +89,7 @@ export function AgeingBars({ buckets, onPick }: { buckets: Bucket[]; onPick?: (k
 }
 
 /** Revenue booked per project with its gross margin. */
-export function ProjectMarginBars({ rows }: { rows: { name: string; project: string | null; project_name?: string; revenue: string; gross_margin_pct: string | null; gross_profit: string }[] }) {
+export function ProjectMarginBars({ rows }: { rows: { name: string; project: string | null; project_name?: string; revenue: string; gross_margin_pct: string | null; gross_profit: string | null }[] }) {
   const max = Math.max(...rows.map((r) => Number(r.revenue)), 1);
   return (
     <ul className="margin-bars" aria-label="Revenue and gross margin by project">

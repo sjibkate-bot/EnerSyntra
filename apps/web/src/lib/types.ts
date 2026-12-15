@@ -6,19 +6,20 @@ export type Project = {
   capacity_kwp: string;
   stage: string;
   contract_value: string;
-  budget_cost: string;
-  actual_cost: string;
-  committed_cost: string;
-  estimate_to_complete: string;
-  eac: string;
-  budget_margin_pct: string;
-  forecast_margin_pct: string;
-  forecast_margin: string;
+  // Costs are null for roles that see margin % only; margins too for roles that see prices only.
+  budget_cost: string | null;
+  actual_cost: string | null;
+  committed_cost: string | null;
+  estimate_to_complete: string | null;
+  eac: string | null;
+  budget_margin_pct: string | null;
+  forecast_margin_pct: string | null;
+  forecast_margin: string | null;
   billed: string;
   collected: string;
   receivable: string;
   target_commissioning: string;
-  at_risk: boolean;
+  at_risk: boolean | null;
 };
 
 export type Opportunity = {
@@ -76,10 +77,10 @@ export type Dashboard = {
     pipeline_count: number;
     active_projects: number;
     active_capacity_kwp: string;
-    forecast_margin_pct: string;
-    budget_margin_pct: string;
+    forecast_margin_pct: string | null;
+    budget_margin_pct: string | null;
     receivables: string;
-    projects_at_risk: number;
+    projects_at_risk: number | null;
     open_alerts: number;
     lost_kwh_today: string;
     bank_balance: string;

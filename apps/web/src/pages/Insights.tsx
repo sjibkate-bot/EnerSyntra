@@ -60,7 +60,7 @@ export default function Insights() {
         {sales && <div className="kpi"><div className="kpi-label">Win rate</div><div className="kpi-value">{winRate !== null ? `${winRate}%` : "–"}</div>
           <div className="kpi-sub">{won.length} won, {lost.length} lost{qualifiedRate ? ` · ${qualifiedRate}% of worked leads qualify` : ` · ${L.filter((l) => ["new", "contacted"].includes(l.status)).length} leads being worked`}</div></div>}
         {finance && p && <div className="kpi"><div className="kpi-label">Gross margin this year</div><div className="kpi-value">{p.gross_margin_pct ? `${p.gross_margin_pct}%` : "–"}</div>
-          <div className="kpi-sub">{inrCompact(p.gross_profit)} on {inrCompact(p.revenue)} revenue</div></div>}
+          <div className="kpi-sub">{p.gross_profit !== null ? `${inrCompact(p.gross_profit)} on ${inrCompact(p.revenue)} revenue` : `On ${inrCompact(p.revenue)} revenue`}</div></div>}
         {finance && fin.data && <div className="kpi"><div className="kpi-label">Cash position</div><div className="kpi-value">{inrCompact(fin.data.cash.bank_balance)}</div>
           <div className="kpi-sub">{inrCompact(fin.data.receivables.total)} to collect · {inrCompact(fin.data.payables.total)} to pay</div></div>}
       </section>
@@ -94,7 +94,7 @@ export default function Insights() {
             <Panel id="bi-pm" title="Revenue and margin by project" aside={<span className="aside">Dark part is gross profit</span>}>
               <ProjectMarginBars rows={p.projects} />
             </Panel>
-            {projects ? (
+            {projects && dash.data.projects.some((x) => x.forecast_margin_pct !== null) ? (
               <Panel id="bi-fc" title="Project margins, budget against forecast" aside={<Link className="aside" to="/app/projects">All projects</Link>}>
                 <MarginDumbbell projects={dash.data.projects.filter((x) => x.stage !== "handed_over")} floor={MARGIN_FLOOR} />
               </Panel>
@@ -103,7 +103,7 @@ export default function Insights() {
         </>
       )}
 
-      {!finance && projects && (
+      {!finance && projects && dash.data.projects.some((x) => x.forecast_margin_pct !== null) && (
         <>
           <h2 className="section-h">Projects</h2>
           <div className="grid-2">

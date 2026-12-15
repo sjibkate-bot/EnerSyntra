@@ -27,7 +27,7 @@ def event_specs(draw):
     if kind == "grn":
         return "GRN_POSTED", {"value": a}, {"document_type": "PO", "item_class": item}, t.SITE
     if kind == "bill":
-        return "VENDOR_BILL_POSTED", {"goods": a, "input_gst": b, "tds": tds, "payable": a + b - tds}, {}, {}
+        return "VENDOR_BILL_POSTED", {"goods": a, "cgst": 0, "sgst": 0, "igst": b, "tds": tds, "payable": a + b - tds}, {}, {}
     if kind == "pay":
         return "SUPPLIER_PAYMENT", {"amount": a}, t.BANK_ATTR, {}
     if kind == "issue":
@@ -35,8 +35,8 @@ def event_specs(draw):
     if kind == "accrue":
         return "PROJECT_COST_ACCRUED", {"amount": a}, {}, t.PROJECT
     if kind == "invoice":
-        return "CUSTOMER_INVOICE_POSTED", {"receivable": a + b, "revenue": a, "output_gst": b}, {}, t.PROJECT
-    return "CUSTOMER_RECEIPT", {"amount": a}, t.BANK_ATTR, t.PROJECT
+        return "CUSTOMER_INVOICE_POSTED", {"receivable": a + b, "revenue": a, "cgst": 0, "sgst": 0, "igst": b}, {}, t.PROJECT
+    return "CUSTOMER_RECEIPT", {"amount": a, "tds": 0, "settled": a}, t.BANK_ATTR, t.PROJECT
 
 
 @settings(max_examples=150, deadline=None)

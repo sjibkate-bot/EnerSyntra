@@ -131,9 +131,23 @@ def _projects(s: Session) -> list[dict[str, Any]]:
     return out
 
 
+COST_FIELDS = ("budget_cost", "actual_cost", "committed_cost", "estimate_to_complete", "eac", "forecast_margin")
+MARGIN_FIELDS = ("budget_margin_pct", "forecast_margin_pct", "at_risk")
+
+
+def mask_projects(projs: list[dict[str, Any]], lvl: str) -> list[dict[str, Any]]:
+    """Project costs follow the same cost visibility as quotations: margin-level roles see margin % but no
+    costs; prices-level roles see neither. Masked here, so hidden figures never reach the browser."""
+    if lvl == "full":
+        return projs
+    hide = COST_FIELDS + (MARGIN_FIELDS if lvl == "prices" else ())
+    return [{**p, **{k: None for k in hide}, "visibility": lvl} for p in projs]
+
+
 @router.get("/projects")
-def projects(_: Principal = Depends(require_access("projects", "view")), s: Session = Depends(tenant_db)) -> list[dict[str, Any]]:
-    return _projects(s)
+def projects(user: Principal = Depends(require_access("projects", "view")), s: Session = Depends(tenant_db)) -> list[dict[str, Any]]:
+    from ..commercial import visibility as vis
+    return mask_projects(_projects(s), vis.level(s, user))
 
 
 # ---- energy ----------------------------------------------------------------------------
@@ -189,14 +203,17 @@ def dashboard(user: Principal = Depends(signed_in), ctx: UserContext = Depends(u
     if see["pipeline"]:
         kpis.update(pipeline_value=_d(pipeline_value), pipeline_weighted=_d(weighted),
                     pipeline_count=sum(int(str(p["count"])) for p in pipeline))
+    from ..commercial import visibility as vis
+    lvl = vis.level(s, user)
     if see["projects"]:
         kpis.update(active_projects=len(active),
                     active_capacity_kwp=_d(sum((Decimal(p["capacity_kwp"]) for p in active), Decimal(0))),
-                    forecast_margin_pct=_d(fm / contract * 100) if contract else "0.00",
-                    budget_margin_pct=_d(bm / contract * 100) if contract else "0.00",
-                    projects_at_risk=sum(1 for p in active if p["at_risk"]))
+                    forecast_margin_pct=(_d(fm / contract * 100) if contract else "0.00") if lvl != "prices" else None,
+                    budget_margin_pct=(_d(bm / contract * 100) if contract else "0.00") if lvl != "prices" else None,
+                    projects_at_risk=sum(1 for p in active if p["at_risk"]) if lvl != "prices" else None)
     if see["finance"]:
-        kpis.update(receivables=_d(receivable), bank_balance=_d(tb.get("110100", Decimal(0))))
+        from ..finance import reports as fin_reports
+        kpis.update(receivables=_d(receivable), bank_balance=_d(fin_reports.bank_balance(s)))
     if see["energy"]:
         kpis.update(open_alerts=len(alerts), lost_kwh_today=_d(sum((Decimal(a["lost_kwh"]) for a in alerts), Decimal(0))))
     return {
@@ -204,7 +221,8 @@ def dashboard(user: Principal = Depends(signed_in), ctx: UserContext = Depends(u
         "sections": see,
         "kpis": kpis,
         "pipeline": pipeline if see["pipeline"] else [],
-        "projects": projs if see["projects"] else [],
+        "projects": mask_projects(projs, lvl) if see["projects"] else [],
+        "visibility": lvl,
         "alerts": alerts[:4] if see["energy"] else [],
         "recent_journals": recent if see["finance"] else [],
         "ledger_balanced": sum(tb.values(), Decimal(0)) == 0 if see["finance"] else None,

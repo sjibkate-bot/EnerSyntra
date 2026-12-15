@@ -33,7 +33,9 @@ def _s(v: Decimal | int | float | None) -> str:
 
 DOC_SQL = """
 SELECT d.id, d.doc_type, d.number, d.doc_date, d.due_date, d.project_code, d.bill_kind, d.description, d.reference,
-       d.taxable, d.gst, d.tds, d.total, d.journal_id, d.created_by,
+       d.taxable, d.gst, d.tds, d.total, d.journal_id, d.created_by, d.cgst, d.sgst, d.igst, d.tax_lines,
+       d.place_of_supply, d.bill_to, d.ship_to, d.milestone_id, d.tds_nature,
+       (SELECT m.name FROM project_milestones m WHERE m.id = d.milestone_id) AS milestone_name,
        COALESCE(pa.name, v.name) AS counterparty, COALESCE(d.party_id, d.vendor_id) AS counterparty_id,
        COALESCE((SELECT SUM(a.amount) FROM finance_allocations a WHERE a.target_id = d.id), 0) AS settled,
        COALESCE((SELECT SUM(a.amount) FROM finance_allocations a WHERE a.payment_id = d.id), 0) AS applied,
@@ -66,6 +68,10 @@ def doc_json(r: Any, today: date) -> dict[str, Any]:
         "settled": _s(r.settled), "outstanding": _s(open_amt), "days_late": max(days_late, 0) if open_amt > 0 else 0,
         "status": status, "status_label": label, "journal_id": r.journal_id, "created_by": r.created_by,
         "counterparty": r.counterparty, "counterparty_id": str(r.counterparty_id),
+        "cgst": _s(r.cgst), "sgst": _s(r.sgst), "igst": _s(r.igst), "tax_lines": r.tax_lines or [],
+        "place_of_supply": r.place_of_supply, "bill_to": r.bill_to, "ship_to": r.ship_to,
+        "milestone_id": str(r.milestone_id) if r.milestone_id else None, "milestone_name": r.milestone_name,
+        "tds_nature": r.tds_nature,
     }
 
 
@@ -156,8 +162,24 @@ MOVEMENT_LABELS = {"CUSTOMER_RECEIPT": "Customer payment", "CUSTOMER_ADVANCE_REC
                    "SUPPLIER_PAYMENT": "Supplier payment"}
 
 
+def bank_accounts(s: Session) -> list[str]:
+    """Every bank account: the accounts in the Bank and cash group, plus the one the mapping posts receipts to."""
+    from .documents import bank
+    codes = {r[0] for r in s.execute(text("SELECT code FROM accounts WHERE company = :c AND account_group = 'Bank and cash'"),
+                                     {"c": COMPANY})}
+    codes.add(bank(s)["bank_account"])
+    return sorted(codes)
+
+
+def bank_balance(s: Session) -> Decimal:
+    v: Any = s.execute(text("SELECT COALESCE(SUM(CASE WHEN side = 'debit' THEN amount ELSE -amount END), 0) FROM journal_lines "
+                            "WHERE company = :c AND account = ANY(:a)"), {"c": COMPANY, "a": bank_accounts(s)}).scalar_one()
+    return money(v)
+
+
 def cash(s: Session, months: int = 6, today: date | None = None) -> dict[str, Any]:
     today = today or date.today()
+    banks = bank_accounts(s)
     start = date(today.year, today.month, 1)
     for _ in range(months - 1):
         start = date(start.year - 1, 12, 1) if start.month == 1 else date(start.year, start.month - 1, 1)
@@ -165,8 +187,8 @@ def cash(s: Session, months: int = 6, today: date | None = None) -> dict[str, An
         "SELECT date_trunc('month', j.journal_date)::date AS m, "
         "SUM(CASE WHEN l.side = 'debit' THEN l.amount ELSE 0 END), SUM(CASE WHEN l.side = 'credit' THEN l.amount ELSE 0 END) "
         "FROM journal_lines l JOIN journals j ON j.journal_id = l.journal_id AND j.company = l.company "
-        "WHERE l.company = :c AND l.account = '110100' AND j.journal_date >= :s GROUP BY 1 ORDER BY 1"),
-        {"c": COMPANY, "s": start}).all()
+        "WHERE l.company = :c AND l.account = ANY(:a) AND j.journal_date >= :s GROUP BY 1 ORDER BY 1"),
+        {"c": COMPANY, "s": start, "a": banks}).all()
     by_month = {r[0]: (money(r[1]), money(r[2])) for r in rows}
     series, m = [], start
     while m <= today:
@@ -178,10 +200,11 @@ def cash(s: Session, months: int = 6, today: date | None = None) -> dict[str, An
         "FROM journal_lines l JOIN journals j ON j.journal_id = l.journal_id AND j.company = l.company "
         "LEFT JOIN finance_documents d ON d.journal_id = j.journal_id "
         "LEFT JOIN parties pa ON pa.id = d.party_id LEFT JOIN vendors v ON v.id = d.vendor_id "
-        "WHERE l.company = :c AND l.account = '110100' ORDER BY j.journal_date DESC, j.journal_id DESC LIMIT 12"), {"c": COMPANY}).all()
+        "WHERE l.company = :c AND l.account = ANY(:a) ORDER BY j.journal_date DESC, j.journal_id DESC LIMIT 12"),
+        {"c": COMPANY, "a": banks}).all()
     this_month = series[-1] if series else {"in": "0.00", "out": "0.00"}
     return {
-        "bank_balance": _s(ledger_balance(s, "110100")), "months": series,
+        "bank_balance": _s(bank_balance(s)), "months": series,
         "this_month_in": this_month["in"], "this_month_out": this_month["out"],
         "recent": [{"date": r[0].isoformat(), "what": MOVEMENT_LABELS.get(r[1], r[1].replace("_", " ").capitalize()),
                     "document": r[2], "counterparty": r[6], "description": r[5],

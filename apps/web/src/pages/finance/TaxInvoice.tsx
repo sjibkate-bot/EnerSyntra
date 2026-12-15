@@ -1,0 +1,101 @@
+import { useEffect } from "react";
+import { Navigate, useParams } from "react-router-dom";
+import { useQuery } from "@tanstack/react-query";
+import { BankDetails, DocFooter, DocHeader, DocumentPage, useLetterhead } from "../../components/Letterhead";
+import { api, session } from "../../lib/api";
+import { FinDoc } from "../../lib/finance";
+import { date, inr2 } from "../../lib/format";
+
+type Printable = FinDoc & {
+  supplier: { name: string; gstin: string; state: string; state_code: string };
+  place_code: string;
+  amount_in_words: string;
+};
+
+/** A GST tax invoice on the company letterhead: printed, or saved as PDF from the browser. */
+export default function TaxInvoice() {
+  const { id = "" } = useParams();
+  const signedIn = !!session.user();
+  const q = useQuery({ queryKey: ["fin", "print", id], queryFn: () => api<Printable>(`/api/finance/invoices/${id}/print`), enabled: signedIn });
+  const brand = useLetterhead();
+  useEffect(() => {
+    if (q.data) document.title = `${q.data.number} ${q.data.counterparty} tax invoice`;
+  }, [q.data]);
+  if (!signedIn) return <Navigate to="/login" replace />;
+  if (q.isLoading || brand.isLoading) return <p className="proposal-loading">Preparing the invoice…</p>;
+  if (!brand.data) return <p className="proposal-loading">The company letterhead could not be loaded. Reload the page.</p>;
+  if (q.error || !q.data) return <p className="proposal-loading">{(q.error as Error)?.message ?? "Invoice not found."}</p>;
+  const x = q.data;
+  const intra = Number(x.cgst) + Number(x.sgst) > 0;
+  const bill = x.bill_to;
+  const ship = x.ship_to;
+
+  return (
+    <DocumentPage brand={brand.data} back="/app/finance/receivables" backLabel="Back to receivables"
+                  hint="The customer's copy. To send it, choose Print, then Save as PDF as the printer.">
+      <DocHeader brand={brand.data} refs={[["Tax invoice", x.number], ["Date", date(x.date)], ...(x.due_date ? [["Due", date(x.due_date)] as [string, string]] : []),
+                                          ["Project", x.project ?? ""]]} />
+
+      <section className="pp-parties">
+        <div>
+          <div className="pp-small">Bill to</div>
+          <div className="pp-customer">{bill?.name ?? x.counterparty}</div>
+          {bill && <div className="pp-small">{bill.address.split("\n").join(", ")}
+            {bill.gstin && <span className="pp-line-text">GSTIN {bill.gstin}</span>}
+            <span className="pp-line-text">State: {bill.state}{bill.state_code && ` (${bill.state_code})`}</span></div>}
+        </div>
+        <div>
+          <div className="pp-small">Ship to (site)</div>
+          {ship && <><div className="pp-customer pp-customer-s">{ship.name}</div>
+            <div className="pp-small">{ship.address}</div></>}
+          <div className="pp-small pp-line-text">Place of supply: {x.place_of_supply}{x.place_code && ` (${x.place_code})`}</div>
+        </div>
+      </section>
+
+      <section className="pp-title">
+        <h1>Tax invoice</h1>
+        <div className="pp-sub">{x.milestone_name ? `Milestone: ${x.milestone_name}` : x.description}{x.project_name && ` · ${x.project_name}`}</div>
+      </section>
+
+      <section>
+        <table className="pp-table ti-table">
+          <thead>
+            <tr>
+              <th>Description</th><th>HSN/SAC</th><th className="r">Taxable value (₹)</th><th className="r">Rate</th>
+              {intra ? <><th className="r">CGST (₹)</th><th className="r">SGST (₹)</th></> : <th className="r">IGST (₹)</th>}
+            </tr>
+          </thead>
+          <tbody>
+            {x.tax_lines.map((l) => (
+              <tr key={l.hsn_sac + l.rate + l.description}>
+                <td>{l.description}</td><td>{l.hsn_sac}</td><td className="r">{inr2(l.taxable).replace("₹", "")}</td>
+                <td className="r">{intra ? `${Number(l.rate) / 2}% + ${Number(l.rate) / 2}%` : `${Number(l.rate)}%`}</td>
+                {intra ? <><td className="r">{inr2(l.cgst).replace("₹", "")}</td><td className="r">{inr2(l.sgst).replace("₹", "")}</td></>
+                  : <td className="r">{inr2(l.igst).replace("₹", "")}</td>}
+              </tr>
+            ))}
+          </tbody>
+          <tfoot>
+            <tr><td colSpan={intra ? 5 : 4}>Total taxable value</td><td className="r">{inr2(x.taxable)}</td></tr>
+            {intra ? (
+              <>
+                <tr><td colSpan={5}>CGST</td><td className="r">{inr2(x.cgst)}</td></tr>
+                <tr><td colSpan={5}>SGST</td><td className="r">{inr2(x.sgst)}</td></tr>
+              </>
+            ) : <tr><td colSpan={4}>IGST</td><td className="r">{inr2(x.igst)}</td></tr>}
+            <tr className="pp-grand"><td colSpan={intra ? 5 : 4}>Invoice total</td><td className="r">{inr2(x.total)}</td></tr>
+          </tfoot>
+        </table>
+        <p className="pp-small ti-words">Amount in words: <strong>{x.amount_in_words}</strong></p>
+      </section>
+
+      <BankDetails brand={brand.data} />
+      <p className="pp-small" style={{ marginTop: 10 }}>
+        Supplier GSTIN {x.supplier.gstin || brand.data.gstin} · State {x.supplier.state}{x.supplier.state_code && ` (${x.supplier.state_code})`}.{" "}
+        {intra ? "Supply within the state: CGST and SGST apply." : "Inter-state supply: IGST applies."}{" "}
+        Tax is not payable on reverse charge. Please quote {x.number} with your payment.
+      </p>
+      <DocFooter brand={brand.data} />
+    </DocumentPage>
+  );
+}

@@ -5,6 +5,8 @@ import Approvals from "./pages/Approvals";
 import Approvers from "./pages/settings/Approvers";
 import { QuoteList } from "./pages/commercial/CommercialPages";
 import QuoteDetail from "./pages/commercial/QuoteDetail";
+import TaxInvoice from "./pages/finance/TaxInvoice";
+import { FinanceBilling, FinanceSetupPage } from "./pages/finance/FinanceSetup";
 import Proposal from "./pages/commercial/Proposal";
 import QuotePolicy from "./pages/settings/QuotePolicy";
 import { DesignList, ItemList, SurveyList } from "./pages/engineering/EngineeringPages";
@@ -47,6 +49,7 @@ createRoot(document.getElementById("root")!).render(
           <Route path="/" element={<Landing />} />
           <Route path="/login" element={<Login />} />
           <Route path="/proposal/:id" element={<Proposal />} />
+          <Route path="/tax-invoice/:id" element={<TaxInvoice />} />
           <Route path="/app" element={<AppShell />}>
             <Route index element={<Dashboard />} />
             <Route path="crm" element={<RequireModule module="acquisition"><Pipeline /></RequireModule>} />
@@ -61,6 +64,8 @@ createRoot(document.getElementById("root")!).render(
             <Route path="finance/payables" element={<RequireModule module="finance"><FinancePayables /></RequireModule>} />
             <Route path="finance/profit-and-loss" element={<RequireModule module="finance"><FinanceProfitLoss /></RequireModule>} />
             <Route path="finance/books" element={<RequireModule module="finance"><FinanceBooks /></RequireModule>} />
+            <Route path="finance/billing" element={<RequireModule module="finance"><FinanceBilling /></RequireModule>} />
+            <Route path="finance/setup" element={<RequireModule module="finance"><FinanceSetupPage /></RequireModule>} />
             <Route path="engineering" element={<RequireModule module="engineering"><SurveyList /></RequireModule>} />
             <Route path="engineering/designs" element={<RequireModule module="engineering"><DesignList /></RequireModule>} />
             <Route path="engineering/items" element={<RequireModule module="engineering"><ItemList /></RequireModule>} />

@@ -183,15 +183,15 @@ def _extra_events() -> list:
         t.ev("X03", "GRN_POSTED", d + timedelta(days=7), "GRN-0032", {"value": "415000"},
              {"document_type": "PO", "item_class": "CABLE"}, site2),
         t.ev("X04", "VENDOR_BILL_POSTED", d + timedelta(days=9), "BILL-0088",
-             {"goods": "2860000", "input_gst": "343200", "tds": "2860", "payable": "3200340"}),
+             {"goods": "2860000", "cgst": "0", "sgst": "0", "igst": "343200", "tds": "2860", "payable": "3200340"}),
         t.ev("X05", "GRN_POSTED", d + timedelta(days=12), "GRN-0035", {"value": "3640000"},
              {"document_type": "PO", "item_class": "SOLAR_PANEL"}, site4),
         t.ev("X06", "MATERIAL_ISSUED", d + timedelta(days=15), "ISS-0042", {"cost": "3120000"}, {"item_class": "SOLAR_PANEL"}, site4),
         t.ev("X07", "PROJECT_COST_ACCRUED", d + timedelta(days=20), "SUBCON-0019", {"amount": "485000"}, {}, {"project": "PRJ-004"}),
         t.ev("X08", "SUPPLIER_PAYMENT", d + timedelta(days=24), "PAY-0077", {"amount": "3200340"}, t.BANK_ATTR),
         t.ev("X09", "CUSTOMER_INVOICE_POSTED", d + timedelta(days=28), "INV-0052",
-             {"receivable": "6645760", "revenue": "5632000", "output_gst": "1013760"}, {}, {"project": "PRJ-004"}),
-        t.ev("X10", "CUSTOMER_RECEIPT", d + timedelta(days=40), "RCPT-0021", {"amount": "4984320"}, t.BANK_ATTR, {"project": "PRJ-004"}),
+             {"receivable": "6645760", "revenue": "5632000", "cgst": "0", "sgst": "0", "igst": "1013760"}, {}, {"project": "PRJ-004"}),
+        t.ev("X10", "CUSTOMER_RECEIPT", d + timedelta(days=40), "RCPT-0021", {"amount": "4984320", "tds": "0", "settled": "4984320"}, t.BANK_ATTR, {"project": "PRJ-004"}),
     ]
 
 
@@ -225,8 +225,8 @@ def seed(admin_url: str, app_url: str, tenant_name: str = "Iniksa Demo EPC", use
         s.execute(text("INSERT INTO companies (tenant_id, code, name, gstin) VALUES (:t, :c, :n, :g)"),
                   {**p, "c": t.COMPANY, "n": f"{tenant_name} Pvt Ltd", "g": "27AAGCI5501N1Z3"})
         for a in t.ACCOUNTS:
-            s.execute(text("INSERT INTO accounts (tenant_id, company, code, name, type) VALUES (:t, :c, :code, :n, :ty)"),
-                      {**p, "c": t.COMPANY, "code": a.code, "n": a.name, "ty": a.type.value})
+            s.execute(text("INSERT INTO accounts (tenant_id, company, code, name, type, account_group) VALUES (:t, :c, :code, :n, :ty, :g)"),
+                      {**p, "c": t.COMPANY, "code": a.code, "n": a.name, "ty": a.type.value, "g": t.GROUPS[a.code]})
         if not with_data:
             return tid
         party_ids = {}
@@ -273,8 +273,9 @@ def seed(admin_url: str, app_url: str, tenant_name: str = "Iniksa Demo EPC", use
         for code, party, name, kwp, stage, contract, budget, actual, committed, etc, billed, collected, days in PROJECTS:
             s.execute(text(
                 "INSERT INTO projects (tenant_id, code, party_id, name, city, capacity_kwp, stage, contract_value, budget_cost, "
-                "actual_cost, committed_cost, estimate_to_complete, billed, collected, target_commissioning) VALUES "
-                "(:t, :code, :pid, :n, (SELECT city FROM parties WHERE id = :pid), :k, :st, :cv, :bc, :ac, :cc, :etc, :b, :col, :tc)"),
+                "actual_cost, committed_cost, estimate_to_complete, billed, collected, target_commissioning, site_state) VALUES "
+                "(:t, :code, :pid, :n, (SELECT city FROM parties WHERE id = :pid), :k, :st, :cv, :bc, :ac, :cc, :etc, :b, :col, :tc, "
+                "(SELECT state FROM parties WHERE id = :pid))"),
                 {**p, "code": code, "pid": party_ids[party], "n": name, "k": kwp, "st": stage, "cv": contract, "bc": budget,
                  "ac": actual, "cc": committed, "etc": etc, "b": billed, "col": collected, "tc": today + timedelta(days=days)})
         # Individual (residential) leads: the person's name is the customer name.
@@ -330,13 +331,14 @@ def seed(admin_url: str, app_url: str, tenant_name: str = "Iniksa Demo EPC", use
         for event in t.golden_scenario() + _extra_events():
             engine.post(event, by="finance@iniksa.com")
         if users is USERS:
-            from demo_finance import seed_finance  # noqa: E402  (same folder as this script)
+            from demo_finance import seed_finance, seed_finance_setup  # noqa: E402  (same folder as this script)
             from demo_engineering import seed_engineering  # noqa: E402
             from demo_commercial import seed_branding, seed_commercial  # noqa: E402
             seed_finance(s, engine)
             seed_engineering(s, tid)
             seed_commercial(s, tid)
             seed_branding(s)
+            seed_finance_setup(s)
         tb = engine.ledger.trial_balance(t.COMPANY)
         assert sum(tb.values(), Decimal(0)) == 0, "seeded ledger does not balance"
     print(f"seeded tenant '{tenant_name}' ({tid}); sign in as {DEMO_EMAIL} / {DEMO_PASSWORD}")

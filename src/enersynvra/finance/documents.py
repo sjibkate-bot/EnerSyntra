@@ -6,12 +6,14 @@ allocated to invoices and bills, and what is still owed is the document total le
 allocations. Nothing here writes ledger lines directly: the posting rules decide the
 accounts, so the books follow the company's approved rules.
 
-Amounts are Decimal rupees, rounded half-up to paise. GST rates are entered per document
-and must be confirmed by the company's CA; this module does not decide tax treatment.
+Amounts are Decimal rupees, rounded half-up to paise. GST is split into CGST and SGST within
+the company's state and IGST across states; the rates and codes come from Finance setup and
+must be confirmed by the company's CA. Nothing can be posted on or before the lock date.
 """
 
 from __future__ import annotations
 
+import json
 import uuid
 from dataclasses import dataclass
 from datetime import date, timedelta
@@ -27,7 +29,6 @@ from ..posting.money import fmt, to_money
 from ..posting.models import PostingEvent
 
 COMPANY = "IN01"
-BANK = {"bank_account": "110100"}
 PREFIX = {"customer_invoice": "INV", "customer_receipt": "RCPT", "customer_advance": "RCPT",
           "vendor_bill": "BILL", "supplier_payment": "PAY", "advance_applied": "ADJ"}
 ZERO = Decimal("0.00")
@@ -86,14 +87,21 @@ class Poster:
 def _insert(s: Session, doc_id: str, doc_type: str, number: str, on: date, *, total: Decimal, journal_id: str, by: str,
             due: date | None = None, party_id: Any = None, vendor_id: Any = None, project: str | None = None,
             bill_kind: str | None = None, description: str = "", reference: str = "",
-            taxable: Decimal = ZERO, gst: Decimal = ZERO, tds: Decimal = ZERO) -> None:
+            taxable: Decimal = ZERO, gst: Decimal = ZERO, tds: Decimal = ZERO, cgst: Decimal = ZERO, sgst: Decimal = ZERO,
+            igst: Decimal = ZERO, lines: list[dict[str, str]] | None = None, milestone_id: Any = None,
+            place: str | None = None, bill_to: dict[str, Any] | None = None, ship_to: dict[str, Any] | None = None,
+            tds_nature: str | None = None) -> None:
     s.execute(text(
         "INSERT INTO finance_documents (id, tenant_id, company, doc_type, number, doc_date, due_date, party_id, vendor_id, "
-        "project_code, bill_kind, description, reference, taxable, gst, tds, total, journal_id, created_by) VALUES "
-        "(:id, current_setting('app.tenant_id')::uuid, :co, :t, :n, :d, :due, :p, :v, :prj, :bk, :desc, :ref, :tx, :g, :tds, :tot, :j, :by)"),
+        "project_code, bill_kind, description, reference, taxable, gst, tds, total, journal_id, created_by, cgst, sgst, igst, "
+        "tax_lines, milestone_id, place_of_supply, bill_to, ship_to, tds_nature) VALUES "
+        "(:id, current_setting('app.tenant_id')::uuid, :co, :t, :n, :d, :due, :p, :v, :prj, :bk, :desc, :ref, :tx, :g, :tds, :tot, :j, :by, "
+        ":cg, :sg, :ig, CAST(:lines AS jsonb), :ms, :pos, CAST(:bt AS jsonb), CAST(:st AS jsonb), :tn)"),
         {"id": doc_id, "co": COMPANY, "t": doc_type, "n": number, "d": on, "due": due, "p": party_id, "v": vendor_id,
          "prj": project, "bk": bill_kind, "desc": description, "ref": reference, "tx": taxable, "g": gst, "tds": tds,
-         "tot": total, "j": journal_id, "by": by})
+         "tot": total, "j": journal_id, "by": by, "cg": cgst, "sg": sgst, "ig": igst, "lines": json.dumps(lines or []),
+         "ms": milestone_id, "pos": place, "bt": json.dumps(bill_to) if bill_to else None,
+         "st": json.dumps(ship_to) if ship_to else None, "tn": tds_nature})
 
 
 def _allocate(s: Session, payment_id: str, target_id: str, amount: Decimal, journal_id: str | None = None) -> None:
@@ -144,63 +152,108 @@ def _check_amount(amount: Decimal, what: str) -> Decimal:
     return amount
 
 
-def _check_date(on: date) -> None:
+def _check_date(on: date, s: Session | None = None) -> None:
     if on > date.today() + timedelta(days=1):
         raise FinanceError("The document date cannot be in the future.")
+    if s is not None:
+        from . import setup   # late: setup imports this module
+        setup.check_open(s, on)
+
+
+def bank(s: Session) -> dict[str, str]:
+    """The bank account the company's approved mapping uses for receipts and payments."""
+    from . import setup
+    return {"bank_account": setup.mapping(s).accounts["bank"]}
 
 
 # ---- customers --------------------------------------------------------------------------------
 
-def raise_invoice(s: Session, poster: Poster, *, project: str, description: str, taxable: Decimal, gst_rate: Decimal,
-                  on: date, due: date) -> str:
-    """A milestone invoice to the project's customer: receivable, revenue and output GST."""
-    taxable = _check_amount(taxable, "the invoice amount")
-    _check_date(on)
+def raise_invoice(s: Session, poster: Poster, *, project: str, description: str, taxable: Decimal, on: date, due: date,
+                  milestone_id: Any = None, treatment: str | None = None, gst_rate: Decimal | None = None) -> str:
+    """A tax invoice to the project's customer: receivable, revenue and output GST (CGST and SGST, or IGST).
+
+    Billed on a milestone, the amount is the milestone's and a milestone can be invoiced only once.
+    The GST lines follow Finance setup: the 70:30 goods and services split, or one rate.
+    """
+    from . import setup
+
+    _check_date(on, s)
     if due < on:
         raise FinanceError("The due date cannot be before the invoice date.")
     party_id, _ = _project(s, project)
-    gst = gst_on(taxable, gst_rate)
+    if milestone_id:
+        _lock(s, f"milestone:{milestone_id}")
+        m = s.execute(text("SELECT id, project_code, name, amount FROM project_milestones WHERE id = :i"), {"i": milestone_id}).first()
+        if not m or m.project_code != project:
+            raise FinanceError("Choose a milestone of this project.")
+        done = s.execute(text("SELECT number FROM finance_documents WHERE milestone_id = :i"), {"i": m.id}).scalar_one_or_none()
+        if done:
+            raise FinanceError(f"{m.name} has already been invoiced on {done}. A milestone is billed once.", 409)
+        taxable = money(m.amount)
+        description = description or m.name
+    taxable = _check_amount(taxable, "the invoice amount")
+    if len(description.strip()) < 3:
+        raise FinanceError("Say what this invoice is for.")
+    parties = setup.invoice_parties(s, project)
+    cfg = setup.tax(s)
+    if treatment == "single" and gst_rate is not None and setup.plain(gst_rate) not in cfg["gst_rates"]:
+        raise FinanceError("Choose a GST rate from the list.")
+    lines = setup.tax_lines(cfg, taxable, parties["supply_type"], treatment, gst_rate if treatment == "single" else None)
+    cgst = sum((Decimal(x["cgst"]) for x in lines), ZERO)
+    sgst = sum((Decimal(x["sgst"]) for x in lines), ZERO)
+    igst = sum((Decimal(x["igst"]) for x in lines), ZERO)
+    gst = cgst + sgst + igst
     total = taxable + gst
     doc_id, number = str(uuid.uuid4()), next_number(s, PREFIX["customer_invoice"])
     jid = poster.post(f"DOC-{doc_id}", "CUSTOMER_INVOICE_POSTED", on, number,
-                      {"receivable": total, "revenue": taxable, "output_gst": gst}, {}, {"project": project})
-    _insert(s, doc_id, "customer_invoice", number, on, due=due, party_id=party_id, project=project, description=description,
-            taxable=taxable, gst=gst, total=total, journal_id=jid, by=poster.by)
+                      {"receivable": total, "revenue": taxable, "cgst": cgst, "sgst": sgst, "igst": igst}, {}, {"project": project})
+    _insert(s, doc_id, "customer_invoice", number, on, due=due, party_id=party_id, project=project, description=description.strip(),
+            taxable=taxable, gst=gst, total=total, journal_id=jid, by=poster.by, cgst=cgst, sgst=sgst, igst=igst, lines=lines,
+            milestone_id=milestone_id, place=parties["place_of_supply"], bill_to=parties["bill_to"], ship_to=parties["ship_to"])
     return doc_id
 
 
-def receive_payment(s: Session, poster: Poster, *, invoice_id: Any, amount: Decimal, on: date, reference: str = "") -> str:
-    """Money received against an invoice: bank up, receivable down."""
+def receive_payment(s: Session, poster: Poster, *, invoice_id: Any, amount: Decimal, on: date, reference: str = "",
+                    tds: Decimal = ZERO) -> str:
+    """Money received against an invoice: bank up, receivable down. When the customer has deducted TDS,
+    the TDS settles that part of the invoice and is held as recoverable until the certificate arrives."""
     amount = _check_amount(amount, "the amount received")
-    _check_date(on)
+    tds = money(tds)
+    if tds < 0:
+        raise FinanceError("TDS cannot be negative.")
+    _check_date(on, s)
     _lock(s, invoice_id)
-    inv = s.execute(text("SELECT id, party_id, project_code, number, doc_date FROM finance_documents "
+    inv = s.execute(text("SELECT id, party_id, project_code, number, doc_date, taxable FROM finance_documents "
                          "WHERE id = :i AND doc_type = 'customer_invoice'"), {"i": invoice_id}).first()
     if not inv:
         raise FinanceError("Invoice not found.", 404)
     due = outstanding(s, inv.id)
+    settled = amount + tds
     if due <= 0:
         raise FinanceError(f"{inv.number} is already fully paid.", 409)
-    if amount > due:
+    if settled > due:
         raise FinanceError(f"{inv.number} has only ₹{fmt(due)} outstanding. Record the rest as an advance.")
+    if tds > money(inv.taxable) * Decimal("0.10"):
+        raise FinanceError("TDS above 10% of the invoice before GST looks wrong. Check the amount on the customer's advice.")
     if on < inv.doc_date:
         raise FinanceError("The payment date cannot be before the invoice date.")
     doc_id, number = str(uuid.uuid4()), next_number(s, PREFIX["customer_receipt"])
     dims = {"project": inv.project_code} if inv.project_code else {}
-    jid = poster.post(f"DOC-{doc_id}", "CUSTOMER_RECEIPT", on, number, {"amount": amount}, BANK, dims)
+    jid = poster.post(f"DOC-{doc_id}", "CUSTOMER_RECEIPT", on, number, {"amount": amount, "tds": tds, "settled": settled}, bank(s), dims)
     _insert(s, doc_id, "customer_receipt", number, on, party_id=inv.party_id, project=inv.project_code,
-            description=f"Payment for {inv.number}", reference=reference, total=amount, journal_id=jid, by=poster.by)
-    _allocate(s, doc_id, str(inv.id), amount)
+            description=f"Payment for {inv.number}" + (f" (TDS ₹{fmt(tds)} deducted by the customer)" if tds else ""),
+            reference=reference, total=settled, tds=tds, journal_id=jid, by=poster.by)
+    _allocate(s, doc_id, str(inv.id), settled)
     return doc_id
 
 
 def receive_advance(s: Session, poster: Poster, *, project: str, amount: Decimal, on: date, reference: str = "",
                     description: str = "Advance on order") -> str:
     amount = _check_amount(amount, "the advance")
-    _check_date(on)
+    _check_date(on, s)
     party_id, _ = _project(s, project)
     doc_id, number = str(uuid.uuid4()), next_number(s, PREFIX["customer_advance"])
-    jid = poster.post(f"DOC-{doc_id}", "CUSTOMER_ADVANCE_RECEIVED", on, number, {"amount": amount}, BANK, {"project": project})
+    jid = poster.post(f"DOC-{doc_id}", "CUSTOMER_ADVANCE_RECEIVED", on, number, {"amount": amount}, bank(s), {"project": project})
     _insert(s, doc_id, "customer_advance", number, on, party_id=party_id, project=project, description=description,
             reference=reference, total=amount, journal_id=jid, by=poster.by)
     return doc_id
@@ -208,6 +261,7 @@ def receive_advance(s: Session, poster: Poster, *, project: str, amount: Decimal
 
 def apply_advance(s: Session, poster: Poster, *, advance_id: Any, invoice_id: Any, amount: Decimal, on: date) -> None:
     amount = _check_amount(amount, "the amount to apply")
+    _check_date(on, s)
     _lock(s, advance_id, invoice_id)
     adv = s.execute(text("SELECT id, party_id, number FROM finance_documents WHERE id = :i AND doc_type = 'customer_advance'"),
                     {"i": advance_id}).first()
@@ -235,12 +289,17 @@ def grni_balance(s: Session) -> Decimal:
 
 
 def record_bill(s: Session, poster: Poster, *, vendor_id: Any, kind: str, project: str | None, description: str,
-                taxable: Decimal, gst_rate: Decimal, tds: Decimal, on: date, due: date | None, reference: str) -> str:
-    """A supplier's bill. Goods bills clear goods received; service bills are charged to the project."""
+                taxable: Decimal, gst_rate: Decimal, tds: Decimal | None, on: date, due: date | None, reference: str,
+                tds_nature: str | None = None) -> str:
+    """A supplier's bill. Goods bills clear goods received; service bills are charged to the project.
+    Input GST is CGST and SGST from a supplier in the company's state, IGST from another state. TDS is
+    worked out from the TDS type chosen, or taken as entered."""
+    from . import setup
+    from ..platform import india
+
     taxable = _check_amount(taxable, "the bill amount before GST")
-    tds = money(tds)
-    _check_date(on)
-    v = s.execute(text("SELECT id, name, payment_days FROM vendors WHERE id = :i"), {"i": vendor_id}).first()
+    _check_date(on, s)
+    v = s.execute(text("SELECT id, name, payment_days, gstin FROM vendors WHERE id = :i"), {"i": vendor_id}).first()
     if not v:
         raise FinanceError("Choose a supplier from the list.")
     if not reference.strip():
@@ -256,25 +315,31 @@ def record_bill(s: Session, poster: Poster, *, vendor_id: Any, kind: str, projec
         if taxable > open_grni:
             raise FinanceError(f"The goods value is more than what has been received and not yet billed (₹{fmt(open_grni)}). "
                                "Record the goods receipt first, or check the amount.")
-    gst = gst_on(taxable, gst_rate)
+    nature = setup.tds_nature(s, tds_nature)
+    if nature is not None and tds is None:
+        tds = money(taxable * Decimal(nature["rate"]) / 100)
+    tds = money(tds or 0)
     if tds < 0 or tds > taxable:
         raise FinanceError("TDS must be between zero and the amount before GST.")
+    gst = gst_on(taxable, gst_rate)
+    kind_of_supply = india.supply_type(setup.company_state(s), india.state_of_gstin(v.gstin) or setup.company_state(s))
+    cgst, sgst, igst = setup.split_gst(gst, kind_of_supply)
     payable = taxable + gst - tds
     due = due or on + timedelta(days=int(v.payment_days))
     doc_id, number = str(uuid.uuid4()), next_number(s, PREFIX["vendor_bill"])
     attrs = {"bill_type": "SERVICE"} if kind == "service" else {}
     dims = {"project": project} if project else {}
     jid = poster.post(f"DOC-{doc_id}", "VENDOR_BILL_POSTED", on, number,
-                      {"goods": taxable, "input_gst": gst, "tds": tds, "payable": payable}, attrs, dims)
+                      {"goods": taxable, "cgst": cgst, "sgst": sgst, "igst": igst, "tds": tds, "payable": payable}, attrs, dims)
     _insert(s, doc_id, "vendor_bill", number, on, due=due, vendor_id=v.id, project=project, bill_kind=kind,
             description=description, reference=reference.strip(), taxable=taxable, gst=gst, tds=tds, total=payable,
-            journal_id=jid, by=poster.by)
+            journal_id=jid, by=poster.by, cgst=cgst, sgst=sgst, igst=igst, tds_nature=nature["key"] if nature else None)
     return doc_id
 
 
 def pay_supplier(s: Session, poster: Poster, *, bill_id: Any, amount: Decimal, on: date, reference: str = "") -> str:
     amount = _check_amount(amount, "the amount paid")
-    _check_date(on)
+    _check_date(on, s)
     _lock(s, bill_id)
     bill = s.execute(text("SELECT id, vendor_id, number, project_code, doc_date FROM finance_documents "
                           "WHERE id = :i AND doc_type = 'vendor_bill'"), {"i": bill_id}).first()
@@ -288,7 +353,7 @@ def pay_supplier(s: Session, poster: Poster, *, bill_id: Any, amount: Decimal, o
     if on < bill.doc_date:
         raise FinanceError("The payment date cannot be before the bill date.")
     doc_id, number = str(uuid.uuid4()), next_number(s, PREFIX["supplier_payment"])
-    jid = poster.post(f"DOC-{doc_id}", "SUPPLIER_PAYMENT", on, number, {"amount": amount}, BANK, {})
+    jid = poster.post(f"DOC-{doc_id}", "SUPPLIER_PAYMENT", on, number, {"amount": amount}, bank(s), {})
     _insert(s, doc_id, "supplier_payment", number, on, vendor_id=bill.vendor_id, project=bill.project_code,
             description=f"Payment for {bill.number}", reference=reference, total=amount, journal_id=jid, by=poster.by)
     _allocate(s, doc_id, str(bill.id), amount)
@@ -300,11 +365,14 @@ def pay_supplier(s: Session, poster: Poster, *, bill_id: Any, amount: Decimal, o
 def register_existing(s: Session, *, doc_type: str, number: str, on: date, journal_id: str, total: Decimal, by: str,
                       due: date | None = None, party_id: Any = None, vendor_id: Any = None, project: str | None = None,
                       bill_kind: str | None = None, description: str = "", taxable: Decimal = ZERO, gst: Decimal = ZERO,
-                      tds: Decimal = ZERO) -> str:
+                      tds: Decimal = ZERO, cgst: Decimal = ZERO, sgst: Decimal = ZERO, igst: Decimal = ZERO,
+                      lines: list[dict[str, str]] | None = None, milestone_id: Any = None, place: str | None = None,
+                      bill_to: dict[str, Any] | None = None, ship_to: dict[str, Any] | None = None) -> str:
     doc_id = str(uuid.uuid4())
     _insert(s, doc_id, doc_type, number, on, due=due, party_id=party_id, vendor_id=vendor_id, project=project,
             bill_kind=bill_kind, description=description, taxable=taxable, gst=gst, tds=tds, total=money(total),
-            journal_id=journal_id, by=by)
+            journal_id=journal_id, by=by, cgst=cgst, sgst=sgst, igst=igst, lines=lines, milestone_id=milestone_id,
+            place=place, bill_to=bill_to, ship_to=ship_to)
     prefix, _, n = number.partition("-")
     if n.isdigit():
         bump_counter(s, prefix, int(n))

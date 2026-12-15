@@ -11,10 +11,10 @@ import { date, dayMonth, eventLabel, inr, inr2, inrCompact } from "../../lib/for
 import { LoadError, Loading } from "../Dashboard";
 import { DocumentDrawer, PaymentDialog, RaiseInvoiceDialog, RecordBillDialog } from "./FinanceDialogs";
 
-type Modal = { kind: "invoice" } | { kind: "bill" } | { kind: "pay"; doc: FinDoc } | { kind: "doc"; id: string } | null;
+export type Modal = { kind: "invoice"; project?: string; milestone?: string } | { kind: "bill" } | { kind: "pay"; doc: FinDoc } | { kind: "doc"; id: string } | null;
 
 /** Header, tabs and the two everyday actions, shared by all Finance screens. */
-function FinanceShell({ title, summary, children }: { title: string; summary: string; children: (open: (m: Modal) => void) => ReactNode }) {
+export function FinanceShell({ title, summary, children }: { title: string; summary: string; children: (open: (m: Modal) => void) => ReactNode }) {
   const canEdit = useCan("finance", "edit");
   const [modal, setModal] = useState<Modal>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -35,11 +35,13 @@ function FinanceShell({ title, summary, children }: { title: string; summary: st
         <NavLink to="/app/finance/receivables">Receivables</NavLink>
         <NavLink to="/app/finance/payables">Payables</NavLink>
         <NavLink to="/app/finance/profit-and-loss">Profit and loss</NavLink>
+        <NavLink to="/app/finance/billing">Billing</NavLink>
         <NavLink to="/app/finance/books">Books</NavLink>
+        <NavLink to="/app/finance/setup">Setup</NavLink>
       </nav>
       {notice && <div className="notice" role="status"><CheckIcon />{notice}<button className="link-btn" onClick={() => setNotice(null)}>Dismiss</button></div>}
       {children(setModal)}
-      {modal?.kind === "invoice" && <RaiseInvoiceDialog onClose={() => setModal(null)} onDone={(d) => done(`${d.number} raised to ${d.counterparty} for ${inr2(d.total)} and posted to the books.`)} />}
+      {modal?.kind === "invoice" && <RaiseInvoiceDialog project={modal.project} milestone={modal.milestone} onClose={() => setModal(null)} onDone={(d) => done(`${d.number} raised to ${d.counterparty} for ${inr2(d.total)} and posted to the books.`)} />}
       {modal?.kind === "bill" && <RecordBillDialog onClose={() => setModal(null)} onDone={(d) => done(`${d.number} from ${d.counterparty} recorded: ${inr2(d.total)} to pay by ${d.due_date ? date(d.due_date) : "the due date"}.`)} />}
       {modal?.kind === "pay" && <PaymentDialog doc={modal.doc} onClose={() => setModal(null)}
         onDone={(d) => done(d.status === "paid" ? `${d.number} is now fully paid.` : `Payment recorded on ${d.number}; ${inr2(d.outstanding)} still outstanding.`)} />}
@@ -300,9 +302,16 @@ export function FinanceProfitLoss() {
         <>
           <section className="panel kpis" aria-label="Profit figures">
             <Kpi label="Revenue" value={inrCompact(p.revenue)} sub="Invoiced, before GST" />
-            <Kpi label="Cost of sales" value={inrCompact(p.cost_of_sales)} sub="Materials and work charged to billed milestones" />
-            <Kpi label="Gross profit" value={inrCompact(p.gross_profit)} sub={p.gross_margin_pct ? `${p.gross_margin_pct}% gross margin` : undefined} />
-            <Kpi label="Work in progress" value={inrCompact(p.wip)} sub="Cost on site, not yet billed" />
+            {p.visibility === "full" ? (
+              <>
+                <Kpi label="Cost of sales" value={inrCompact(p.cost_of_sales ?? 0)} sub="Materials and work charged to billed milestones" />
+                <Kpi label="Gross profit" value={inrCompact(p.gross_profit ?? 0)} sub={p.gross_margin_pct ? `${p.gross_margin_pct}% gross margin` : undefined} />
+                <Kpi label="Work in progress" value={inrCompact(p.wip ?? 0)} sub="Cost on site, not yet billed" />
+              </>
+            ) : (
+              <Kpi label="Gross margin" value={p.gross_margin_pct ? `${p.gross_margin_pct}%` : "Not shown"}
+                   sub={p.visibility === "margin" ? "Your role sees margin %, not costs" : "Your role sees prices only"} />
+            )}
           </section>
           <div className="grid-2">
             <section className="panel" aria-labelledby="pm-h">
@@ -314,9 +323,10 @@ export function FinanceProfitLoss() {
               <div className="panel-body">
                 <dl className="statement">
                   <div><dt>Revenue from projects</dt><dd>{inr2(p.revenue)}</dd></div>
-                  <div><dt>Less cost of sales</dt><dd>({inr2(p.cost_of_sales)})</dd></div>
-                  <div className="grand"><dt>Gross profit</dt><dd>{inr2(p.gross_profit)}</dd></div>
+                  {p.cost_of_sales !== null && <div><dt>Less cost of sales</dt><dd>({inr2(p.cost_of_sales)})</dd></div>}
+                  {p.gross_profit !== null && <div className="grand"><dt>Gross profit</dt><dd>{inr2(p.gross_profit)}</dd></div>}
                 </dl>
+                {p.visibility !== "full" && <p className="fine" style={{ marginTop: 12 }}>Costs are not shown for your role.</p>}
                 <p className="fine" style={{ marginTop: 12 }}>Overheads such as salaries and rent are added in the next release. Figures are before tax.</p>
               </div>
             </section>

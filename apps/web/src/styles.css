@@ -995,3 +995,50 @@ table.checklist-edit td:nth-child(2) { width: 50%; } table.checklist-edit td inp
   .pp-line { height: 22px; }
   .pp-head { padding-bottom: 6px; }
 }
+
+/* ---- Finance setup, billing milestones and the tax invoice ---- */
+.coa-type + .coa-type { margin-top: 18px; }
+.coa-h { font-size: var(--t-m); font-weight: 700; margin: 18px 0 6px; }
+.coa-g { font-size: var(--t-s); font-weight: 650; color: var(--slate); margin: 10px 0 2px; }
+table.coa-table td { padding: 8px 12px; }
+.coa-code { width: 84px; font-variant-numeric: tabular-nums; color: var(--slate); }
+table.data tr.row-off td { opacity: .55; }
+table.data tr.row-changed td { background: var(--warning-wash); }
+table.data tr.row-edit td { background: var(--mist); }
+.add-account { background: var(--mist); border-radius: var(--radius-s); padding: 14px; margin: 10px 0 16px; }
+.form-grid-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+@media (max-width: 900px) { .form-grid-4 { grid-template-columns: 1fr 1fr; } }
+@media (max-width: 640px) { .form-grid-4 { grid-template-columns: 1fr; } }
+.check-inline { display: flex; align-items: center; gap: 8px; height: 40px; font-size: var(--t-s); }
+.check-inline input { width: 18px; height: 18px; }
+.panel-attn { border-left: 4px solid var(--sun); }
+.chip-x { background: none; border: 0; color: inherit; margin-left: 6px; cursor: pointer; font-size: 15px; line-height: 1; padding: 0 2px; }
+span.chip { display: inline-flex; align-items: center; cursor: default; }
+.chip-add { display: inline-flex; gap: 6px; align-items: center; }
+.chip-add input { width: 72px; height: 32px; }
+.num-input { width: 90px; text-align: right; }
+table.data td input:not([type="checkbox"]), table.data td select { width: 100%; min-width: 0; }
+table.data td input.num-input { width: 90px; }
+table.ms-edit td:first-child { min-width: 220px; }
+.history-list { list-style: none; margin: 0; padding: 0; }
+.history-list li { padding: 10px 0; border-bottom: 1px solid var(--line); }
+.history-list .sub { display: block; color: var(--slate); font-size: var(--t-xs); }
+.history-list p { margin: 4px 0 0; font-size: var(--t-s); }
+fieldset.panel-body { border: 0; margin: 0; min-width: 0; }
+table.inv-lines { margin: 4px 0 8px; }
+table.inv-lines td, table.inv-lines th { padding: 7px 10px; font-size: var(--t-s); }
+.ti-table th, .ti-table td { font-size: 9pt; }
+.ti-words { margin-top: 8px; }
+table.coa-table { table-layout: fixed; width: 100%; }
+table.coa-table td:nth-child(1) { width: 84px; }
+table.coa-table td:nth-child(3) { width: 190px; }
+table.coa-table td:nth-child(4) { width: 70px; }
+table.coa-table tr.row-edit td { width: auto; }
+table.data td input:not([type="checkbox"]), table.data td select {
+  height: 36px; padding: 0 10px; border: 1px solid var(--line-strong); border-radius: var(--radius-s); background: var(--surface);
+}
+table.data td input:focus, table.data td select:focus { border-color: var(--canopy); outline: 2px solid var(--canopy-wash); outline-offset: 0; }
+@media (max-width: 640px) {
+  table.coa-table td:nth-child(3) { width: 120px; }
+  table.coa-table td:nth-child(1) { width: 64px; }
+}

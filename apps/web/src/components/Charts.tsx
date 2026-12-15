@@ -79,7 +79,8 @@ export function MarginDumbbell({ projects, floor }: { projects: Project[]; floor
               title: `${p.code} · ${p.customer}`,
               lines: [
                 `Budget ${pct(b)} → forecast ${pct(f)}`,
-                `Forecast margin ${inrCompact(p.forecast_margin)} on ${inrCompact(p.contract_value)}`,
+                p.forecast_margin !== null ? `Forecast margin ${inrCompact(p.forecast_margin)} on ${inrCompact(p.contract_value)}`
+                  : `Contract ${inrCompact(p.contract_value)}`,
               ],
             });
           return (

@@ -48,7 +48,7 @@ export default function Dashboard() {
   const marginDrop = Number(k.forecast_margin_pct) - Number(k.budget_margin_pct);
   const today = new Intl.DateTimeFormat("en-IN", { weekday: "long", day: "numeric", month: "long" }).format(new Date());
   const summary = [
-    sec.projects && `${k.projects_at_risk} ${k.projects_at_risk === 1 ? "project is" : "projects are"} below the ${MARGIN_FLOOR}% margin floor`,
+    sec.projects && k.projects_at_risk != null && `${k.projects_at_risk} ${k.projects_at_risk === 1 ? "project is" : "projects are"} below the ${MARGIN_FLOOR}% margin floor`,
     sec.energy && `${k.open_alerts} plant ${k.open_alerts === 1 ? "alert is" : "alerts are"} open`,
   ].filter(Boolean).join("; ");
 
@@ -64,7 +64,8 @@ export default function Dashboard() {
       <div className="kpi-label">Projects in progress</div>
       <div className="kpi-value">{k.active_projects}</div>
       <div className="kpi-sub">{kwp(k.active_capacity_kwp ?? 0)} under construction</div>
-    </div>,
+    </div>);
+  if (sec.projects && k.forecast_margin_pct != null) tiles.push(
     <div className="kpi" key="margin">
       <div className="kpi-label">Forecast gross margin</div>
       <div className="kpi-value">{pct(k.forecast_margin_pct ?? 0)}</div>

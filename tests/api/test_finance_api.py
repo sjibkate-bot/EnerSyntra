@@ -42,7 +42,8 @@ def test_invoice_payment_cycle_posts_to_the_books(client):
     h = login(client, "finance@iniksa.com")
     ar0, bank0, rev0 = ledger(client, h, "120100"), ledger(client, h, "110100"), ledger(client, h, "410100")
     r = client.post("/api/finance/invoices", headers=h, json={"project": "PRJ-005", "description": "Milestone 1: design (10%)",
-                                                              "taxable": "1000000", "gst_rate": "18", "date": TODAY})
+                                                              "taxable": "1000000", "treatment": "single", "gst_rate": "18",
+                                                              "date": TODAY})
     assert r.status_code == 201, r.text
     inv = r.json()
     assert inv["number"].startswith("INV-") and inv["total"] == "1180000.00" and inv["gst"] == "180000.00"
@@ -66,7 +67,8 @@ def test_advance_applied_to_invoice(client):
     h = login(client, "finance@iniksa.com")
     adv = client.post("/api/finance/advances", headers=h, json={"project": "PRJ-003", "amount": "300000", "date": TODAY}).json()
     inv = client.post("/api/finance/invoices", headers=h, json={"project": "PRJ-003", "description": "Variation: extra string",
-                                                                "taxable": "200000", "date": TODAY}).json()
+                                                                "taxable": "200000", "treatment": "single", "gst_rate": "18",
+                                                                "date": TODAY}).json()
     r = client.post(f"/api/finance/advances/{adv['id']}/apply", headers=h, json={"invoice_id": inv["id"], "amount": "236000", "date": TODAY})
     assert r.status_code == 200 and r.json()["status"] == "paid"
     left = client.get(f"/api/finance/documents/{adv['id']}", headers=h).json()
@@ -112,7 +114,7 @@ def test_finance_validation_and_access(client):
     r = client.post("/api/finance/invoices", headers=h, json={"project": "PRJ-999", "description": "Nope", "taxable": "10", "date": TODAY})
     assert r.status_code == 422 and "project" in r.text
     r = client.post("/api/finance/invoices", headers=h, json={"project": "PRJ-005", "description": "Odd rate", "taxable": "10",
-                                                              "gst_rate": "7", "date": TODAY})
+                                                              "treatment": "single", "gst_rate": "7", "date": TODAY})
     assert r.status_code == 422 and "GST rate" in r.text
     # Sales has no Finance access; Vikram can view but not post.
     assert client.get("/api/finance/receivables", headers=login(client, "sales@iniksa.com")).status_code == 403

@@ -13,7 +13,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ..platform.auth import Principal
-from ..posting.chart import ChartOfAccounts
+from ..posting.chart import ChartOfAccounts, PeriodCalendar
 from ..posting.engine import PostingEngine
 from ..posting.errors import PostingError
 from ..posting.models import Account, AccountType, Journal, PostingEvent
@@ -31,9 +31,25 @@ def chart_from_db(s: Session, company: str) -> ChartOfAccounts:
     return ChartOfAccounts(company, [Account(r[0], r[1], AccountType(r[2]), r[3]) for r in rows])
 
 
+class LockDate(PeriodCalendar):
+    """Postings on or before the company's lock date are refused, whichever screen they come from."""
+
+    def __init__(self, lock: date | None) -> None:
+        super().__init__()
+        self.lock = lock
+
+    def is_open(self, company: str, on: date) -> bool:
+        return self.lock is None or on > self.lock
+
+
 def engine_for(s: Session, user: Principal, company: str = COMPANY) -> PostingEngine:
-    # Rules come from the illustrative India EPC template until rule storage lands in Phase 1.
-    return PostingEngine(chart_from_db(s, company), india_epc.rule_book(), ledger=PostgresLedger(s, user.tenant_id, company))
+    """The posting engine with the company's chart, its approved account mapping and its lock date."""
+    from ..finance import setup as fs
+
+    m = fs.mapping(s)
+    book = india_epc.rule_book(m.accounts, m.version, m.approved_by)
+    return PostingEngine(chart_from_db(s, company), book, ledger=PostgresLedger(s, user.tenant_id, company),
+                         periods=LockDate(fs.lock_date(s)))
 
 
 def journal_json(j: Journal, names: dict[str, str]) -> dict[str, Any]:
@@ -122,6 +138,7 @@ from datetime import timedelta  # noqa: E402
 
 from ..finance import documents as docs  # noqa: E402
 from ..finance import reports  # noqa: E402
+from ..finance import setup as fs  # noqa: E402
 from ..platform import tenant_config  # noqa: E402
 
 VIEW = require_access("finance", "view")
@@ -148,27 +165,28 @@ def _doc(s: Session, doc_id: str) -> dict[str, Any]:
     return d
 
 
-GST_RATES = (Decimal("0"), Decimal("5"), Decimal("12"), Decimal("18"), Decimal("28"))
-
-
 class GstMixin(BaseModel):
     gst_rate: Decimal = Decimal("18")
 
-    def rate(self) -> Decimal:
-        if self.gst_rate not in GST_RATES:
+    def rate(self, s: Session) -> Decimal:
+        if fs.plain(self.gst_rate) not in fs.tax(s)["gst_rates"]:
             raise HTTPException(422, "Choose a GST rate from the list.")
         return self.gst_rate
 
 
 @router.get("/setup")
 def setup(_: Principal = Depends(VIEW), s: Session = Depends(tenant_db)) -> dict[str, Any]:
-    """Lists for the finance forms: projects with their customers, suppliers, GST rates."""
-    projects = [{"code": r[0], "name": r[1], "customer": r[2], "contract_value": str(r[3])} for r in s.execute(text(
+    """Lists for the finance forms: projects with their customers, suppliers, GST and TDS, the lock date."""
+    projects = [{"code": r[0], "name": r[1], "customer": r[2], "contract_value": str(r[3]), "supply_type": None} for r in s.execute(text(
         "SELECT p.code, p.name, pa.name, p.contract_value FROM projects p JOIN parties pa ON pa.id = p.party_id ORDER BY p.code"))]
+    for p in projects:
+        p["supply_type"] = fs.invoice_parties(s, p["code"])["supply_type"]
     vendors = [{"id": str(r[0]), "name": r[1], "category": r[2], "payment_days": r[3]} for r in s.execute(text(
         "SELECT id, name, category, payment_days FROM vendors ORDER BY name"))]
-    return {"projects": projects, "vendors": vendors, "gst_rates": [str(r) for r in GST_RATES],
-            "goods_not_billed": str(docs.grni_balance(s))}
+    cfg = fs.tax(s)
+    lock = fs.lock_date(s)
+    return {"projects": projects, "vendors": vendors, "gst_rates": cfg["gst_rates"], "tax": cfg,
+            "lock_date": lock.isoformat() if lock else None, "goods_not_billed": str(docs.grni_balance(s))}
 
 
 @router.get("/overview")
@@ -205,32 +223,90 @@ def get_document(doc_id: str, _: Principal = Depends(VIEW), s: Session = Depends
         raise HTTPException(404, "Document not found.") from None
 
 
-class InvoiceIn(GstMixin):
+class InvoiceIn(BaseModel):
     project: str = Field(min_length=1, max_length=20)
-    description: str = Field(min_length=3, max_length=200)
-    taxable: Decimal = Field(gt=0, le=Decimal("1000000000"))
+    milestone_id: str | None = None
+    description: str = Field(default="", max_length=200)
+    taxable: Decimal | None = Field(default=None, gt=0, le=Decimal("1000000000"))
+    treatment: str | None = Field(default=None, pattern="^(split|single)$")
+    gst_rate: Decimal | None = None
     date: dt.date
     due_date: dt.date | None = None
 
 
 @router.post("/invoices", status_code=201)
 def raise_invoice(body: InvoiceIn, user: Principal = Depends(EDIT), s: Session = Depends(tenant_db)) -> dict[str, Any]:
-    doc_id = _run(lambda: docs.raise_invoice(s, _poster(s, user), project=body.project, description=body.description.strip(),
-                                             taxable=body.taxable, gst_rate=body.rate(), on=body.date,
+    if not body.milestone_id and body.taxable is None:
+        raise HTTPException(422, "Enter the amount before GST, or choose a milestone.")
+    doc_id = _run(lambda: docs.raise_invoice(s, _poster(s, user), project=body.project, milestone_id=body.milestone_id,
+                                             description=body.description.strip(), taxable=body.taxable or Decimal(0),
+                                             treatment=body.treatment, gst_rate=body.gst_rate, on=body.date,
                                              due=body.due_date or body.date + timedelta(days=30)))
     return _doc(s, doc_id)
+
+
+class PreviewIn(BaseModel):
+    project: str
+    milestone_id: str | None = None
+    taxable: Decimal | None = None
+    treatment: str | None = Field(default=None, pattern="^(split|single)$")
+    gst_rate: Decimal | None = None
+
+
+@router.post("/invoices/preview")
+def preview_invoice(body: PreviewIn, _: Principal = Depends(VIEW), s: Session = Depends(tenant_db)) -> dict[str, Any]:
+    """The tax lines an invoice would carry, before it is raised."""
+    def go() -> dict[str, Any]:
+        taxable = body.taxable or Decimal(0)
+        if body.milestone_id:
+            m = s.execute(text("SELECT amount FROM project_milestones WHERE id = :i AND project_code = :p"),
+                          {"i": body.milestone_id, "p": body.project}).scalar_one_or_none()
+            if m is None:
+                raise docs.FinanceError("Choose a milestone of this project.")
+            taxable = Decimal(m)
+        parties = fs.invoice_parties(s, body.project)
+        lines = fs.tax_lines(fs.tax(s), docs.money(taxable), parties["supply_type"], body.treatment,
+                             body.gst_rate if body.treatment == "single" else None) if taxable > 0 else []
+        gst = sum((Decimal(x["gst"]) for x in lines), Decimal(0))
+        return {**parties, "lines": lines, "taxable": str(docs.money(taxable)), "gst": str(docs.money(gst)),
+                "total": str(docs.money(taxable + gst))}
+    out: dict[str, Any] = _run(go)
+    return out
+
+
+@router.get("/projects/{code}/milestones")
+def project_milestones(code: str, _: Principal = Depends(VIEW), s: Session = Depends(tenant_db)) -> dict[str, Any]:
+    out: dict[str, Any] = _run(lambda: fs.milestones(s, code))
+    return out
+
+
+class MilestoneIn(BaseModel):
+    id: str | None = None
+    name: str = Field(max_length=120)
+    percent: str = Field(max_length=12)
+
+
+class MilestonePlanIn(BaseModel):
+    items: list[MilestoneIn] = Field(max_length=20)
+
+
+@router.put("/projects/{code}/milestones")
+def save_milestones(code: str, body: MilestonePlanIn, user: Principal = Depends(EDIT), s: Session = Depends(tenant_db)) -> dict[str, Any]:
+    out: dict[str, Any] = _run(lambda: fs.set_milestones(s, code, [m.model_dump() for m in body.items], user.email, user.full_name))
+    return out
 
 
 class PaymentIn(BaseModel):
     amount: Decimal = Field(gt=0, le=Decimal("1000000000"))
     date: dt.date
     reference: str = Field(default="", max_length=80)
+    tds: Decimal = Field(default=Decimal("0"), ge=0, le=Decimal("100000000"))
 
 
 @router.post("/invoices/{invoice_id}/payments", status_code=201)
 def receive_payment(invoice_id: str, body: PaymentIn, user: Principal = Depends(EDIT), s: Session = Depends(tenant_db)) -> dict[str, Any]:
     _run(lambda: docs.receive_payment(s, _poster(s, user), invoice_id=invoice_id, amount=body.amount, on=body.date,
-                                      reference=body.reference.strip()))
+                                      reference=body.reference.strip(), tds=body.tds))
     return _doc(s, invoice_id)
 
 
@@ -268,7 +344,8 @@ class BillIn(GstMixin):
     description: str = Field(min_length=3, max_length=200)
     reference: str = Field(default="", max_length=60)
     taxable: Decimal = Field(gt=0, le=Decimal("1000000000"))
-    tds: Decimal = Field(default=Decimal("0"), ge=0)
+    tds_nature: str | None = None
+    tds: Decimal | None = Field(default=None, ge=0)
     date: dt.date
     due_date: dt.date | None = None
 
@@ -277,8 +354,8 @@ class BillIn(GstMixin):
 def record_bill(body: BillIn, user: Principal = Depends(EDIT), s: Session = Depends(tenant_db)) -> dict[str, Any]:
     doc_id = _run(lambda: docs.record_bill(s, _poster(s, user), vendor_id=body.vendor_id, kind=body.kind,
                                            project=body.project or None, description=body.description.strip(),
-                                           taxable=body.taxable, gst_rate=body.rate(), tds=body.tds, on=body.date,
-                                           due=body.due_date, reference=body.reference))
+                                           taxable=body.taxable, gst_rate=body.rate(s), tds=body.tds, on=body.date,
+                                           due=body.due_date, reference=body.reference, tds_nature=body.tds_nature or None))
     return _doc(s, doc_id)
 
 
@@ -328,8 +405,159 @@ def financial_year(s: Session, today: date) -> tuple[date, date]:
     return start, end
 
 
+def full_view(s: Session, user: Principal) -> str:
+    from ..commercial import visibility as vis
+    return vis.level(s, user)
+
+
+def mask_pnl(pnl: dict[str, Any], lvl: str) -> dict[str, Any]:
+    """Cost of sales and gross profit follow the cost visibility of the user's role, like quotations and projects."""
+    pnl["visibility"] = lvl
+    if lvl == "full":
+        return pnl
+    pnl.update(cost_of_sales=None, gross_profit=None, wip=None, accounts=[a for a in pnl["accounts"] if a["type"] == "income"])
+    if lvl == "prices":
+        pnl["gross_margin_pct"] = None
+    for p in pnl["projects"]:
+        p.update(cost_of_sales=None, gross_profit=None)
+        if lvl == "prices":
+            p["gross_margin_pct"] = None
+    return pnl
+
+
 @router.get("/profit-and-loss")
-def profit_and_loss(from_: date | None = None, to: date | None = None, _: Principal = Depends(VIEW),
+def profit_and_loss(from_: date | None = None, to: date | None = None, user: Principal = Depends(VIEW),
                     s: Session = Depends(tenant_db)) -> dict[str, Any]:
     start, end = financial_year(s, date.today())
-    return reports.profit_and_loss(s, from_ or start, to or end)
+    return mask_pnl(reports.profit_and_loss(s, from_ or start, to or end), full_view(s, user))
+
+
+# ---- finance setup: chart of accounts, account mapping, GST and TDS, lock date -------------------
+# Managed by the finance manager (Finance at Manage level). Everyone in Finance can read it.
+
+MANAGE = require_access("finance", "manage")
+
+
+@router.get("/config")
+def finance_config(user: Principal = Depends(VIEW), s: Session = Depends(tenant_db)) -> dict[str, Any]:
+    m, p = fs.mapping(s), fs.pending(s)
+    lock = tenant_config.get(s, fs.LOCK_KEY, {})
+    accounts = [{"code": r[0], "name": r[1], "type": r[2], "active": r[3]} for r in s.execute(text(
+        "SELECT code, name, type, active FROM accounts WHERE company = :c ORDER BY code"), {"c": COMPANY})]
+    return {
+        "chart": fs.chart(s),
+        "accounts": accounts,
+        "mapping": {"version": m.version, "accounts": m.accounts, "approved_by": m.approved_by, "approved_at": m.approved_at,
+                    "purposes": [{"key": k, "label": label, "type": typ.value} for k, label, typ, _ in india_epc.PURPOSES]},
+        "pending": p,
+        "tax": fs.tax(s),
+        "lock": {"lock_date": lock.get("lock_date"), "by_name": lock.get("by_name"), "at": lock.get("at"), "reason": lock.get("reason")},
+        "company_state": fs.company_state(s),
+        "me": user.email,
+    }
+
+
+class AccountIn(BaseModel):
+    code: str = Field(max_length=6)
+    name: str = Field(max_length=80)
+    type: str
+    group: str = Field(max_length=60)
+
+
+@router.post("/accounts", status_code=201)
+def add_account(body: AccountIn, user: Principal = Depends(MANAGE), s: Session = Depends(tenant_db)) -> dict[str, Any]:
+    _run(lambda: fs.add_account(s, body.code, body.name, body.type, body.group, user.email, user.full_name))
+    return fs.chart(s)
+
+
+class AccountEditIn(BaseModel):
+    name: str = Field(max_length=80)
+    group: str = Field(max_length=60)
+    active: bool
+
+
+@router.put("/accounts/{code}")
+def edit_account(code: str, body: AccountEditIn, user: Principal = Depends(MANAGE), s: Session = Depends(tenant_db)) -> dict[str, Any]:
+    _run(lambda: fs.update_account(s, code, body.name, body.group, body.active, user.email, user.full_name))
+    return fs.chart(s)
+
+
+class MappingIn(BaseModel):
+    accounts: dict[str, str]
+    note: str = Field(default="", max_length=300)
+
+
+@router.post("/mapping")
+def propose_mapping(body: MappingIn, user: Principal = Depends(MANAGE), s: Session = Depends(tenant_db)) -> dict[str, Any]:
+    out: dict[str, Any] = _run(lambda: fs.propose_mapping(s, body.accounts, user.email, user.full_name, body.note))
+    return out
+
+
+class DecisionIn(BaseModel):
+    reason: str = Field(default="", max_length=300)
+
+
+@router.post("/mapping/approve")
+def approve_mapping(user: Principal = Depends(MANAGE), s: Session = Depends(tenant_db)) -> dict[str, Any]:
+    m = _run(lambda: fs.decide_mapping(s, True, user.email, user.full_name))
+    return {"version": m.version, "accounts": m.accounts}
+
+
+@router.post("/mapping/reject")
+def reject_mapping(body: DecisionIn, user: Principal = Depends(MANAGE), s: Session = Depends(tenant_db)) -> dict[str, Any]:
+    m = _run(lambda: fs.decide_mapping(s, False, user.email, user.full_name, body.reason))
+    return {"version": m.version, "accounts": m.accounts}
+
+
+@router.put("/tax")
+def save_tax(body: dict[str, Any], user: Principal = Depends(MANAGE), s: Session = Depends(tenant_db)) -> dict[str, Any]:
+    out: dict[str, Any] = _run(lambda: fs.save_tax(s, body, user.email, user.full_name))
+    return out
+
+
+class LockIn(BaseModel):
+    lock_date: dt.date | None = None
+    reason: str = Field(default="", max_length=300)
+
+
+@router.put("/lock")
+def set_lock(body: LockIn, user: Principal = Depends(MANAGE), s: Session = Depends(tenant_db)) -> dict[str, Any]:
+    out: dict[str, Any] = _run(lambda: fs.set_lock(s, body.lock_date, body.reason, user.email, user.full_name))
+    return out
+
+
+@router.get("/history")
+def finance_history(_: Principal = Depends(VIEW), s: Session = Depends(tenant_db)) -> list[dict[str, Any]]:
+    rows = s.execute(text("SELECT at, actor_name, subject, detail FROM settings_audit WHERE area = 'finance' ORDER BY at DESC LIMIT 100"))
+    return [{"at": r[0].isoformat(), "by": r[1], "subject": r[2], "detail": r[3]} for r in rows]
+
+
+@router.get("/invoices/{doc_id}/print")
+def invoice_print(doc_id: str, _: Principal = Depends(VIEW), s: Session = Depends(tenant_db)) -> dict[str, Any]:
+    """Everything a printed GST tax invoice needs, beyond the letterhead."""
+    try:
+        d = _doc(s, doc_id)
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(404, "Document not found.") from None
+    if d["type"] != "customer_invoice":
+        raise HTTPException(404, "Only customer invoices print as tax invoices.")
+    if not d.get("tax_lines"):
+        # Invoices from before the GST split: one line, tax split by place of supply.
+        parties = fs.invoice_parties(s, d["project"])
+        c, sg, ig = fs.split_gst(Decimal(d["gst"]), parties["supply_type"])
+        rate = fs.plain((Decimal(d["gst"]) / Decimal(d["taxable"]) * 100).quantize(Decimal("0.01"))) if Decimal(d["taxable"]) else "0"
+        d.update({"tax_lines": [{"description": d["description"], "hsn_sac": fs.tax(s)["single"]["code"], "taxable": d["taxable"],
+                                 "rate": rate, "gst": d["gst"], "cgst": str(c), "sgst": str(sg), "igst": str(ig)}],
+                  "cgst": str(c), "sgst": str(sg), "igst": str(ig)})
+        for k in ("bill_to", "ship_to", "place_of_supply"):
+            d[k] = d.get(k) or parties[k]
+    co = s.execute(text("SELECT name, gstin FROM companies WHERE code = :c"), {"c": COMPANY}).first()
+    state = fs.company_state(s)
+    from ..platform import india
+    d["supplier"] = {"name": co[0] if co else "", "gstin": (co[1] or "") if co else "", "state": state,
+                     "state_code": india.CODE_OF.get(state, "")}
+    d["place_code"] = india.CODE_OF.get(d.get("place_of_supply") or "", "")
+    d["amount_in_words"] = fs.rupees_in_words(Decimal(d["total"]))
+    return d
