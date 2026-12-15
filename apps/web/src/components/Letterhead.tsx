@@ -11,6 +11,7 @@ export type Letterhead = {
   address: string; phone: string; email: string; website: string; pan: string; cin: string;
   bank_account_name: string; bank_name: string; bank_account_number: string; bank_ifsc: string; bank_branch: string;
   signatory_name: string; signatory_title: string; footer: string;
+  bank_masked?: boolean;   // true when this person may not see the account number and IFSC in full
 };
 
 export const useLetterhead = () =>

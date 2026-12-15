@@ -32,7 +32,11 @@ export default function TaxInvoice() {
 
   return (
     <DocumentPage brand={brand.data} back="/app/finance/receivables" backLabel="Back to receivables"
-                  hint="The customer's copy. To send it, choose Print, then Save as PDF as the printer.">
+                  hint={brand.data.bank_masked
+                    ? "Bank details are masked for your role, so this copy cannot be printed. The finance team prints and sends invoices."
+                    : "The customer's copy. To send it, choose Print, then Save as PDF as the printer."}
+                  canPrint={!brand.data.bank_masked} printBlockedReason="Only Finance and Purchase can print bank details">
+      {brand.data.bank_masked && <style>{"@media print { .proposal { display: none !important; } }"}</style>}
       <DocHeader brand={brand.data} refs={[["Tax invoice", x.number], ["Date", date(x.date)], ...(x.due_date ? [["Due", date(x.due_date)] as [string, string]] : []),
                                           ["Project", x.project ?? ""]]} />
 

@@ -136,3 +136,48 @@ def letterhead(s: Session) -> dict[str, Any]:
     return {**asdict(b), "name": co[2] if co else "", "legal_name": co[0] if co else "", "gstin": (co[1] or "") if co else "",
             "state": profile.get("state", "Maharashtra"),
             "logo": f"data:{logo['content_type']};base64,{logo['data']}" if logo else None}
+
+
+# ---- who sees the company's bank details ---------------------------------------------------------
+# The bank account number and IFSC are shown in full only to the finance and purchase teams: people with
+# Finance or Procurement at Edit or above, and whoever holds (or stands in for) the Finance head or
+# Purchase head duty. Administrators run the system and see them masked, though they can still type in a
+# new number. Everyone else sees the last 4 digits of the account and the bank's 4-letter IFSC prefix,
+# the usual way bank details are shown on screen. Masking is done on the server.
+
+BANK_FIELDS = ("bank_account_number", "bank_ifsc")
+BANK_TEAMS = ("finance", "supply")
+BANK_DUTIES = ("finance_head", "purchase_head")
+
+
+def mask_account(n: str) -> str:
+    return ("X" * max(len(n) - 4, 0)) + n[-4:] if n else ""
+
+
+def mask_ifsc(c: str) -> str:
+    return c[:4] + "X" * max(len(c) - 4, 0) if c else ""
+
+
+def is_masked(v: str) -> bool:
+    return "X" in (v or "").upper() and bool(re.search(r"X{3,}", (v or "").upper()))
+
+
+def may_see_bank(s: Session, role: str, levels: dict[str, str], email: str) -> bool:
+    import datetime as dt
+
+    from . import approval_store
+    from .access import LEVEL_RANK
+
+    if role != "admin" and any(LEVEL_RANK.get(levels.get(m, "none"), 0) >= LEVEL_RANK["edit"] for m in BANK_TEAMS):
+        return True
+    today = dt.date.today()
+    holders = approval_store.holders(s)
+    return any(e == email for d in BANK_DUTIES if d in holders for e, _ in holders[d].people(today))
+
+
+def for_viewer(head: dict[str, Any], allowed: bool) -> dict[str, Any]:
+    """The letterhead as this person may see it: bank details masked unless they are allowed."""
+    if allowed:
+        return {**head, "bank_masked": False}
+    return {**head, "bank_account_number": mask_account(head.get("bank_account_number", "")),
+            "bank_ifsc": mask_ifsc(head.get("bank_ifsc", "")), "bank_masked": True}

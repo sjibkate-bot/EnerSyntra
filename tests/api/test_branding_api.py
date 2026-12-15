@@ -21,7 +21,7 @@ def test_branding_is_admin_only_and_printed_for_everyone(client):
     hist = client.get("/api/settings/audit", headers=sneha).json()
     entry = next(h for h in hist if h["subject"] == "Branding")
     assert "ending 5678 to ending 8888" in entry["detail"] and "50200099998888" not in entry["detail"]
-    client.put("/api/settings/branding", headers=sneha, json=keep)
+    client.put("/api/settings/branding", headers=sneha, json={**keep, "bank_account_number": "50200012345678"})
 
 
 def test_logo_upload_checks_the_file(client):
@@ -31,3 +31,21 @@ def test_logo_upload_checks_the_file(client):
     ok = client.post("/api/settings/branding/logo", headers=sneha, files={"file": ("logo.png", PNG, "image/png")})
     assert ok.status_code == 200 and ok.json()["logo"].startswith("data:image/png")
     assert client.delete("/api/settings/branding/logo", headers=sneha).json()["logo"] is None
+
+
+def test_bank_details_are_masked_except_for_finance_and_purchase(client):
+    full = lambda email: client.get("/api/branding", headers=login(client, email)).json()   # noqa: E731
+    amit, meera = full("finance@iniksa.com"), full("projects@iniksa.com")    # Finance; Meera holds the Purchase head duty
+    assert amit["bank_account_number"] == "50200012345678" and amit["bank_ifsc"] == "HDFC0001234" and not amit["bank_masked"]
+    assert meera["bank_account_number"] == "50200012345678"
+    for email in ("sales@iniksa.com", "vikram@iniksa.com", "service@iniksa.com", "demo@iniksa.com"):   # Vikram only views Finance; Admin runs IT
+        b = full(email)
+        assert b["bank_masked"] and b["bank_account_number"] == "XXXXXXXXXX5678" and b["bank_ifsc"] == "HDFCXXXXXXX", email
+    # The admin's settings page shows them masked too, and sending the masked value back keeps the real one.
+    sneha = login(client, "demo@iniksa.com")
+    b = client.get("/api/settings/branding", headers=sneha).json()
+    assert b["bank_account_number"] == "XXXXXXXXXX5678"
+    keep = {k: b[k] for k in b if k not in ("name", "legal_name", "gstin", "state", "logo", "bank_masked")}
+    assert client.put("/api/settings/branding", headers=sneha, json={**keep, "phone": "+91 20 4000 9999"}).status_code == 200
+    assert full("finance@iniksa.com")["bank_account_number"] == "50200012345678"
+    client.put("/api/settings/branding", headers=sneha, json={**keep, "phone": b["phone"]})

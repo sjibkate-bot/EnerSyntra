@@ -230,6 +230,7 @@ def dashboard(user: Principal = Depends(signed_in), ctx: UserContext = Depends(u
 
 
 @router.get("/branding")
-def letterhead(_: Principal = Depends(signed_in), s: Session = Depends(tenant_db)) -> dict[str, Any]:
-    """The letterhead for printed documents; any signed-in user can print."""
-    return branding.letterhead(s)
+def letterhead(user: Principal = Depends(signed_in), ctx: UserContext = Depends(user_context),
+               s: Session = Depends(tenant_db)) -> dict[str, Any]:
+    """The letterhead for printed documents. Bank details come in full only to the finance and purchase teams."""
+    return branding.for_viewer(branding.letterhead(s), branding.may_see_bank(s, user.role, ctx.levels, user.email))

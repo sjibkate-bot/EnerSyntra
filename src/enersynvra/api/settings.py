@@ -742,17 +742,28 @@ def _shown(key: str, value: str) -> str:
     """How a branding value appears in the change history; bank account numbers are masked."""
     if not value:
         return "blank"
-    return f"ending {value[-4:]}" if key == "bank_account_number" else value.replace("\n", ", ")
+    if key == "bank_account_number":
+        return f"ending {value[-4:]}"
+    if key == "bank_ifsc":
+        return branding.mask_ifsc(value)
+    return value.replace("\n", ", ")
+
+
+def _branding_for(s: Session, admin: Principal) -> dict[str, Any]:
+    # Administrators see the bank details masked unless they also hold a finance or purchase duty.
+    return branding.for_viewer(branding.letterhead(s), branding.may_see_bank(s, admin.role, {}, admin.email))
 
 
 @router.get("/branding")
-def get_branding(_: Principal = Depends(require_admin), s: Session = Depends(tenant_db)) -> dict[str, Any]:
-    return branding.letterhead(s)
+def get_branding(admin: Principal = Depends(require_admin), s: Session = Depends(tenant_db)) -> dict[str, Any]:
+    return _branding_for(s, admin)
 
 
 @router.put("/branding")
 def put_branding(body: dict[str, Any], admin: Principal = Depends(require_admin), s: Session = Depends(tenant_db)) -> dict[str, Any]:
     before = branding.load(s)
+    # A masked value sent back unchanged keeps what is stored; only a newly typed number replaces it.
+    body = {**body, **{k: getattr(before, k) for k in branding.BANK_FIELDS if branding.is_masked(str(body.get(k) or ""))}}
     try:
         after = branding.clean(body)
     except branding.BrandingError as err:
@@ -765,7 +776,7 @@ def put_branding(body: dict[str, Any], admin: Principal = Depends(require_admin)
     if changes:
         branding.save(s, after, admin.email)
         _audit(s, admin, "company", "Branding", "; ".join(changes))
-    return branding.letterhead(s)
+    return _branding_for(s, admin)
 
 
 @router.post("/branding/logo")
@@ -777,11 +788,11 @@ async def upload_logo(file: UploadFile = File(...), admin: Principal = Depends(r
         raise HTTPException(422, str(err)) from None
     tenant_config.put(s, branding.LOGO_KEY, logo, admin.email)
     _audit(s, admin, "company", "Branding", f"Logo changed ({file.filename or 'image'}, {len(data) // 1024} KB)")
-    return branding.letterhead(s)
+    return _branding_for(s, admin)
 
 
 @router.delete("/branding/logo")
 def remove_logo(admin: Principal = Depends(require_admin), s: Session = Depends(tenant_db)) -> dict[str, Any]:
     tenant_config.put(s, branding.LOGO_KEY, None, admin.email)
     _audit(s, admin, "company", "Branding", "Logo removed")
-    return branding.letterhead(s)
+    return _branding_for(s, admin)

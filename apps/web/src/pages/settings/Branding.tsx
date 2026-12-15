@@ -108,6 +108,8 @@ export default function Branding() {
                       {fl.area ? <textarea className="full" rows={3} value={String(f[fl.key] ?? "")} placeholder={fl.placeholder} onChange={(e) => set(fl.key, e.target.value)} />
                         : <input value={String(f[fl.key] ?? "")} placeholder={fl.placeholder} onChange={(e) => set(fl.key, e.target.value)} />}
                       {fl.hint && <span className="field-hint">{fl.hint}</span>}
+                      {f.bank_masked && (fl.key === "bank_account_number" || fl.key === "bank_ifsc") &&
+                        <span className="field-hint">Masked: only Finance and Purchase see it in full. To change it, clear the box and type the new value.</span>}
                     </label>
                   ))}
                 </div>
