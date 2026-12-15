@@ -1045,3 +1045,8 @@ table.data td input:focus, table.data td select:focus { border-color: var(--cano
 .inline-cancel { display: inline-flex; gap: 6px; align-items: center; flex-wrap: wrap; justify-content: flex-end; }
 .inline-cancel input { width: 160px; height: 32px; }
 .pf-not-tax { margin-top: 10px; font-weight: 600; }
+.gst-bar { display: flex; align-items: flex-end; gap: 18px; flex-wrap: wrap; margin-bottom: 16px; }
+.gst-month { width: 220px; margin: 0; }
+.gst-ok { display: inline-flex; align-items: center; gap: 6px; color: var(--good); font-size: var(--t-s); font-weight: 600; padding-bottom: 10px; }
+.tabs { overflow-x: auto; scrollbar-width: none; }
+.tabs a { white-space: nowrap; }

@@ -1,7 +1,7 @@
 // Billing milestones per project, and Finance setup for the finance manager: chart of accounts, account
 // mapping (maker-checker), GST and TDS, and the lock date.
 import { FormEvent, useEffect, useMemo, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CheckIcon } from "../../components/Brand";
 import { Field } from "../../components/LeadFields";
@@ -20,7 +20,8 @@ const msPill = { to_bill: "pill-info", invoiced: "pill-warning", paid: "pill-goo
 
 export function FinanceBilling() {
   const setup = useFinanceSetup();
-  const [project, setProject] = useState("");
+  const [params] = useSearchParams();
+  const [project, setProject] = useState(params.get("project") ?? "");
   useEffect(() => { if (!project && setup.data?.projects.length) setProject(setup.data.projects[0].code); }, [project, setup.data]);
   const plan = useMilestones(project);
   const canEdit = useCan("finance", "edit");

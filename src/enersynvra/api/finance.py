@@ -610,3 +610,18 @@ class CancelIn(BaseModel):
 def cancel_proforma(pid: str, body: CancelIn, user: Principal = Depends(EDIT), s: Session = Depends(tenant_db)) -> dict[str, Any]:
     out: dict[str, Any] = _run(lambda: pf.cancel(s, pid, body.reason, user.email))
     return out
+
+
+# ---- GST and TDS for a month ------------------------------------------------------------------
+
+@router.get("/gst")
+def gst_summary(month: str | None = None, user: Principal = Depends(VIEW), s: Session = Depends(tenant_db)) -> dict[str, Any]:
+    """GST charged and claimed for a month, by tax head, from the books; the invoices and bills behind it; TDS.
+    It shows purchase values, so it opens only to roles that see costs."""
+    from ..finance import gst
+    if full_view(s, user) != "full":
+        raise HTTPException(403, "The GST summary shows purchase values, which your role does not see. Ask the finance manager.")
+    try:
+        return gst.summary(s, month)
+    except ValueError as err:
+        raise HTTPException(422, str(err)) from None

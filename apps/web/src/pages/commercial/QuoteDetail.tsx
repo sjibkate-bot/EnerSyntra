@@ -306,6 +306,7 @@ export default function QuoteDetail() {
         </div>
 
         <aside className="record-side">
+          {x.status === "approved" && <WonPanel quoteId={x.id} stage={x.stage} />}
           {ap.steps.length > 0 && (
             <section className="panel" aria-labelledby="qt-chain">
               <div className="panel-head"><h2 id="qt-chain">Approval chain</h2><span className="aside">In order</span></div>
@@ -543,6 +544,44 @@ function FreightPanel({ freight, saved, setup, editable, seesCost, onChange }: {
             <p className="fine">Estimate for the approver: {inr(saved.amount)}. It is not in the quoted price or the margin.</p>
           )}
         </div>
+      </div>
+    </section>
+  );
+}
+
+/** Won: the approved quotation becomes a project, with its billing milestones from the payment terms. */
+function WonPanel({ quoteId, stage }: { quoteId: string; stage: string }) {
+  const qc = useQueryClient();
+  const navigate = useNavigate();
+  const canOpen = useCan("projects", "edit");
+  const proj = useQuery({ queryKey: ["com", "project", quoteId], queryFn: () => api<{ code: string; name: string; stage: string } | null>(`/api/commercial/quotes/${quoteId}/project`) });
+  const inFour = (() => { const d = new Date(); d.setDate(d.getDate() + 120); return d.toISOString().slice(0, 10); })();
+  const [target, setTarget] = useState(inFour);
+  const [error, setError] = useState<string | null>(null);
+  const create = useMutation({
+    mutationFn: () => api<{ code: string }>(`/api/commercial/quotes/${quoteId}/project`, { method: "POST", body: JSON.stringify({ target_commissioning: target }) }),
+    onSuccess: () => { qc.invalidateQueries(); },
+    onError: (e) => setError(e instanceof ApiError ? e.message : "The project could not be opened. Try again."),
+  });
+  if (proj.isLoading) return null;
+  return (
+    <section className="panel" aria-labelledby="qt-won">
+      <div className="panel-head"><h2 id="qt-won">{proj.data ? "Won" : "Customer accepted?"}</h2></div>
+      <div className="panel-body">
+        {proj.data ? (
+          <>
+            <p>Project <strong>{proj.data.code}</strong> is open, with billing milestones from this quotation's payment terms.</p>
+            <div className="form-actions"><button className="btn btn-primary btn-small" onClick={() => navigate(`/app/finance/billing?project=${proj.data!.code}`)}>Open billing milestones</button></div>
+          </>
+        ) : stage === "lost" ? <p className="muted">This opportunity is marked lost.</p> : canOpen ? (
+          <>
+            <p className="muted">Marks the deal won and opens its project: contract value and budget from this quotation, and its payment terms as the billing milestones.</p>
+            <label className="field"><span className="field-label">Target commissioning</span>
+              <input type="date" value={target} min={new Date().toISOString().slice(0, 10)} onChange={(e) => setTarget(e.target.value)} /></label>
+            {error && <div className="form-error" role="alert">{error}</div>}
+            <div className="form-actions"><button className="btn btn-primary btn-small" disabled={create.isPending || !target} onClick={() => create.mutate()}>{create.isPending ? "Opening…" : "Mark won and open the project"}</button></div>
+          </>
+        ) : <p className="muted">When the customer accepts, someone in Projects opens the project from here.</p>}
       </div>
     </section>
   );

@@ -325,3 +325,21 @@ def test_purchase_gst_treatments(client):
     r = client.post("/api/finance/bills", headers=h, json={**bill, "reference": "PE/T/23", "gst_rate": "0"})
     assert r.status_code == 422 and "exempt" in r.text
     assert ledger(client, h, "520100") == other0
+
+
+def test_gst_summary_agrees_with_the_books(client):
+    h = login(client, "finance@iniksa.com")
+    month = date.today().strftime("%Y-%m")
+    g = client.get(f"/api/finance/gst?month={month}", headers=h).json()
+    assert g["invoices_match_books"] and g["from"].endswith("-01")
+    heads = {x["head"]: x for x in g["heads"]}
+    assert sum(Decimal(x["output"]) for x in heads.values()) == Decimal(g["output_gst"])
+    assert Decimal(g["net_gst"]) == Decimal(g["output_gst"]) - Decimal(g["input_gst"])
+    # Invoices raised in these tests this month are listed with their tax split.
+    assert any(i["igst"] != "0.00" for i in g["invoices"]) and any(i["cgst"] != "0.00" for i in g["invoices"])
+    kinds = {x["key"]: x for x in g["inward"]}
+    assert kinds["no_itc"]["count"] >= 1 and kinds["non_gst"]["gst"] == "0.00"
+    last = client.get("/api/finance/gst", headers=h).json()          # default: the last complete month
+    assert last["month"] < month
+    assert client.get("/api/finance/gst?month=2026-13", headers=h).status_code == 422
+    assert client.get("/api/finance/gst", headers=login(client, "vikram@iniksa.com")).status_code == 403

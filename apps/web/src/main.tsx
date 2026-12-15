@@ -6,6 +6,7 @@ import Approvers from "./pages/settings/Approvers";
 import { QuoteList } from "./pages/commercial/CommercialPages";
 import QuoteDetail from "./pages/commercial/QuoteDetail";
 import TaxInvoice from "./pages/finance/TaxInvoice";
+import { FinanceGst } from "./pages/finance/FinanceGst";
 import ProformaPrint from "./pages/finance/ProformaPrint";
 import { FinanceBilling, FinanceSetupPage } from "./pages/finance/FinanceSetup";
 import Proposal from "./pages/commercial/Proposal";
@@ -67,6 +68,7 @@ createRoot(document.getElementById("root")!).render(
             <Route path="finance/profit-and-loss" element={<RequireModule module="finance"><FinanceProfitLoss /></RequireModule>} />
             <Route path="finance/books" element={<RequireModule module="finance"><FinanceBooks /></RequireModule>} />
             <Route path="finance/billing" element={<RequireModule module="finance"><FinanceBilling /></RequireModule>} />
+            <Route path="finance/gst" element={<RequireModule module="finance"><FinanceGst /></RequireModule>} />
             <Route path="finance/setup" element={<RequireModule module="finance"><FinanceSetupPage /></RequireModule>} />
             <Route path="engineering" element={<RequireModule module="engineering"><SurveyList /></RequireModule>} />
             <Route path="engineering/designs" element={<RequireModule module="engineering"><DesignList /></RequireModule>} />

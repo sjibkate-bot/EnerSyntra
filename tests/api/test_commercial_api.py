@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 
 import pytest
@@ -279,3 +279,37 @@ def test_bill_to_ship_to_place_of_supply_and_freight(client):
     blank = client.put(f"/api/commercial/quotes/{q['id']}", headers=sneha, json=body(after, bill_to=dict(after["bill_to"], address=""))).json()
     fin = client.post(f"/api/commercial/quotes/{blank['id']}/finalise", headers=sneha)
     assert fin.status_code == 422 and fin.json()["detail"]["missing"] == ["Bill to address"]
+
+
+def test_approved_quotation_becomes_a_project_with_milestones(client):
+    sneha = login(client, "demo@iniksa.com")
+    quotes = client.get("/api/commercial/quotes", headers=sneha).json()
+    q = next(x for x in quotes if x["status"] == "approved")
+    if any(x["number"] == q["number"] and x["status"] in ("draft", "pending_approval") for x in quotes):
+        r = client.post(f"/api/commercial/quotes/{q['id']}/project", headers=sneha,
+                        json={"target_commissioning": (date.today() + timedelta(days=120)).isoformat()})
+        assert r.status_code == 409 and "still open" in r.text
+        # Another test left this revision open in the shared database; close it there, then quote the approved one.
+        open_q = next(x for x in quotes if x["number"] == q["number"] and x["status"] in ("draft", "pending_approval"))
+        eng = create_engine(ADMIN_URL)
+        with eng.begin() as c:
+            c.execute(text("UPDATE quotations SET status = 'superseded' WHERE id = :i"), {"i": open_q["id"]})
+        eng.dispose()
+    full = client.get(f"/api/commercial/quotes/{q['id']}", headers=sneha).json()
+    assert client.get(f"/api/commercial/quotes/{q['id']}/project", headers=sneha).json() is None
+    later = (date.today() + timedelta(days=120)).isoformat()
+    # Sales can see the quotation but cannot open a project.
+    assert client.post(f"/api/commercial/quotes/{q['id']}/project", headers=login(client, "sales@iniksa.com"),
+                       json={"target_commissioning": later}).status_code == 403
+    assert client.post(f"/api/commercial/quotes/{q['id']}/project", headers=sneha,
+                       json={"target_commissioning": date.today().isoformat()}).status_code == 422
+    r = client.post(f"/api/commercial/quotes/{q['id']}/project", headers=sneha, json={"target_commissioning": later})
+    assert r.status_code == 201, r.text
+    code = r.json()["code"]
+    proj = next(p for p in client.get("/api/projects", headers=sneha).json() if p["code"] == code)
+    assert proj["contract_value"] == full["totals"]["price"] and proj["stage"] == "planning" and proj["receivable"] == "0.00"
+    plan = client.get(f"/api/finance/projects/{code}/milestones", headers=login(client, "finance@iniksa.com")).json()
+    assert plan["complete"] and [m["name"] for m in plan["items"]] == [t["label"] for t in full["payment_terms"]]
+    assert client.get(f"/api/commercial/quotes/{q['id']}/project", headers=sneha).json()["code"] == code
+    again = client.post(f"/api/commercial/quotes/{q['id']}/project", headers=sneha, json={"target_commissioning": later})
+    assert again.status_code == 409 and code in again.text

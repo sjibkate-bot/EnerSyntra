@@ -37,6 +37,7 @@ export function FinanceShell({ title, summary, children }: { title: string; summ
         <NavLink to="/app/finance/payables">Payables</NavLink>
         <NavLink to="/app/finance/profit-and-loss">Profit and loss</NavLink>
         <NavLink to="/app/finance/billing">Billing</NavLink>
+        <NavLink to="/app/finance/gst">GST and TDS</NavLink>
         <NavLink to="/app/finance/books">Books</NavLink>
         <NavLink to="/app/finance/setup">Setup</NavLink>
       </nav>

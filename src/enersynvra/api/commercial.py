@@ -567,3 +567,67 @@ def for_opportunity(opp_id: UUID, ctx: UserContext = Depends(user_context), s: S
     return {"quotes": [vis.mask_quote(_summary(r), lvl) for r in rows], "approved_design_id": str(design) if design else None,
             "can_edit": allows(ctx.levels, "commercial", "edit"), "visibility": vis.level(s, ctx.principal),
             "states": sorted(india.CODE_OF), "freight_modes": FREIGHT_MODES}
+
+
+# ---- won: the approved quotation becomes a project -------------------------------------------------
+
+class ProjectIn(BaseModel):
+    target_commissioning: dt.date
+
+
+@router.get("/quotes/{qid}/project")
+def project_for_quote(qid: UUID, _: Principal = Depends(signed_in), s: Session = Depends(tenant_db)) -> dict[str, Any] | None:
+    r = s.execute(text("SELECT code, name, stage FROM projects WHERE quotation_id = :q"), {"q": qid}).first()
+    return {"code": r.code, "name": r.name, "stage": r.stage} if r else None
+
+
+@router.post("/quotes/{qid}/project", status_code=201)
+def create_project(qid: UUID, body: ProjectIn, user: Principal = Depends(require_access("projects", "edit")),
+                   s: Session = Depends(tenant_db)) -> dict[str, Any]:
+    """Mark the deal won and open its project: contract value and budget from the approved quotation, capacity from
+    the approved design, the site state for place of supply, and billing milestones from the payment terms."""
+    from ..finance import setup as fs
+    from ..finance.documents import FinanceError
+
+    r = _get(s, qid)
+    if r.status != "approved":
+        raise HTTPException(409, "Only an approved quotation can become a project.")
+    if r.stage == "lost":
+        raise HTTPException(409, "This opportunity is marked lost.")
+    newer = s.execute(text("SELECT revision FROM quotations WHERE number = :n AND status IN ('draft', 'pending_approval')"),
+                      {"n": r.number}).scalar_one_or_none()
+    if newer:
+        raise HTTPException(409, f"Revision {newer} of {r.number} is still open. Approve or withdraw it before opening the project.")
+    done = s.execute(text("SELECT code FROM projects WHERE opportunity_id = :o OR quotation_id = :q"),
+                     {"o": r.opportunity_id, "q": qid}).scalar_one_or_none()
+    if done:
+        raise HTTPException(409, f"This deal is already project {done}.")
+    if body.target_commissioning <= dt.date.today():
+        raise HTTPException(422, "The target commissioning date must be in the future.")
+    s.execute(text("SELECT pg_advisory_xact_lock(hashtextextended('project-codes', 0))"))
+    last: Any = s.execute(text("SELECT COALESCE(MAX(CAST(substring(code from 5) AS integer)), 0) FROM projects WHERE code ~ '^PRJ-[0-9]+$'")).scalar_one()
+    code = f"PRJ-{int(last) + 1:03d}"
+    price, cost = Decimal(r.totals["price"]), Decimal(r.totals["cost"])
+    place = _addresses(s, r)["place_of_supply"]
+    party: Any = s.execute(text("SELECT party_id FROM opportunities WHERE id = :o"), {"o": r.opportunity_id}).scalar_one()
+    s.execute(text(
+        "INSERT INTO projects (tenant_id, code, party_id, name, city, capacity_kwp, stage, contract_value, budget_cost, actual_cost, "
+        "committed_cost, estimate_to_complete, billed, collected, target_commissioning, site_state, opportunity_id, quotation_id) "
+        "VALUES (current_setting('app.tenant_id')::uuid, :c, :p, :n, (SELECT city FROM parties WHERE id = :p), :k, 'planning', :cv, "
+        ":bc, 0, 0, :bc, 0, 0, :tc, :st, :o, :q)"),
+        {"c": code, "p": party, "n": r.title, "k": Decimal(r.design_results["dc_kwp"]), "cv": price, "bc": cost,
+         "tc": body.target_commissioning, "st": place, "o": r.opportunity_id, "q": qid})
+    try:
+        fs.set_milestones(s, code, [{"name": t["label"], "percent": t["percent"]} for t in r.payment_terms], user.email, user.full_name)
+    except FinanceError as err:
+        raise HTTPException(err.status, err.message) from None
+    if r.stage != "won":
+        prev = r.stage
+        s.execute(text("UPDATE opportunities SET stage = 'won', probability = 100, stage_changed_at = now() WHERE id = :i"),
+                  {"i": r.opportunity_id})
+        s.execute(text("INSERT INTO opportunity_stage_history (tenant_id, opportunity_id, from_stage, to_stage, note, changed_by) "
+                       "VALUES (current_setting('app.tenant_id')::uuid, :o, :f, 'won', :n, :by)"),
+                  {"o": r.opportunity_id, "f": prev, "n": f"Won on {r.number} revision {r.revision}; project {code} opened", "by": user.email})
+    log_activity(s, "opportunity", r.opportunity_id, "change",
+                 f"Won: project {code} opened from {r.number} revision {r.revision}, {len(r.payment_terms)} billing milestones", user)
+    return {"code": code, "name": r.title, "contract_value": str(price), "milestones": len(r.payment_terms)}
