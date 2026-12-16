@@ -343,3 +343,54 @@ def test_gst_summary_agrees_with_the_books(client):
     assert last["month"] < month
     assert client.get("/api/finance/gst?month=2026-13", headers=h).status_code == 422
     assert client.get("/api/finance/gst", headers=login(client, "vikram@iniksa.com")).status_code == 403
+
+
+def test_credit_note_reverses_revenue_and_gst_and_reduces_the_invoice(client):
+    h = login(client, "finance@iniksa.com")
+    inv = client.post("/api/finance/invoices", headers=h, json={"project": "PRJ-002", "description": "Variation: extra earthing",
+                                                                "taxable": "100000", "date": TODAY}).json()
+    rev0, out0 = ledger(client, h, "410100"), ledger(client, h, "220110")
+    r = client.post(f"/api/finance/invoices/{inv['id']}/credit-notes", headers=h,
+                    json={"amount": "20000", "reason": "price_revision", "note": "Agreed 20% discount", "date": TODAY})
+    cn = r.json()
+    assert r.status_code == 201 and cn["number"].startswith("CN-") and cn["against_number"] == inv["number"]
+    assert cn["taxable"] == "20000.00" and cn["cgst"] == cn["sgst"] == "1800.00" and cn["total"] == "23600.00"
+    assert cn["tax_lines"][0]["hsn_sac"] == inv["tax_lines"][0]["hsn_sac"] and cn["reason"] == "Discount or price revision: Agreed 20% discount"
+    assert ledger(client, h, "410100") == rev0 + 20000 and ledger(client, h, "220110") == out0 + 1800    # revenue and CGST down
+    after = client.get(f"/api/finance/documents/{inv['id']}", headers=h).json()
+    assert after["outstanding"] == "94400.00" and after["allocations"][0]["type"] == "customer_credit_note"
+    # No more than is left before GST, nor more than is unpaid.
+    r = client.post(f"/api/finance/invoices/{inv['id']}/credit-notes", headers=h, json={"amount": "90000", "reason": "billing_error", "date": TODAY})
+    assert r.status_code == 422 and "left to credit" in r.text
+    client.post(f"/api/finance/invoices/{inv['id']}/payments", headers=h, json={"amount": "94400", "date": TODAY})
+    r = client.post(f"/api/finance/invoices/{inv['id']}/credit-notes", headers=h, json={"amount": "1000", "reason": "billing_error", "date": TODAY})
+    assert r.status_code == 422 and "still unpaid" in r.text
+    r = client.post(f"/api/finance/invoices/{inv['id']}/credit-notes", headers=h, json={"amount": "1", "reason": "other", "date": TODAY})
+    assert r.status_code == 422 and "Say what" in r.text
+    p = client.get(f"/api/finance/invoices/{cn['id']}/print", headers=h).json()
+    assert p["type"] == "customer_credit_note" and p["against_number"] == inv["number"] and p["against_date"] == TODAY
+    g = client.get(f"/api/finance/gst?month={date.today():%Y-%m}", headers=h).json()
+    assert g["invoices_match_books"] and any(c["number"] == cn["number"] for c in g["credit_notes"])
+
+
+def test_debit_note_reverses_cost_input_gst_and_tds(client):
+    h = login(client, "finance@iniksa.com")
+    setup = client.get("/api/finance/setup", headers=h).json()
+    patil = next(v["id"] for v in setup["vendors"] if v["name"].startswith("Patil"))
+    bill = client.post("/api/finance/bills", headers=h, json={"vendor_id": patil, "kind": "service", "project": "PRJ-005",
+                                                              "description": "Cable laying", "reference": "PE/T/77", "taxable": "100000",
+                                                              "tds_nature": "contractor_firm", "date": TODAY}).json()
+    assert bill["total"] == "116000.00"
+    wip0, cgst0, tds0 = ledger(client, h, "131000"), ledger(client, h, "140110"), ledger(client, h, "240200")
+    r = client.post(f"/api/finance/bills/{bill['id']}/debit-notes", headers=h,
+                    json={"amount": "10000", "reason": "deficiency", "note": "50 m of cable relaid at their cost", "date": TODAY})
+    dn = r.json()
+    assert r.status_code == 201 and dn["number"].startswith("DN-") and dn["against_number"] == bill["number"]
+    assert dn["gst"] == "1800.00" and dn["tds"] == "200.00" and dn["total"] == "11600.00"
+    assert ledger(client, h, "131000") == wip0 - 10000 and ledger(client, h, "140110") == cgst0 - 900
+    assert ledger(client, h, "240200") == tds0 + 200            # TDS payable (a credit balance) falls by 200
+    assert client.get(f"/api/finance/documents/{bill['id']}", headers=h).json()["outstanding"] == "104400.00"
+    r = client.post(f"/api/finance/bills/{bill['id']}/debit-notes", headers=h, json={"amount": "95000", "reason": "returned", "date": TODAY})
+    assert r.status_code == 422 and "left to reduce" in r.text
+    assert client.post(f"/api/finance/bills/{bill['id']}/debit-notes", headers=login(client, "vikram@iniksa.com"),
+                       json={"amount": "1", "reason": "returned", "date": TODAY}).status_code == 403

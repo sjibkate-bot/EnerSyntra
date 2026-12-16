@@ -168,6 +168,23 @@ def rules(mapping: dict[str, str] | None = None, version: int = 1) -> list[Posti
             RuleLine(DR, acc("customer_advances"), "amount", "Apply advance"),
             RuleLine(CR, acc("receivable"), "amount", "Settle invoice"),
         ]),
+        rule("AR-CREDIT-NOTE", "CUSTOMER_CREDIT_NOTE", [
+            RuleLine(DR, acc("revenue"), "revenue", "Revenue reduced"),
+            RuleLine(DR, acc("output_cgst"), "cgst", "Output CGST reversed"),
+            RuleLine(DR, acc("output_sgst"), "sgst", "Output SGST reversed"),
+            RuleLine(DR, acc("output_igst"), "igst", "Output IGST reversed"),
+            RuleLine(CR, acc("receivable"), "total", "Credit to the customer"),
+        ], required_dimensions=frozenset({"project"}), description="Credit note against a customer invoice"),
+        rule("AP-DEBIT-NOTE", "SUPPLIER_DEBIT_NOTE", [
+            RuleLine(DR, acc("payables"), "payable", "Owed to the supplier reduced"),
+            RuleLine(DR, acc("tds_payable"), "tds", "TDS on the reduced amount reversed"),
+            RuleLine(CR, acc("wip"), "cost_project", "Project cost reduced"),
+            RuleLine(CR, acc("inventory_other"), "cost_stock", "Stock cost reduced"),
+            RuleLine(CR, acc("input_cgst"), "cgst", "Input CGST reversed"),
+            RuleLine(CR, acc("input_sgst"), "sgst", "Input SGST reversed"),
+            RuleLine(CR, acc("input_igst"), "igst", "Input IGST reversed"),
+            RuleLine(CR, acc("gst_no_itc"), "gst_cost_other", "GST not claimable reduced"),
+        ], description="Debit note against a supplier bill"),
         rule("AR-RECEIPT", "CUSTOMER_RECEIPT", [
             RuleLine(DR, BANK, "amount", "Received"),
             RuleLine(DR, acc("tds_receivable"), "tds", "TDS deducted by customer"),

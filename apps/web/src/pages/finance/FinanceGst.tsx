@@ -14,6 +14,8 @@ type Gst = {
   invoices_match_books: boolean; outward_taxable: string;
   inward: { key: string; label: string; count: number; taxable: string; gst: string }[];
   tds_to_deposit: string; tds_deducted_by_customers: string;
+  credit_notes: { id: string; number: string; date: string; customer: string; against: string; taxable: string; cgst: string; sgst: string; igst: string; reason: string }[];
+  debit_notes: { id: string; number: string; date: string; supplier: string; against: string; taxable: string; gst: string; reason: string }[];
 };
 
 const signed = (v: string) => (Number(v) < 0 ? `−${inr2(-Number(v))}` : inr2(v));
@@ -124,6 +126,30 @@ export function FinanceGst() {
                   <p className="fine">Proforma invoices carry no GST and are not included.</p>
                 </div>
               </section>
+              {(g.credit_notes.length > 0 || g.debit_notes.length > 0) && (
+                <section className="panel" aria-labelledby="gst-notes">
+                  <div className="panel-head"><h2 id="gst-notes">Credit and debit notes</h2></div>
+                  <div className="panel-body">
+                    <div className="table-wrap">
+                      <table className="data">
+                        <thead><tr><th>Note</th><th>Party</th><th>Against</th><th className="r">Before GST</th><th className="r">GST reversed</th></tr></thead>
+                        <tbody>
+                          {g.credit_notes.map((c) => (
+                            <tr key={c.id}><td><button className="link-btn" onClick={() => open({ kind: "doc", id: c.id })}>{c.number}</button><span className="sub">{date(c.date)} · to customer</span></td>
+                              <td>{c.customer}<span className="sub">{c.reason}</span></td><td>{c.against}</td><td className="r">{inr2(c.taxable)}</td>
+                              <td className="r">{inr2(Number(c.cgst) + Number(c.sgst) + Number(c.igst))}</td></tr>
+                          ))}
+                          {g.debit_notes.map((c) => (
+                            <tr key={c.id}><td><button className="link-btn" onClick={() => open({ kind: "doc", id: c.id })}>{c.number}</button><span className="sub">{date(c.date)} · to supplier</span></td>
+                              <td>{c.supplier}<span className="sub">{c.reason}</span></td><td>{c.against}</td><td className="r">{inr2(c.taxable)}</td><td className="r">{inr2(c.gst)}</td></tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                    <p className="fine">Credit notes reduce the GST charged above; debit notes reduce the credit claimed. Both are already in the totals.</p>
+                  </div>
+                </section>
+              )}
             </>
           )}
         </>

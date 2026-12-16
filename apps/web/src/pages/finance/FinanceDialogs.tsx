@@ -334,14 +334,20 @@ export function DocumentDrawer({ id, onClose, canEdit, onPay }: { id: string; on
   const q = useQuery({ queryKey: ["fin", "doc", id], queryFn: () => api<FinDoc>(`/api/finance/documents/${id}`) });
   const navigate = useNavigate();
   const d = q.data;
-  const isInv = d?.type === "customer_invoice";
+  const isInv = d?.type === "customer_invoice" || d?.type === "customer_credit_note";
+  const isNote = d?.type === "customer_credit_note" || d?.type === "supplier_debit_note";
+  const [noteFor, setNoteFor] = useState<FinDoc | null>(null);
+  const [noteDone, setNoteDone] = useState<string | null>(null);
   const gstRows: string[][] = d ? (Number(d.cgst) + Number(d.sgst) > 0
     ? [["CGST", inr2(d.cgst)], ["SGST", inr2(d.sgst)]] : Number(d.igst) > 0 ? [["IGST", inr2(d.igst)]] : [["GST", inr2(d.gst)]]) : [];
-  const rows = useMemo(() => d ? [
+  const rows = useMemo(() => d ? (isNote ? [
+    ["Amount before GST", inr2(d.taxable)], ...gstRows, ...(Number(d.tds) ? [["TDS reversed", `− ${inr2(d.tds)}`]] : []),
+    [d.type === "customer_credit_note" ? "Credited to the customer" : "Reduced from what we owe", inr2(d.total)],
+  ] : [
     ["Amount before GST", inr2(d.taxable)], ...gstRows, ...(Number(d.tds) ? [["TDS deducted", `− ${inr2(d.tds)}`]] : []),
-    [isInv ? "Invoice total" : "Amount payable", inr2(d.total)], [isInv ? "Received" : "Paid", inr2(d.settled)],
+    [isInv ? "Invoice total" : "Amount payable", inr2(d.total)], [isInv ? "Received and credited" : "Paid and debited", inr2(d.settled)],
     ["Outstanding", inr2(d.outstanding)],
-  ] : [], [d, isInv, gstRows]);
+  ]) : [], [d, isInv, isNote, gstRows]);
   return (
     <Drawer title={d ? `${d.number} · ${d.counterparty}` : "Loading…"} onClose={onClose}>
       {d && (
@@ -349,7 +355,8 @@ export function DocumentDrawer({ id, onClose, canEdit, onPay }: { id: string; on
           <p><span className={`pill ${statusPill[d.status]}`}>{d.status_label}</span></p>
           <p className="drawer-desc">{d.description}</p>
           <dl className="facts">
-            <div><dt>{isInv ? "Invoice date" : "Bill date"}</dt><dd>{date(d.date)}</dd></div>
+            <div><dt>{isNote ? "Note date" : isInv ? "Invoice date" : "Bill date"}</dt><dd>{date(d.date)}</dd></div>
+            {d.against_number && <div><dt>Against</dt><dd>{d.against_number}</dd></div>}
             {d.due_date && <div><dt>Due</dt><dd>{date(d.due_date)}</dd></div>}
             {d.project && <div><dt>Project</dt><dd>{d.project} · {d.project_name}</dd></div>}
             {d.milestone_name && <div><dt>Milestone</dt><dd>{d.milestone_name}</dd></div>}
@@ -360,18 +367,25 @@ export function DocumentDrawer({ id, onClose, canEdit, onPay }: { id: string; on
             <div><dt>Journal</dt><dd>{d.journal_id}</dd></div>
           </dl>
           <dl className="totals">{rows.map(([k, v], i) => <div key={k} className={i === rows.length - 1 ? "grand" : undefined}><dt>{k}</dt><dd>{v}</dd></div>)}</dl>
-          <h3 className="drawer-h">{isInv ? "Payments received" : "Payments made"}</h3>
-          {d.allocations && d.allocations.length ? (
-            <ul className="alloc-list">
-              {d.allocations.map((a) => (
-                <li key={a.number + a.date}><span>{a.type === "customer_advance" ? `Advance ${a.number} applied` : a.number} · {date(a.date)}</span><strong>{inr2(a.amount)}</strong></li>
-              ))}
-            </ul>
-          ) : <p className="muted">Nothing yet.</p>}
+          {!isNote && <>
+            <h3 className="drawer-h">{isInv ? "Payments and credit notes" : "Payments and debit notes"}</h3>
+            {d.allocations && d.allocations.length ? (
+              <ul className="alloc-list">
+                {d.allocations.map((a) => (
+                  <li key={a.number + a.date}><span>{a.type === "customer_advance" ? `Advance ${a.number} applied`
+                    : a.type === "customer_credit_note" ? `Credit note ${a.number}` : a.type === "supplier_debit_note" ? `Debit note ${a.number}` : a.number} · {date(a.date)}</span><strong>{inr2(a.amount)}</strong></li>
+                ))}
+              </ul>
+            ) : <p className="muted">Nothing yet.</p>}
+          </>}
+          {noteDone && <div className="notice" role="status">{noteDone}</div>}
           <div className="form-actions">
-            {canEdit && Number(d.outstanding) > 0 && <button className="btn btn-primary" onClick={() => onPay(d)}>{isInv ? "Record payment" : "Pay supplier"}</button>}
-            {isInv && <button className="btn btn-ghost" onClick={() => navigate(`/tax-invoice/${d.id}`)}>Tax invoice: preview and PDF</button>}
+            {canEdit && !isNote && Number(d.outstanding) > 0 && <button className="btn btn-primary" onClick={() => onPay(d)}>{isInv ? "Record payment" : "Pay supplier"}</button>}
+            {canEdit && !isNote && Number(d.outstanding) > 0 && <button className="btn btn-ghost" onClick={() => setNoteFor(d)}>{isInv ? "Credit note" : "Debit note"}</button>}
+            {isInv && <button className="btn btn-ghost" onClick={() => navigate(`/tax-invoice/${d.id}`)}>{isNote ? "Credit note" : "Tax invoice"}: preview and PDF</button>}
           </div>
+          {noteFor && <NoteDialog doc={noteFor} onClose={() => setNoteFor(null)}
+            onDone={(n) => { setNoteFor(null); setNoteDone(`${n.number} saved: ${inr2(n.total)} taken off ${d.number}. ${Number(n.tds) ? "Its GST and TDS are" : "Its GST is"} reversed in the books.`); }} />}
         </div>
       )}
     </Drawer>
@@ -447,6 +461,82 @@ export function ProformaDialog({ project, milestone: initial, onClose, onDone }:
         {error && <div className="form-error" role="alert">{error}</div>}
         <div className="form-actions">
           <button className="btn btn-primary" type="submit" disabled={m.isPending}>{m.isPending ? "Saving…" : "Save proforma"}</button>
+          <button className="btn btn-ghost" type="button" onClick={onClose}>Cancel</button>
+        </div>
+      </form>
+    </Dialog>
+  );
+}
+
+/** A credit note to a customer, or a debit note to a supplier, against one invoice or bill. GST (and TDS) are reversed
+ *  in the same proportion as the original, and the note reduces what is still unpaid. */
+export function NoteDialog({ doc, onClose, onDone }: { doc: FinDoc; onClose: () => void; onDone: (n: FinDoc) => void }) {
+  const qc = useQueryClient();
+  const credit = doc.type === "customer_invoice";
+  const reasons = useQuery({ queryKey: ["fin", "note-reasons"], queryFn: () => api<{ credit: { key: string; label: string }[]; debit: { key: string; label: string }[] }>("/api/finance/notes/reasons") });
+  const setup = useFinanceSetup();
+  const [amount, setAmount] = useState("");
+  const [reason, setReason] = useState("");
+  const [note, setNote] = useState("");
+  const [on, setOn] = useState(todayIso());
+  const [tried, setTried] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const m = useMutation({
+    mutationFn: (body: unknown) => api<FinDoc>(credit ? `/api/finance/invoices/${doc.id}/credit-notes` : `/api/finance/bills/${doc.id}/debit-notes`,
+                                               { method: "POST", body: JSON.stringify(body) }),
+    onSuccess: (n) => { qc.invalidateQueries({ queryKey: ["fin"] }); onDone(n); },
+    onError: (e) => setError(e instanceof ApiError ? e.message : "This could not be saved. Try again."),
+  });
+  const amt = amountOk(amount) ? num(amount) : 0;
+  const ratio = Number(doc.taxable) ? amt / Number(doc.taxable) : 0;
+  const gst = Math.round(Number(doc.gst) * ratio * 100) / 100;
+  const tds = credit ? 0 : Math.round(Number(doc.tds) * ratio * 100) / 100;
+  const total = amt + gst - tds;
+  const lock = setup.data?.lock_date;
+  const errs = {
+    amount: !amountOk(amount) ? "Enter the amount before GST." : total > Number(doc.outstanding) + 0.01
+      ? `Only ${inr2(doc.outstanding)} of ${doc.number} is unpaid.` : undefined,
+    reason: !reason ? "Choose the reason." : reason === "other" && note.trim().length < 5 ? "Say what the note is for." : undefined,
+    date: on < doc.date ? `It cannot be dated before ${doc.number}.` : lock && on <= lock ? `The books are closed up to ${date(lock)}.` : undefined,
+  };
+  function submit(e: FormEvent) {
+    e.preventDefault(); setTried(true); setError(null);
+    if (Object.values(errs).some(Boolean)) return;
+    m.mutate({ amount: amount.replace(/,/g, ""), reason, note: note.trim(), date: on });
+  }
+  return (
+    <Dialog title={credit ? `Credit note against ${doc.number}` : `Debit note against ${doc.number}`} onClose={onClose}>
+      <form onSubmit={submit} noValidate>
+        <p className="muted">{credit
+          ? `Reduces what ${doc.counterparty} owes on ${doc.number}. Revenue and GST are reversed at the invoice's own rates.`
+          : `Reduces what we owe ${doc.counterparty} on ${doc.number}. Cost, ${doc.gst_treatment === "no_itc" ? "GST" : "input GST"} and TDS are reversed in the bill's proportions.`}
+          {" "}{inr2(doc.outstanding)} is unpaid.</p>
+        <div className="form-grid">
+          <Field label="Amount before GST (₹)" required error={tried ? errs.amount : undefined} k="note-amt">
+            <input inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} autoFocus />
+          </Field>
+          <Field label="Date" required error={tried ? errs.date : undefined} k="note-date">
+            <input type="date" value={on} min={doc.date} max={todayIso()} onChange={(e) => setOn(e.target.value)} />
+          </Field>
+          <Field label="Reason" required error={tried ? errs.reason : undefined} k="note-reason">
+            <select value={reason} onChange={(e) => setReason(e.target.value)}>
+              <option value="">Choose…</option>
+              {(credit ? reasons.data?.credit : reasons.data?.debit)?.map((r) => <option key={r.key} value={r.key}>{r.label}</option>)}
+            </select>
+          </Field>
+          <Field label="Details" wide hint="Printed on the note.">
+            <input value={note} onChange={(e) => setNote(e.target.value)} placeholder={credit ? "Discount agreed on 12 Dec" : "50 m of cable relaid at their cost"} />
+          </Field>
+        </div>
+        <dl className="totals">
+          <div><dt>Amount before GST</dt><dd>{amt ? inr2(amt) : "–"}</dd></div>
+          <div><dt>GST reversed</dt><dd>{amt ? inr2(gst) : "–"}</dd></div>
+          {!credit && Number(doc.tds) > 0 && <div><dt>TDS reversed</dt><dd>{amt ? `− ${inr2(tds)}` : "–"}</dd></div>}
+          <div className="grand"><dt>{credit ? "Credited to the customer" : "Taken off what we owe"}</dt><dd>{amt ? inr2(total) : "–"}</dd></div>
+        </dl>
+        {error && <div className="form-error" role="alert">{error}</div>}
+        <div className="form-actions">
+          <button className="btn btn-primary" type="submit" disabled={m.isPending}>{m.isPending ? "Saving…" : credit ? "Save credit note" : "Save debit note"}</button>
           <button className="btn btn-ghost" type="button" onClick={onClose}>Cancel</button>
         </div>
       </form>

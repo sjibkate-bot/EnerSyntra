@@ -30,7 +30,12 @@ from ..posting.models import PostingEvent
 
 COMPANY = "IN01"
 PREFIX = {"customer_invoice": "INV", "customer_receipt": "RCPT", "customer_advance": "RCPT",
-          "vendor_bill": "BILL", "supplier_payment": "PAY", "advance_applied": "ADJ"}
+          "vendor_bill": "BILL", "supplier_payment": "PAY", "advance_applied": "ADJ",
+          "customer_credit_note": "CN", "supplier_debit_note": "DN"}
+CREDIT_REASONS = {"price_revision": "Discount or price revision", "scope_reduced": "Scope reduced or goods returned",
+                  "billing_error": "Billing error", "other": "Other"}
+DEBIT_REASONS = {"price_revision": "Discount or price revision", "returned": "Goods returned or short supplied",
+                 "deficiency": "Deficient or damaged goods or work", "billing_error": "Billing error", "other": "Other"}
 ZERO = Decimal("0.00")
 GST_TREATMENTS = {"itc": "Input credit claimed", "no_itc": "No input credit (ITC)",
                   "exempt": "Exempt", "nil": "Nil rated", "non_gst": "Non-GST"}
@@ -93,18 +98,19 @@ def _insert(s: Session, doc_id: str, doc_type: str, number: str, on: date, *, to
             taxable: Decimal = ZERO, gst: Decimal = ZERO, tds: Decimal = ZERO, cgst: Decimal = ZERO, sgst: Decimal = ZERO,
             igst: Decimal = ZERO, lines: list[dict[str, str]] | None = None, milestone_id: Any = None,
             place: str | None = None, bill_to: dict[str, Any] | None = None, ship_to: dict[str, Any] | None = None,
-            tds_nature: str | None = None, gst_treatment: str | None = None) -> None:
+            tds_nature: str | None = None, gst_treatment: str | None = None, against_id: Any = None,
+            reason: str | None = None) -> None:
     s.execute(text(
         "INSERT INTO finance_documents (id, tenant_id, company, doc_type, number, doc_date, due_date, party_id, vendor_id, "
         "project_code, bill_kind, description, reference, taxable, gst, tds, total, journal_id, created_by, cgst, sgst, igst, "
-        "tax_lines, milestone_id, place_of_supply, bill_to, ship_to, tds_nature, gst_treatment) VALUES "
+        "tax_lines, milestone_id, place_of_supply, bill_to, ship_to, tds_nature, gst_treatment, against_id, reason) VALUES "
         "(:id, current_setting('app.tenant_id')::uuid, :co, :t, :n, :d, :due, :p, :v, :prj, :bk, :desc, :ref, :tx, :g, :tds, :tot, :j, :by, "
-        ":cg, :sg, :ig, CAST(:lines AS jsonb), :ms, :pos, CAST(:bt AS jsonb), CAST(:st AS jsonb), :tn, :gt)"),
+        ":cg, :sg, :ig, CAST(:lines AS jsonb), :ms, :pos, CAST(:bt AS jsonb), CAST(:st AS jsonb), :tn, :gt, :ag, :rs)"),
         {"id": doc_id, "co": COMPANY, "t": doc_type, "n": number, "d": on, "due": due, "p": party_id, "v": vendor_id,
          "prj": project, "bk": bill_kind, "desc": description, "ref": reference, "tx": taxable, "g": gst, "tds": tds,
          "tot": total, "j": journal_id, "by": by, "cg": cgst, "sg": sgst, "ig": igst, "lines": json.dumps(lines or []),
          "ms": milestone_id, "pos": place, "bt": json.dumps(bill_to) if bill_to else None,
-         "st": json.dumps(ship_to) if ship_to else None, "tn": tds_nature, "gt": gst_treatment})
+         "st": json.dumps(ship_to) if ship_to else None, "tn": tds_nature, "gt": gst_treatment, "ag": against_id, "rs": reason})
 
 
 def _allocate(s: Session, payment_id: str, target_id: str, amount: Decimal, journal_id: str | None = None) -> None:
@@ -408,3 +414,116 @@ def register_existing(s: Session, *, doc_type: str, number: str, on: date, journ
 
 def register_allocation(s: Session, payment_id: str, target_id: str, amount: Decimal, journal_id: str | None = None) -> None:
     _allocate(s, payment_id, target_id, money(amount), journal_id)
+
+
+# ---- credit notes to customers, debit notes to suppliers ------------------------------------------
+
+def _note_reason(reason: str, note: str, reasons: dict[str, str]) -> str:
+    if reason not in reasons:
+        raise FinanceError("Choose the reason for the note.")
+    note = " ".join(note.split())
+    if reason == "other" and len(note) < 5:
+        raise FinanceError("Say what the note is for.")
+    return reasons[reason] + (f": {note}" if note else "")
+
+
+def credit_note(s: Session, poster: Poster, *, invoice_id: Any, amount: Decimal, reason: str, note: str, on: date) -> str:
+    """Reduce a customer invoice: revenue and its GST are reversed in the invoice's own proportions (same HSN/SAC,
+    rates and CGST/SGST or IGST), and the credit settles that much of the invoice. Up to what is still unpaid."""
+    from . import setup
+
+    amount = _check_amount(amount, "the amount before GST")
+    _check_date(on, s)
+    _lock(s, invoice_id)
+    inv = s.execute(text("SELECT id, number, doc_date, party_id, project_code, taxable, gst, cgst, sgst, igst, tax_lines, "
+                         "place_of_supply, bill_to, ship_to FROM finance_documents WHERE id = :i AND doc_type = 'customer_invoice'"),
+                    {"i": invoice_id}).first()
+    if not inv:
+        raise FinanceError("Invoice not found.", 404)
+    if on < inv.doc_date:
+        raise FinanceError("The credit note cannot be dated before the invoice.")
+    label = _note_reason(reason, note, CREDIT_REASONS)
+    credited = money(s.execute(text("SELECT COALESCE(SUM(taxable), 0) FROM finance_documents WHERE against_id = :i"),
+                               {"i": inv.id}).scalar_one())
+    room = money(inv.taxable) - credited
+    if amount > room:
+        raise FinanceError(f"Only ₹{fmt(room)} of {inv.number} before GST is left to credit.")
+    ratio = amount / Decimal(inv.taxable)
+    kind = "intra" if Decimal(inv.cgst) + Decimal(inv.sgst) > 0 else "inter"
+    src = inv.tax_lines or [{"description": "", "hsn_sac": setup.tax(s)["single"]["code"], "taxable": str(inv.taxable),
+                             "rate": setup.plain((Decimal(inv.gst) / Decimal(inv.taxable) * 100).quantize(Decimal("0.01")))}]
+    lines, left = [], amount
+    for i, ln in enumerate(src):
+        part = left if i == len(src) - 1 else money(Decimal(ln["taxable"]) * ratio)
+        left -= part
+        g = money(part * Decimal(ln["rate"]) / 100)
+        c, sg, ig = setup.split_gst(g, kind)
+        lines.append({"description": ln.get("description") or "", "hsn_sac": ln["hsn_sac"], "taxable": str(part), "rate": ln["rate"],
+                      "gst": str(g), "cgst": str(c), "sgst": str(sg), "igst": str(ig)})
+    cgst = sum((Decimal(x["cgst"]) for x in lines), ZERO)
+    sgst = sum((Decimal(x["sgst"]) for x in lines), ZERO)
+    igst = sum((Decimal(x["igst"]) for x in lines), ZERO)
+    gst = cgst + sgst + igst
+    total = amount + gst
+    due = outstanding(s, inv.id)
+    if total > due:
+        raise FinanceError(f"{inv.number} has ₹{fmt(due)} unpaid; this note comes to ₹{fmt(total)} with GST. "
+                           "A credit note can reduce only what is still unpaid.")
+    doc_id, number = str(uuid.uuid4()), next_number(s, PREFIX["customer_credit_note"])
+    jid = poster.post(f"DOC-{doc_id}", "CUSTOMER_CREDIT_NOTE", on, number,
+                      {"revenue": amount, "cgst": cgst, "sgst": sgst, "igst": igst, "total": total}, {}, {"project": inv.project_code})
+    _insert(s, doc_id, "customer_credit_note", number, on, party_id=inv.party_id, project=inv.project_code,
+            description=f"Credit note against {inv.number}: {label}", taxable=amount, gst=gst, total=total, journal_id=jid,
+            by=poster.by, cgst=cgst, sgst=sgst, igst=igst, lines=lines, place=inv.place_of_supply, bill_to=inv.bill_to,
+            ship_to=inv.ship_to, against_id=inv.id, reason=label)
+    _allocate(s, doc_id, str(inv.id), total)
+    return doc_id
+
+
+def debit_note(s: Session, poster: Poster, *, bill_id: Any, amount: Decimal, reason: str, note: str, on: date) -> str:
+    """Reduce a supplier bill: its cost, input GST (or GST not claimed) and TDS are reversed in the bill's own
+    proportions, and the note settles that much of the bill. Up to what is still unpaid."""
+    amount = _check_amount(amount, "the amount before GST")
+    _check_date(on, s)
+    _lock(s, bill_id)
+    b = s.execute(text("SELECT id, number, doc_date, vendor_id, project_code, bill_kind, taxable, gst, tds, cgst, sgst, igst, "
+                       "COALESCE(gst_treatment, 'itc') AS treatment FROM finance_documents WHERE id = :i AND doc_type = 'vendor_bill'"),
+                  {"i": bill_id}).first()
+    if not b:
+        raise FinanceError("Bill not found.", 404)
+    if on < b.doc_date:
+        raise FinanceError("The debit note cannot be dated before the bill.")
+    label = _note_reason(reason, note, DEBIT_REASONS)
+    debited = money(s.execute(text("SELECT COALESCE(SUM(taxable), 0) FROM finance_documents WHERE against_id = :i"),
+                              {"i": b.id}).scalar_one())
+    room = money(b.taxable) - debited
+    if amount > room:
+        raise FinanceError(f"Only ₹{fmt(room)} of {b.number} before GST is left to reduce.")
+    ratio = amount / Decimal(b.taxable)
+    gst = money(Decimal(b.gst) * ratio)
+    tds = money(Decimal(b.tds) * ratio)
+    if Decimal(b.cgst) + Decimal(b.sgst) > 0:
+        cgst = money(gst / 2)
+        sgst, igst = gst - cgst, ZERO
+    else:
+        cgst, sgst, igst = ZERO, ZERO, gst
+    total = amount + gst - tds
+    due = outstanding(s, b.id)
+    if total > due:
+        raise FinanceError(f"{b.number} has ₹{fmt(due)} unpaid; this note comes to ₹{fmt(total)}. "
+                           "A debit note can reduce only what is still unpaid.")
+    claim = b.treatment == "itc"
+    gst_to_project = gst if b.treatment == "no_itc" and b.project_code else ZERO
+    amounts = {"payable": total, "tds": tds,
+               "cost_project": (amount + gst_to_project) if b.project_code else ZERO,
+               "cost_stock": ZERO if b.project_code else amount,
+               "cgst": cgst if claim else ZERO, "sgst": sgst if claim else ZERO, "igst": igst if claim else ZERO,
+               "gst_cost_other": gst if b.treatment == "no_itc" and not b.project_code else ZERO}
+    doc_id, number = str(uuid.uuid4()), next_number(s, PREFIX["supplier_debit_note"])
+    jid = poster.post(f"DOC-{doc_id}", "SUPPLIER_DEBIT_NOTE", on, number, amounts, {},
+                      {"project": b.project_code} if b.project_code else {})
+    _insert(s, doc_id, "supplier_debit_note", number, on, vendor_id=b.vendor_id, project=b.project_code, bill_kind=b.bill_kind,
+            description=f"Debit note against {b.number}: {label}", taxable=amount, gst=gst, tds=tds, total=total, journal_id=jid,
+            by=poster.by, cgst=cgst, sgst=sgst, igst=igst, gst_treatment=b.treatment, against_id=b.id, reason=label)
+    _allocate(s, doc_id, str(b.id), total)
+    return doc_id

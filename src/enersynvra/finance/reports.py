@@ -34,7 +34,8 @@ def _s(v: Decimal | int | float | None) -> str:
 DOC_SQL = """
 SELECT d.id, d.doc_type, d.number, d.doc_date, d.due_date, d.project_code, d.bill_kind, d.description, d.reference,
        d.taxable, d.gst, d.tds, d.total, d.journal_id, d.created_by, d.cgst, d.sgst, d.igst, d.tax_lines,
-       d.place_of_supply, d.bill_to, d.ship_to, d.milestone_id, d.tds_nature, d.gst_treatment,
+       d.place_of_supply, d.bill_to, d.ship_to, d.milestone_id, d.tds_nature, d.gst_treatment, d.reason,
+       d.against_id, (SELECT x.number FROM finance_documents x WHERE x.id = d.against_id) AS against_number,
        (SELECT m.name FROM project_milestones m WHERE m.id = d.milestone_id) AS milestone_name,
        COALESCE(pa.name, v.name) AS counterparty, COALESCE(d.party_id, d.vendor_id) AS counterparty_id,
        COALESCE((SELECT SUM(a.amount) FROM finance_allocations a WHERE a.target_id = d.id), 0) AS settled,
@@ -60,6 +61,8 @@ def doc_json(r: Any, today: date) -> dict[str, Any]:
             label = ("Part paid · " if r.settled > 0 else "") + ("due today" if days_late == 0 else f"due in {-days_late} days")
     else:
         status, label = ("unapplied", "Not yet applied") if r.doc_type == "customer_advance" and open_amt > 0 else ("done", "Recorded")
+        if r.against_number:
+            label = f"Applied to {r.against_number}"
     return {
         "id": str(r.id), "type": r.doc_type, "number": r.number, "date": r.doc_date.isoformat(),
         "due_date": r.due_date.isoformat() if r.due_date else None, "project": r.project_code, "project_name": r.project_name,
@@ -71,7 +74,8 @@ def doc_json(r: Any, today: date) -> dict[str, Any]:
         "cgst": _s(r.cgst), "sgst": _s(r.sgst), "igst": _s(r.igst), "tax_lines": r.tax_lines or [],
         "place_of_supply": r.place_of_supply, "bill_to": r.bill_to, "ship_to": r.ship_to,
         "milestone_id": str(r.milestone_id) if r.milestone_id else None, "milestone_name": r.milestone_name,
-        "tds_nature": r.tds_nature, "gst_treatment": r.gst_treatment,
+        "tds_nature": r.tds_nature, "gst_treatment": r.gst_treatment, "reason": r.reason,
+        "against_id": str(r.against_id) if r.against_id else None, "against_number": r.against_number,
     }
 
 

@@ -8,6 +8,7 @@ import { date, inr2 } from "../../lib/format";
 
 type Printable = FinDoc & {
   supplier: { name: string; gstin: string; state: string; state_code: string };
+  against_date?: string | null;
   place_code: string;
   amount_in_words: string;
 };
@@ -19,7 +20,7 @@ export default function TaxInvoice() {
   const q = useQuery({ queryKey: ["fin", "print", id], queryFn: () => api<Printable>(`/api/finance/invoices/${id}/print`), enabled: signedIn });
   const brand = useLetterhead();
   useEffect(() => {
-    if (q.data) document.title = `${q.data.number} ${q.data.counterparty} tax invoice`;
+    if (q.data) document.title = `${q.data.number} ${q.data.counterparty} ${q.data.type === "customer_credit_note" ? "credit note" : "tax invoice"}`;
   }, [q.data]);
   if (!signedIn) return <Navigate to="/login" replace />;
   if (q.isLoading || brand.isLoading) return <p className="proposal-loading">Preparing the invoice…</p>;
@@ -27,6 +28,8 @@ export default function TaxInvoice() {
   if (q.error || !q.data) return <p className="proposal-loading">{(q.error as Error)?.message ?? "Invoice not found."}</p>;
   const x = q.data;
   const intra = Number(x.cgst) + Number(x.sgst) > 0;
+  const cn = x.type === "customer_credit_note";
+  const title = cn ? "Credit note" : "Tax invoice";
   const bill = x.bill_to;
   const ship = x.ship_to;
 
@@ -37,8 +40,9 @@ export default function TaxInvoice() {
                     : "The customer's copy. To send it, choose Print, then Save as PDF as the printer."}
                   canPrint={!brand.data.bank_masked} printBlockedReason="Only Finance and Purchase can print bank details">
       {brand.data.bank_masked && <style>{"@media print { .proposal { display: none !important; } }"}</style>}
-      <DocHeader brand={brand.data} refs={[["Tax invoice", x.number], ["Date", date(x.date)], ...(x.due_date ? [["Due", date(x.due_date)] as [string, string]] : []),
-                                          ["Project", x.project ?? ""]]} />
+      <DocHeader brand={brand.data} refs={cn
+        ? [["Credit note", x.number], ["Date", date(x.date)], ["Against invoice", `${x.against_number}${x.against_date ? `, ${date(x.against_date)}` : ""}`], ["Project", x.project ?? ""]]
+        : [["Tax invoice", x.number], ["Date", date(x.date)], ...(x.due_date ? [["Due", date(x.due_date)] as [string, string]] : []), ["Project", x.project ?? ""]]} />
 
       <section className="pp-parties">
         <div>
@@ -57,8 +61,8 @@ export default function TaxInvoice() {
       </section>
 
       <section className="pp-title">
-        <h1>Tax invoice</h1>
-        <div className="pp-sub">{x.milestone_name ? `Milestone: ${x.milestone_name}` : x.description}{x.project_name && ` · ${x.project_name}`}</div>
+        <h1>{title}</h1>
+        <div className="pp-sub">{cn ? `Reason: ${x.reason}` : x.milestone_name ? `Milestone: ${x.milestone_name}` : x.description}{x.project_name && ` · ${x.project_name}`}</div>
       </section>
 
       <section>
@@ -87,17 +91,17 @@ export default function TaxInvoice() {
                 <tr><td colSpan={5}>SGST</td><td className="r">{inr2(x.sgst)}</td></tr>
               </>
             ) : <tr><td colSpan={4}>IGST</td><td className="r">{inr2(x.igst)}</td></tr>}
-            <tr className="pp-grand"><td colSpan={intra ? 5 : 4}>Invoice total</td><td className="r">{inr2(x.total)}</td></tr>
+            <tr className="pp-grand"><td colSpan={intra ? 5 : 4}>{cn ? "Total credited" : "Invoice total"}</td><td className="r">{inr2(x.total)}</td></tr>
           </tfoot>
         </table>
         <p className="pp-small ti-words">Amount in words: <strong>{x.amount_in_words}</strong></p>
       </section>
 
-      <BankDetails brand={brand.data} />
+      {!cn && <BankDetails brand={brand.data} />}
       <p className="pp-small" style={{ marginTop: 10 }}>
         Supplier GSTIN {x.supplier.gstin || brand.data.gstin} · State {x.supplier.state}{x.supplier.state_code && ` (${x.supplier.state_code})`}.{" "}
         {intra ? "Supply within the state: CGST and SGST apply." : "Inter-state supply: IGST applies."}{" "}
-        Tax is not payable on reverse charge. Please quote {x.number} with your payment.
+        Tax is not payable on reverse charge. {cn ? `This credit note reduces the amount due on ${x.against_number}.` : `Please quote ${x.number} with your payment.`}
       </p>
       <DocFooter brand={brand.data} />
     </DocumentPage>

@@ -546,8 +546,8 @@ def invoice_print(doc_id: str, _: Principal = Depends(VIEW), s: Session = Depend
         raise
     except Exception:
         raise HTTPException(404, "Document not found.") from None
-    if d["type"] != "customer_invoice":
-        raise HTTPException(404, "Only customer invoices print as tax invoices.")
+    if d["type"] not in ("customer_invoice", "customer_credit_note"):
+        raise HTTPException(404, "Only customer invoices and credit notes print as GST documents.")
     if not d.get("tax_lines"):
         # Invoices from before the GST split: one line, tax split by place of supply.
         parties = fs.invoice_parties(s, d["project"])
@@ -565,6 +565,9 @@ def invoice_print(doc_id: str, _: Principal = Depends(VIEW), s: Session = Depend
                      "state_code": india.CODE_OF.get(state, "")}
     d["place_code"] = india.CODE_OF.get(d.get("place_of_supply") or "", "")
     d["amount_in_words"] = fs.rupees_in_words(Decimal(d["total"]))
+    if d["against_id"]:
+        orig = s.execute(text("SELECT number, doc_date FROM finance_documents WHERE id = :i"), {"i": d["against_id"]}).first()
+        d["against_date"] = orig.doc_date.isoformat() if orig else None
     return d
 
 
@@ -625,3 +628,32 @@ def gst_summary(month: str | None = None, user: Principal = Depends(VIEW), s: Se
         return gst.summary(s, month)
     except ValueError as err:
         raise HTTPException(422, str(err)) from None
+
+
+# ---- credit notes to customers, debit notes to suppliers ------------------------------------------
+
+class NoteIn(BaseModel):
+    amount: Decimal = Field(gt=0, le=Decimal("1000000000"))
+    reason: str = Field(max_length=40)
+    note: str = Field(default="", max_length=300)
+    date: dt.date
+
+
+@router.get("/notes/reasons")
+def note_reasons(_: Principal = Depends(VIEW)) -> dict[str, Any]:
+    return {"credit": [{"key": k, "label": v} for k, v in docs.CREDIT_REASONS.items()],
+            "debit": [{"key": k, "label": v} for k, v in docs.DEBIT_REASONS.items()]}
+
+
+@router.post("/invoices/{invoice_id}/credit-notes", status_code=201)
+def credit_note(invoice_id: str, body: NoteIn, user: Principal = Depends(EDIT), s: Session = Depends(tenant_db)) -> dict[str, Any]:
+    doc_id = _run(lambda: docs.credit_note(s, _poster(s, user), invoice_id=invoice_id, amount=body.amount, reason=body.reason,
+                                           note=body.note, on=body.date))
+    return _doc(s, doc_id)
+
+
+@router.post("/bills/{bill_id}/debit-notes", status_code=201)
+def debit_note(bill_id: str, body: NoteIn, user: Principal = Depends(EDIT), s: Session = Depends(tenant_db)) -> dict[str, Any]:
+    doc_id = _run(lambda: docs.debit_note(s, _poster(s, user), bill_id=bill_id, amount=body.amount, reason=body.reason,
+                                          note=body.note, on=body.date))
+    return _doc(s, doc_id)

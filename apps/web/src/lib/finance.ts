@@ -2,7 +2,8 @@
 import { useQuery } from "@tanstack/react-query";
 import { api } from "./api";
 
-export type DocType = "customer_invoice" | "customer_receipt" | "customer_advance" | "vendor_bill" | "supplier_payment";
+export type DocType = "customer_invoice" | "customer_receipt" | "customer_advance" | "vendor_bill" | "supplier_payment"
+  | "customer_credit_note" | "supplier_debit_note";
 export type DocStatus = "open" | "part_paid" | "overdue" | "paid" | "unapplied" | "done";
 
 export type FinDoc = {
@@ -14,6 +15,7 @@ export type FinDoc = {
   cgst: string; sgst: string; igst: string; tax_lines: TaxLine[]; place_of_supply: string | null;
   bill_to: Party | null; ship_to: Party | null; milestone_id: string | null; milestone_name: string | null; tds_nature: string | null;
   gst_treatment: GstTreatment | null;
+  reason: string | null; against_id: string | null; against_number: string | null;
   allocations?: { number: string; type: DocType; date: string; amount: string; journal_id: string }[];
 };
 
