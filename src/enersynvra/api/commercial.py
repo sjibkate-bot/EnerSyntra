@@ -572,7 +572,9 @@ def for_opportunity(opp_id: UUID, ctx: UserContext = Depends(user_context), s: S
 # ---- won: the approved quotation becomes a project -------------------------------------------------
 
 class ProjectIn(BaseModel):
-    target_commissioning: dt.date
+    target_commissioning: dt.date | None = None
+    template_id: str | None = None      # with a start date, the project's plan is drawn up from this template
+    start_date: dt.date | None = None
 
 
 @router.get("/quotes/{qid}/project")
@@ -602,7 +604,13 @@ def create_project(qid: UUID, body: ProjectIn, user: Principal = Depends(require
                      {"o": r.opportunity_id, "q": qid}).scalar_one_or_none()
     if done:
         raise HTTPException(409, f"This deal is already project {done}.")
-    if body.target_commissioning <= dt.date.today():
+    if body.template_id and not body.start_date:
+        raise HTTPException(422, "Choose the start date for the plan.")
+    if body.start_date and body.start_date < dt.date.today():
+        raise HTTPException(422, "The plan cannot start in the past.")
+    if not body.template_id and not body.target_commissioning:
+        raise HTTPException(422, "Choose a plan template, or a target commissioning date.")
+    if body.target_commissioning and body.target_commissioning <= dt.date.today():
         raise HTTPException(422, "The target commissioning date must be in the future.")
     s.execute(text("SELECT pg_advisory_xact_lock(hashtextextended('project-codes', 0))"))
     last: Any = s.execute(text("SELECT COALESCE(MAX(CAST(substring(code from 5) AS integer)), 0) FROM projects WHERE code ~ '^PRJ-[0-9]+$'")).scalar_one()
@@ -616,11 +624,21 @@ def create_project(qid: UUID, body: ProjectIn, user: Principal = Depends(require
         "VALUES (current_setting('app.tenant_id')::uuid, :c, :p, :n, (SELECT city FROM parties WHERE id = :p), :k, 'planning', :cv, "
         ":bc, 0, 0, :bc, 0, 0, :tc, :st, :o, :q)"),
         {"c": code, "p": party, "n": r.title, "k": Decimal(r.design_results["dc_kwp"]), "cv": price, "bc": cost,
-         "tc": body.target_commissioning, "st": place, "o": r.opportunity_id, "q": qid})
+         "tc": body.target_commissioning or body.start_date, "st": place, "o": r.opportunity_id, "q": qid})
     try:
         fs.set_milestones(s, code, [{"name": t["label"], "percent": t["percent"]} for t in r.payment_terms], user.email, user.full_name)
     except FinanceError as err:
         raise HTTPException(err.status, err.message) from None
+    finish = None
+    if body.template_id and body.start_date:
+        from ..execution import plans as project_plans
+        try:
+            made = project_plans.create_plan(s, code, body.template_id, body.start_date, user.email)
+        except project_plans.PlanError as err:
+            raise HTTPException(err.status, err.message) from None
+        finish = made["finish"]
+        if not body.target_commissioning:
+            s.execute(text("UPDATE projects SET target_commissioning = :f WHERE code = :c"), {"f": finish, "c": code})
     if r.stage != "won":
         prev = r.stage
         s.execute(text("UPDATE opportunities SET stage = 'won', probability = 100, stage_changed_at = now() WHERE id = :i"),
@@ -630,4 +648,4 @@ def create_project(qid: UUID, body: ProjectIn, user: Principal = Depends(require
                   {"o": r.opportunity_id, "f": prev, "n": f"Won on {r.number} revision {r.revision}; project {code} opened", "by": user.email})
     log_activity(s, "opportunity", r.opportunity_id, "change",
                  f"Won: project {code} opened from {r.number} revision {r.revision}, {len(r.payment_terms)} billing milestones", user)
-    return {"code": code, "name": r.title, "contract_value": str(price), "milestones": len(r.payment_terms)}
+    return {"code": code, "name": r.title, "contract_value": str(price), "milestones": len(r.payment_terms), "plan_finish": finish}

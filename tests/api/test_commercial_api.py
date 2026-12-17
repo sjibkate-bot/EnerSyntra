@@ -303,9 +303,14 @@ def test_approved_quotation_becomes_a_project_with_milestones(client):
                        json={"target_commissioning": later}).status_code == 403
     assert client.post(f"/api/commercial/quotes/{q['id']}/project", headers=sneha,
                        json={"target_commissioning": date.today().isoformat()}).status_code == 422
-    r = client.post(f"/api/commercial/quotes/{q['id']}/project", headers=sneha, json={"target_commissioning": later})
+    tpl = next(x for x in client.get("/api/execution/templates", headers=sneha).json() if x["name"] == "C&I rooftop")
+    start = (date.today() + timedelta(days=5)).isoformat()
+    r = client.post(f"/api/commercial/quotes/{q['id']}/project", headers=sneha, json={"template_id": tpl["id"], "start_date": start})
     assert r.status_code == 201, r.text
     code = r.json()["code"]
+    plan = client.get(f"/api/execution/projects/{code}/plan", headers=sneha).json()
+    assert plan["plan"]["status"] == "draft" and plan["finish"] == r.json()["plan_finish"]
+    assert sum(1 for t in plan["tasks"] if t["milestone_id"]) == 4          # all four payment terms tied to billing tasks
     proj = next(p for p in client.get("/api/projects", headers=sneha).json() if p["code"] == code)
     assert proj["contract_value"] == full["totals"]["price"] and proj["stage"] == "planning" and proj["receivable"] == "0.00"
     plan = client.get(f"/api/finance/projects/{code}/milestones", headers=login(client, "finance@iniksa.com")).json()

@@ -54,8 +54,10 @@ def inbox(ctx: UserContext = Depends(user_context), s: Session = Depends(tenant_
                                "margin_pct": r.totals["margin_pct"], "submitted_by": r.submitted_name or r.submitted_by,
                                "submitted_at": r.submitted_at.isoformat() if r.submitted_at else None, "reason": r.internal_note})
     changes = approval_store.pending(s) if holders.get("ceo") and holders["ceo"].email == me else []
+    from ..execution import plans as project_plans
+    plan_list = project_plans.waiting_for(s, me)
     return {"duties": [{"duty": d, "label": ap.DUTIES[d], "acting_as": a} for d, a in mine.items()],
-            "quotes": quotes, "changes": changes, "count": len(quotes) + len(changes)}
+            "quotes": quotes, "changes": changes, "plans": plan_list, "count": len(quotes) + len(changes) + len(plan_list)}
 
 
 @router.get("/changes/{cid}")

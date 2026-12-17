@@ -339,6 +339,8 @@ def seed(admin_url: str, app_url: str, tenant_name: str = "Iniksa Demo EPC", use
             seed_commercial(s, tid)
             seed_branding(s)
             seed_finance_setup(s)
+            from demo_execution import seed_execution  # noqa: E402
+            seed_execution(s)
         tb = engine.ledger.trial_balance(t.COMPANY)
         assert sum(tb.values(), Decimal(0)) == 0, "seeded ledger does not balance"
     print(f"seeded tenant '{tenant_name}' ({tid}); sign in as {DEMO_EMAIL} / {DEMO_PASSWORD}")

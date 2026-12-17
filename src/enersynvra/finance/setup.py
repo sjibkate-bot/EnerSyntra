@@ -414,13 +414,16 @@ def milestones(s: Session, project: str) -> dict[str, Any]:
         "SELECT m.id, m.seq, m.name, m.percent, m.amount, d.id AS doc_id, d.number, d.doc_date, d.total, "
         "d.total - COALESCE((SELECT SUM(amount) FROM finance_allocations a WHERE a.target_id = d.id), 0) AS open, "
         "(SELECT f.id FROM proforma_invoices f WHERE f.milestone_id = m.id AND f.status = 'issued') AS pf_id, "
-        "(SELECT f.number FROM proforma_invoices f WHERE f.milestone_id = m.id AND f.status = 'issued') AS pf_number "
+        "(SELECT f.number FROM proforma_invoices f WHERE f.milestone_id = m.id AND f.status = 'issued') AS pf_number, "
+        "(SELECT t.name FROM project_tasks t WHERE t.milestone_id = m.id AND t.status = 'done') AS done_task "
         "FROM project_milestones m LEFT JOIN finance_documents d ON d.milestone_id = m.id "
         "WHERE m.project_code = :p ORDER BY m.seq, m.created_at"), {"p": project}).all()
     items = []
     for r in rows:
         if r.doc_id is None:
             status, label = "to_bill", f"Proforma {r.pf_number} sent" if r.pf_number else "Not yet invoiced"
+            if r.done_task:
+                label = f"Ready to invoice: {r.done_task} is done"
         elif Decimal(r.open) <= 0:
             status, label = "paid", f"Invoiced {r.number} · paid"
         else:
@@ -428,7 +431,8 @@ def milestones(s: Session, project: str) -> dict[str, Any]:
         items.append({"id": str(r.id), "seq": r.seq, "name": r.name, "percent": plain(Decimal(r.percent)), "amount": str(r.amount),
                       "status": status, "status_label": label, "invoice_id": str(r.doc_id) if r.doc_id else None,
                       "invoice_number": r.number, "invoice_date": r.doc_date.isoformat() if r.doc_date else None,
-                      "proforma_id": str(r.pf_id) if r.pf_id else None, "proforma_number": r.pf_number})
+                      "proforma_id": str(r.pf_id) if r.pf_id else None, "proforma_number": r.pf_number,
+                      "ready": bool(r.done_task and r.doc_id is None), "done_task": r.done_task})
     other = s.execute(text("SELECT COALESCE(SUM(taxable), 0), COUNT(*) FROM finance_documents WHERE project_code = :p "
                            "AND doc_type = 'customer_invoice' AND milestone_id IS NULL"), {"p": project}).one()
     planned = sum((Decimal(i["amount"]) for i in items), Decimal(0))
@@ -488,6 +492,9 @@ def set_milestones(s: Session, project: str, plan: list[dict[str, Any]], by: str
             raise FinanceError("The open milestones leave nothing to bill. Check the shares.")
     elif sum(amounts, Decimal(0)) != contract:
         raise FinanceError("The invoiced milestones do not add up to the contract value; add a milestone for the rest.")
+    # Plan tasks tied to an open milestone keep the tie if a milestone of the same name is still in the plan.
+    ties = s.execute(text("SELECT t.id, lower(m.name) AS name FROM project_tasks t JOIN project_milestones m ON m.id = t.milestone_id "
+                          "WHERE m.project_code = :p"), {"p": project}).all()
     s.execute(text("DELETE FROM project_milestones WHERE project_code = :p AND id NOT IN "
                    "(SELECT milestone_id FROM finance_documents WHERE milestone_id IS NOT NULL)"), {"p": project})
     for i, (m, amt) in enumerate(zip(plan, amounts), start=1):
@@ -496,6 +503,12 @@ def set_milestones(s: Session, project: str, plan: list[dict[str, Any]], by: str
         s.execute(text("INSERT INTO project_milestones (tenant_id, project_code, seq, name, percent, amount, created_by) VALUES "
                        "(current_setting('app.tenant_id')::uuid, :p, :seq, :n, :pct, :a, :by)"),
                   {"p": project, "seq": i, "n": " ".join(str(m["name"]).split()), "pct": dec(m["percent"], ""), "a": amt, "by": by})
+    new_ids = {r.name: r.id for r in s.execute(text("SELECT id, lower(name) AS name FROM project_milestones WHERE project_code = :p"),
+                                                {"p": project})}
+    for tie in ties:
+        if tie.name in new_ids:
+            s.execute(text("UPDATE project_tasks SET milestone_id = :m WHERE id = :t AND milestone_id IS DISTINCT FROM :m"),
+                      {"m": new_ids[tie.name], "t": tie.id})
     tenant_config.audit(s, by, by_name, "finance", f"Billing milestones for {project}",
                         "; ".join(f"{' '.join(str(m['name']).split())} {plain(dec(m['percent'], ''))}%" for m in plan))
     return milestones(s, project)
