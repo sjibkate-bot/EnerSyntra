@@ -9,8 +9,15 @@ export function Mark({ size = 28 }: { size?: number }) {
 export function Wordmark({ to = "/", onDark = false, height = 32 }: { to?: string; onDark?: boolean; height?: number }) {
   return (
     <Link to={to} className="wordmark" aria-label="EnerSynvra home">
-      <img src={onDark ? "/brand/enersynvra-logo-white.png" : "/brand/enersynvra-logo.png"} alt="EnerSynvra"
-           height={height} width={Math.round(height * 4.42)} />
+      {onDark ? (
+        <img src="/brand/enersynvra-logo-white.png" alt="EnerSynvra" height={height} width={Math.round(height * 4.42)} />
+      ) : (
+        <>
+          {/* The navy logo on light screens, the white one in dark mode. */}
+          <img className="logo-for-light" src="/brand/enersynvra-logo.png" alt="EnerSynvra" height={height} width={Math.round(height * 4.42)} />
+          <img className="logo-for-dark" src="/brand/enersynvra-logo-white.png" alt="" height={height} width={Math.round(height * 4.42)} />
+        </>
+      )}
     </Link>
   );
 }

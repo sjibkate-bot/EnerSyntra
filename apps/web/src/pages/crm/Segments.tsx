@@ -5,9 +5,13 @@ import { SegmentCell, Segments as SegmentsData } from "../../lib/crm";
 import { inrCompact, kwp } from "../../lib/format";
 import { LoadError, Loading } from "../Dashboard";
 import { CrmHeader } from "./CrmTabs";
+import { useTheme } from "../../lib/theme";
 
 // Sequential shading by open pipeline value: one green hue, light to dark (text stays dark on every step).
-const RAMP = ["#f4f8f6", "#dcebe3", "#bcdacb", "#97c5ae", "#6fae8f"];
+// In dark mode the same hue runs dark to brighter, and text stays light on every step.
+const LIGHT_RAMP = ["#f4f8f6", "#dcebe3", "#bcdacb", "#97c5ae", "#6fae8f"];
+const DARK_RAMP = ["#131c25", "#14301f", "#184329", "#1d5834", "#236e40"];
+let RAMP = LIGHT_RAMP;
 
 function shade(value: number, max: number): string {
   if (value <= 0 || max <= 0) return RAMP[0];
@@ -15,6 +19,8 @@ function shade(value: number, max: number): string {
 }
 
 export default function Segments() {
+  const [theme] = useTheme();
+  RAMP = theme === "dark" ? DARK_RAMP : LIGHT_RAMP;
   const q = useQuery({ queryKey: ["segments"], queryFn: () => api<SegmentsData>("/api/crm/segments") });
   const [pick, setPick] = useState<{ industry?: string; tier?: string }>({});
 

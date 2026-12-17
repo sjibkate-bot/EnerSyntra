@@ -2,6 +2,7 @@ import { ReactNode } from "react";
 import { NavLink, Navigate, Outlet, useNavigate } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { Wordmark } from "./Brand";
+import { ThemeToggle } from "./ThemeToggle";
 import { ModuleKey, User, session } from "../lib/api";
 import { allows, useMe } from "../lib/access";
 import ChangePassword from "../pages/ChangePassword";
@@ -47,7 +48,7 @@ export default function AppShell() {
   return (
     <div className="shell">
       <aside className="sidebar">
-        <div className="sidebar-head"><Wordmark to="/app" /></div>
+        <div className="sidebar-head"><Wordmark to="/app" /><ThemeToggle compact /></div>
         <div className="company">
           <strong>{user.tenant}</strong>
           <span>{user.company_line}</span>

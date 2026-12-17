@@ -1,3 +1,4 @@
+import { ThemeToggle } from "../components/ThemeToggle";
 import { FormEvent, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { Wordmark } from "../components/Brand";
@@ -41,6 +42,7 @@ export default function Login() {
       </aside>
 
       <main className="login-form-wrap">
+        <div className="login-tools"><ThemeToggle /></div>
         <form className="login-form" onSubmit={submit} noValidate>
           <h1>Sign in to EnerSynvra</h1>
           <p>Use the email your company administrator invited.</p>
