@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { useParams } from "react-router-dom";
+import { Link, useParams } from "react-router-dom";
 import { SeverityIcon } from "../components/Brand";
 import { api } from "../lib/api";
 import { ago, date, inrCompact, kwp, pct, stageLabel } from "../lib/format";
@@ -24,13 +24,13 @@ export function Projects() {
             <thead>
               <tr>
                 <th>Project</th><th>Stage</th><th className="r">Contract</th><th className="r">Estimate at completion</th>
-                <th className="r">Budget margin</th><th className="r">Forecast margin</th><th className="r">Receivable</th><th>Target commissioning</th>
+                <th className="r">Budget margin</th><th className="r">Forecast margin</th><th className="r">Receivable</th><th>Plan</th><th>Target commissioning</th>
               </tr>
             </thead>
             <tbody>
               {data.map((p) => (
                 <tr key={p.code}>
-                  <td><strong>{p.code}</strong> {p.name}<span className="sub">{p.customer} · {p.city} · {kwp(p.capacity_kwp)}</span></td>
+                  <td><Link to={`/app/projects/${p.code}`}><strong>{p.code}</strong> {p.name}</Link><span className="sub">{p.customer} · {p.city} · {kwp(p.capacity_kwp)}</span></td>
                   <td><span className="pill">{stageLabel[p.stage]}</span></td>
                   <td className="r">{inrCompact(p.contract_value)}</td>
                   <td className="r">{p.eac === null ? <span className="muted" title="Your role does not see project costs">Not shown</span> : (
@@ -42,6 +42,12 @@ export function Projects() {
                     ) : pct(p.forecast_margin_pct)}
                   </td>
                   <td className="r">{inrCompact(p.receivable)}</td>
+                  <td className="nowrap">
+                    {!p.plan ? <Link className="muted" to={`/app/projects/${p.code}`}>No plan yet</Link>
+                      : p.plan.status === "draft" ? <span className="pill pill-warning">Draft, awaiting approval</span>
+                      : <>{p.plan.pct}% done{p.plan.blocked > 0 && <span className="sub bad-text">{p.plan.blocked} blocked</span>}
+                          {p.plan.late > 0 && <span className="sub warn-text">{p.plan.late} late</span>}</>}
+                  </td>
                   <td className="nowrap">{date(p.target_commissioning)}</td>
                 </tr>
               ))}

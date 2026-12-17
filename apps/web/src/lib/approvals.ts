@@ -7,9 +7,10 @@ export type InboxQuote = {
   submitted_by: string; submitted_at: string | null; reason: string;
 };
 export type PendingChange = { id: string; area: string; area_label: string; summary: string; proposed_by: string; proposed_at: string };
+export type InboxPlan = { project: string; title: string; submitted_by: string; submitted_at: string; finish: string | null; acting_as: string };
 export type Inbox = {
   duties: { duty: string; label: string; acting_as: "holder" | "delegate" }[];
-  quotes: InboxQuote[]; changes: PendingChange[]; count: number;
+  quotes: InboxQuote[]; changes: PendingChange[]; plans?: InboxPlan[]; count: number;
 };
 
 export const useInbox = (enabled = true) =>

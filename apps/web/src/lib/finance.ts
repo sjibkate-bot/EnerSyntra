@@ -80,6 +80,7 @@ export type Milestone = {
   id: string; seq: number; name: string; percent: string; amount: string; status: "to_bill" | "invoiced" | "paid";
   status_label: string; invoice_id: string | null; invoice_number: string | null; invoice_date: string | null;
   proforma_id: string | null; proforma_number: string | null;
+  ready?: boolean; done_task?: string | null;
 };
 
 export type Proforma = {

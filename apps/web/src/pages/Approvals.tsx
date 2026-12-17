@@ -5,7 +5,7 @@ import { CheckIcon } from "../components/Brand";
 import { Dialog } from "../components/Dialog";
 import { ApiError, api } from "../lib/api";
 import { PendingChange, useInbox } from "../lib/approvals";
-import { ago, inrCompact } from "../lib/format";
+import { ago, date, inrCompact } from "../lib/format";
 import { LoadError, Loading } from "./Dashboard";
 
 export default function Approvals() {
@@ -15,6 +15,7 @@ export default function Approvals() {
   if (q.isLoading) return <Loading />;
   if (q.error || !q.data) return <LoadError message={(q.error as Error)?.message ?? ""} />;
   const { duties, quotes, changes } = q.data;
+  const plans = q.data.plans ?? [];
   const roleLine = duties.length
     ? `You approve as ${duties.map((d) => d.label + (d.acting_as === "delegate" ? " (standing in)" : "")).join(" and ")}.`
     : "You do not hold an approval duty. An administrator assigns them in Settings.";
@@ -49,6 +50,28 @@ export default function Approvals() {
           )}
         </div>
       </section>
+
+      {plans.length > 0 && (
+        <section className="panel" aria-labelledby="ap-p">
+          <div className="panel-head"><h2 id="ap-p">Project plans waiting for you</h2><span className="aside">{plans.length}</span></div>
+          <div className="panel-body">
+            <ul className="inbox">
+              {plans.map((x) => (
+                <li key={x.project}>
+                  <div>
+                    <Link to={`/app/projects/${x.project}`}><strong>{x.title}</strong></Link>
+                    <div className="muted">Drawn up by {x.submitted_by}, {ago(x.submitted_at)}{x.finish && <> · finishes {date(x.finish)}</>}</div>
+                  </div>
+                  <div className="inbox-act">
+                    <span className="pill pill-warning">Your step: {x.acting_as === "delegate" ? "standing in" : "plan approval"}</span>
+                    <Link className="btn btn-small btn-primary" to={`/app/projects/${x.project}`}>Review</Link>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </div>
+        </section>
+      )}
 
       {changes.length > 0 && (
         <section className="panel" aria-labelledby="ap-c">

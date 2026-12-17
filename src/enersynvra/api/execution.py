@@ -62,8 +62,11 @@ def save_template(body: dict[str, Any], admin: Principal = Depends(require_admin
 # ---- plans --------------------------------------------------------------------------------------
 
 @router.get("/projects/{code}/plan")
-def get_plan(code: str, _: Principal = Depends(VIEW), s: Session = Depends(tenant_db)) -> dict[str, Any]:
-    return _run(lambda: plans.plan(s, code))
+def get_plan(code: str, user: Principal = Depends(VIEW), s: Session = Depends(tenant_db)) -> dict[str, Any]:
+    out = _run(lambda: plans.plan(s, code))
+    if out.get("plan"):
+        out["can_approve"] = plans.can_approve(s, out["plan"], user.email)
+    return out
 
 
 class PlanIn(BaseModel):

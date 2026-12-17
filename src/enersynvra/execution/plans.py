@@ -235,6 +235,40 @@ def _plan_row(s: Session, code: str) -> Any:
     return s.execute(text("SELECT * FROM project_plans WHERE project_code = :c"), {"c": code}).first()
 
 
+# Words that say which stage of a solar job a billing task or a payment term belongs to.
+_STAGES = [("advance", ("advance", "kick-off", "kickoff", "purchase order", "order confirmed", "booking")),
+           ("supply", ("deliver", "supply", "material", "dispatch")),
+           ("install", ("install", "erection", "mechanical completion")),
+           ("commission", ("commission", "net meter", "net-meter", "handover", "hand over")),
+           ("performance", ("performance", "pr test", "after 3 months", "retention"))]
+
+
+def _stage(name: str) -> str | None:
+    n = name.lower()
+    return next((st for st, words in _STAGES if any(w in n for w in words)), None)
+
+
+def tie_billing(tasks: list[tuple[str, str]], milestones: list[tuple[Any, str]]) -> dict[str, Any]:
+    """Tie billing tasks to the project's milestones: same stage first (advance, supply, installation, commissioning),
+    then whatever is left in order. A task with nothing sensible left stays untied rather than billing the wrong amount."""
+    tie: dict[str, Any] = {}
+    free = list(milestones)
+    for key, name in tasks:
+        st = _stage(name)
+        hit = next((m for m in free if st and _stage(m[1]) == st), None)
+        if hit:
+            tie[key] = hit[0]
+            free.remove(hit)
+    rest = [(k, n) for k, n in tasks if k not in tie]
+    for key, name in rest:
+        st = _stage(name)
+        hit = next((m for m in free if not (st and _stage(m[1]) and _stage(m[1]) != st)), None)
+        if hit:
+            tie[key] = hit[0]
+            free.remove(hit)
+    return tie
+
+
 def _build(s: Session, code: str, template_id: Any, start: dt.date) -> list[dict[str, Any]]:
     """Tasks from a template, dated on the site's working calendar and tied to the billing milestones in order."""
     tpl = template(s, template_id)
@@ -242,10 +276,9 @@ def _build(s: Session, code: str, template_id: Any, start: dt.date) -> list[dict
     tasks = tpl["tasks"]
     sched = schedule([Task(t["key"], t["duration"], links_from(t["links"])) for t in tasks])
     when = dates(sched, calendar(s), start, proj.state)
-    milestones = [r.id for r in s.execute(text("SELECT id FROM project_milestones WHERE project_code = :c ORDER BY seq, created_at"),
-                                          {"c": code})]
-    billing_keys = [t["key"] for t in tasks if t.get("billing")]
-    tie = dict(zip(billing_keys, milestones))
+    milestones = [(r.id, r.name) for r in s.execute(text(
+        "SELECT id, name FROM project_milestones WHERE project_code = :c ORDER BY seq, created_at"), {"c": code})]
+    tie = tie_billing([(t["key"], t["name"]) for t in tasks if t.get("billing")], milestones)
     return [{**t, "seq": i, "start": when[t["key"]][0], "finish": when[t["key"]][1], "milestone_id": tie.get(t["key"])}
             for i, t in enumerate(tasks, start=1)]
 
@@ -442,7 +475,9 @@ def plan(s: Session, code: str) -> dict[str, Any]:
         "capacity_kwp": str(proj.capacity_kwp), "contract_value": str(proj.contract_value),
         "plan": {"id": str(p.id), "status": p.status, "template_id": str(p.template_id), "template_name": tpl.name if tpl else "",
                  "template_version": tpl.version if tpl else None, "start_date": p.start_date.isoformat(), "created_by": p.created_by,
-                 "approved_by": p.approved_by, "approved_as": p.approved_as,
+                 "approved_by": (s.execute(text("SELECT full_name FROM users WHERE email = :e"), {"e": p.approved_by}).scalar()
+                                 or p.approved_by) if p.approved_by else None,
+                 "approved_as": p.approved_as,
                  "approved_at": p.approved_at.isoformat() if p.approved_at else None, "approval_note": p.approval_note,
                  "approver": ap.DUTIES[approver_duty]},
         "tasks": tasks, "start": start.isoformat(), "finish": finish.isoformat(), "pct": done_pct,
@@ -451,6 +486,15 @@ def plan(s: Session, code: str) -> dict[str, Any]:
                            "date": nxt["finish"]} if nxt else None,
         "off_days": off, "link_types": LINK_TYPES, "statuses": STATUSES,
     }
+
+
+def can_approve(s: Session, p: dict[str, Any], email: str) -> bool:
+    """Whether this person may approve this draft plan: they hold the approving duty and did not draw it up."""
+    if p["status"] != "draft" or p["created_by"] == email:
+        return False
+    holders = approval_store.holders(s)
+    duty = "purchase_head" if "purchase_head" in holders else "ceo"
+    return bool(ap.acting_as(duty, holders, email, dt.date.today()))
 
 
 def waiting_for(s: Session, email: str) -> list[dict[str, Any]]:

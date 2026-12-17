@@ -78,12 +78,6 @@ def seed_execution(s: Session, today: dt.date | None = None) -> None:
     code = "PRJ-003"
     plans.create_plan(s, code, ci["id"], T - dt.timedelta(days=46), ADMIN)
     p = s.execute(text("SELECT id FROM project_plans WHERE project_code = :c"), {"c": code}).scalar_one()
-    ms = {r.name: r.id for r in s.execute(text("SELECT id, name FROM project_milestones WHERE project_code = :c"), {"c": code})}
-    # This project's billing plan differs from the template's four points, so the milestones are tied by hand.
-    tie = {"modules_del": "Supply of modules and inverters", "installed": "Installation complete", "handover": "Commissioning"}
-    s.execute(text("UPDATE project_tasks SET milestone_id = NULL WHERE plan_id = :p"), {"p": p})
-    for key, name in tie.items():
-        s.execute(text("UPDATE project_tasks SET milestone_id = :m WHERE plan_id = :p AND key = :k"), {"m": ms[name], "p": p, "k": key})
     plans.approve(s, code, PROJECTS, "Dates agreed with the site team and Kaveri's plant head")
     for t in s.execute(text("SELECT id, key, start_date, finish_date, duration FROM project_tasks WHERE plan_id = :p ORDER BY seq"),
                        {"p": p}).all():

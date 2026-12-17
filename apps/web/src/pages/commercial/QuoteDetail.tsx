@@ -8,6 +8,7 @@ import { useCan } from "../../lib/access";
 import { CATEGORY_LABEL } from "../../lib/engineering";
 import { Address, CommercialSetup, Freight, FreightMode, Quote, QuoteLine, QuoteTotals, Term, quoteBody, quotePill, useCommercialSetup } from "../../lib/commercial";
 import { ago, date, inr, inrCompact, kwp } from "../../lib/format";
+import { useTemplates } from "../../lib/execution";
 import { LoadError, Loading } from "../Dashboard";
 
 type Draft = Pick<Quote, "lines" | "gst_rate" | "payment_terms" | "tariff_per_kwh" | "valid_until" | "customer_note" | "internal_note" | "bill_to" | "ship_to" | "freight">;
@@ -555,11 +556,13 @@ function WonPanel({ quoteId, stage }: { quoteId: string; stage: string }) {
   const navigate = useNavigate();
   const canOpen = useCan("projects", "edit");
   const proj = useQuery({ queryKey: ["com", "project", quoteId], queryFn: () => api<{ code: string; name: string; stage: string } | null>(`/api/commercial/quotes/${quoteId}/project`) });
-  const inFour = (() => { const d = new Date(); d.setDate(d.getDate() + 120); return d.toISOString().slice(0, 10); })();
-  const [target, setTarget] = useState(inFour);
+  const tpls = useTemplates();
+  const inWeek = (() => { const d = new Date(); d.setDate(d.getDate() + 7); return d.toISOString().slice(0, 10); })();
+  const [tid, setTid] = useState("");
+  const [start, setStart] = useState(inWeek);
   const [error, setError] = useState<string | null>(null);
   const create = useMutation({
-    mutationFn: () => api<{ code: string }>(`/api/commercial/quotes/${quoteId}/project`, { method: "POST", body: JSON.stringify({ target_commissioning: target }) }),
+    mutationFn: () => api<{ code: string }>(`/api/commercial/quotes/${quoteId}/project`, { method: "POST", body: JSON.stringify({ template_id: tid, start_date: start }) }),
     onSuccess: () => { qc.invalidateQueries(); },
     onError: (e) => setError(e instanceof ApiError ? e.message : "The project could not be opened. Try again."),
   });
@@ -571,15 +574,23 @@ function WonPanel({ quoteId, stage }: { quoteId: string; stage: string }) {
         {proj.data ? (
           <>
             <p>Project <strong>{proj.data.code}</strong> is open, with billing milestones from this quotation's payment terms.</p>
-            <div className="form-actions"><button className="btn btn-primary btn-small" onClick={() => navigate(`/app/finance/billing?project=${proj.data!.code}`)}>Open billing milestones</button></div>
+            <div className="form-actions">
+              <button className="btn btn-primary btn-small" onClick={() => navigate(`/app/projects/${proj.data!.code}`)}>Open the project plan</button>
+              <button className="btn btn-ghost btn-small" onClick={() => navigate(`/app/finance/billing?project=${proj.data!.code}`)}>Billing milestones</button>
+            </div>
           </>
         ) : stage === "lost" ? <p className="muted">This opportunity is marked lost.</p> : canOpen ? (
           <>
-            <p className="muted">Marks the deal won and opens its project: contract value and budget from this quotation, and its payment terms as the billing milestones.</p>
-            <label className="field"><span className="field-label">Target commissioning</span>
-              <input type="date" value={target} min={new Date().toISOString().slice(0, 10)} onChange={(e) => setTarget(e.target.value)} /></label>
+            <p className="muted">Marks the deal won and opens its project: contract value and budget from this quotation, its payment terms as the billing milestones, and a draft plan from the template you choose. Target commissioning is the plan's finish.</p>
+            <label className="field"><span className="field-label">Plan template</span>
+              <select value={tid} onChange={(e) => setTid(e.target.value)}>
+                <option value="">Choose a template</option>
+                {tpls.data?.map((x) => <option key={x.id} value={x.id}>{x.name} ({x.working_days} working days)</option>)}
+              </select></label>
+            <label className="field"><span className="field-label">Work starts on</span>
+              <input type="date" value={start} min={new Date().toISOString().slice(0, 10)} onChange={(e) => setStart(e.target.value)} /></label>
             {error && <div className="form-error" role="alert">{error}</div>}
-            <div className="form-actions"><button className="btn btn-primary btn-small" disabled={create.isPending || !target} onClick={() => create.mutate()}>{create.isPending ? "Opening…" : "Mark won and open the project"}</button></div>
+            <div className="form-actions"><button className="btn btn-primary btn-small" disabled={create.isPending || !tid || !start} onClick={() => create.mutate()}>{create.isPending ? "Opening…" : "Mark won and open the project"}</button></div>
           </>
         ) : <p className="muted">When the customer accepts, someone in Projects opens the project from here.</p>}
       </div>

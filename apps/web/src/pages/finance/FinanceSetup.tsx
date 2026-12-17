@@ -77,8 +77,11 @@ function MilestoneTable({ plan, name, canEdit, open, onEdit }: {
                     <td>{m.name}</td>
                     <td className="r">{Number(m.percent)}%</td>
                     <td className="r">{inr2(m.amount)}</td>
-                    <td><span className={`pill ${msPill[m.status]}`}>{m.status === "to_bill" ? (m.proforma_id ? "Proforma sent" : "Not yet invoiced") : m.status === "paid" ? "Paid" : "Invoiced"}</span>
-                      {m.invoice_number && <span className="sub">{m.invoice_number} · {date(m.invoice_date!)}</span>}</td>
+                    <td>{m.status === "to_bill" && m.ready
+                          ? <span className="pill pill-good">Ready to invoice</span>
+                          : <span className={`pill ${msPill[m.status]}`}>{m.status === "to_bill" ? (m.proforma_id ? "Proforma sent" : "Not yet invoiced") : m.status === "paid" ? "Paid" : "Invoiced"}</span>}
+                      {m.invoice_number && <span className="sub">{m.invoice_number} · {date(m.invoice_date!)}</span>}
+                      {m.status === "to_bill" && m.ready && m.done_task && <span className="sub">{m.done_task} is done{m.proforma_id ? "; proforma sent" : ""}</span>}</td>
                     <td className="r">
                       {m.proforma_id && <button className="link-btn" onClick={() => navigate(`/proforma/${m.proforma_id}`)}>{m.proforma_number}</button>}
                       {m.status === "to_bill" && canEdit && !m.proforma_id && <button className="btn btn-ghost btn-small" onClick={() => open({ kind: "proforma", project: plan.project, milestone: m.id })}>Proforma</button>}{" "}

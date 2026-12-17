@@ -58,3 +58,15 @@ def test_loops_and_bad_links_are_refused():
         schedule([Task("a", 1, [Link("a")])])
     with pytest.raises(ScheduleError, match="working day"):
         Calendar(weekly_offs=frozenset(range(7))).working_days(MON, 1)
+
+
+def test_billing_tasks_tie_by_stage_then_order():
+    from enersynvra.execution.plans import tie_billing
+    tasks = [("k", "Project kick-off and advance"), ("d", "Modules and inverters delivered at site"),
+             ("i", "Installation complete"), ("c", "Commissioning and handover")]
+    three = [(1, "Supply of modules and inverters"), (2, "Installation complete"), (3, "Commissioning")]
+    assert tie_billing(tasks, three) == {"d": 1, "i": 2, "c": 3}              # no advance term: kick-off bills nothing
+    terms = [(1, "Advance with the purchase order"), (2, "On delivery of modules and inverters"),
+             (3, "On completion of installation"), (4, "On commissioning and net-meter connection")]
+    assert tie_billing(tasks, terms) == {"k": 1, "d": 2, "i": 3, "c": 4}
+    assert tie_billing([("a", "Stage one"), ("b", "Stage two")], [(1, "First part"), (2, "Second part")]) == {"a": 1, "b": 2}

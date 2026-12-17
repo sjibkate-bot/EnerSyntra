@@ -58,7 +58,10 @@ def test_plan_from_template_draft_approval_and_progress(client):
     eng = by["eng"]
     assert eng["start"] == start.isoformat() and date.fromisoformat(eng["finish"]) == start + timedelta(days=7)   # 7 days, Sunday skipped
     assert all(date.fromisoformat(t["start"]).weekday() != 6 for t in p["tasks"])
-    assert by["kickoff"]["milestone_name"] and by["modules_del"]["milestone_name"]           # tied to billing milestones in order
+    # PRJ-005 bills supply, installation and commissioning (no advance): tied by stage, so the kick-off bills nothing.
+    assert by["kickoff"]["milestone_name"] is None
+    assert [by[k]["milestone_name"] for k in ("modules_del", "installed", "handover")] == [
+        "Supply of modules and inverters", "Installation complete", "Commissioning and handover"]
     # Draft: longer engineering pushes everything after it.
     r = client.put(f"/api/execution/projects/PRJ-005/tasks/{eng['id']}", headers=admin, json={"duration": 10})
     later = {t["key"]: t for t in r.json()["tasks"]}
@@ -81,10 +84,10 @@ def test_plan_from_template_draft_approval_and_progress(client):
     by = {t["key"]: t for t in client.get("/api/execution/projects/PRJ-005/plan", headers=admin).json()["tasks"]}
     # Approved: the structure is fixed, progress is recorded.
     assert client.put(f"/api/execution/projects/PRJ-005/tasks/{eng['id']}", headers=admin, json={"duration": 3}).status_code == 409
-    kick = by["kickoff"]
+    kick = by["modules_del"]
     r = client.post(f"/api/execution/projects/PRJ-005/tasks/{kick['id']}/progress", headers=meera, json={"status": "done"})
     assert r.status_code == 200
-    done = {t["key"]: t for t in r.json()["tasks"]}["kickoff"]
+    done = {t["key"]: t for t in r.json()["tasks"]}["modules_del"]
     assert done["status"] == "done" and done["pct"] == 100 and done["ready_to_invoice"]
     plan = client.get("/api/finance/projects/PRJ-005/milestones", headers=amit).json()
     ready = next(m for m in plan["items"] if m["id"] == kick["milestone_id"])

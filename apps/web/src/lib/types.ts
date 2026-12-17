@@ -1,5 +1,6 @@
 export type Project = {
   code: string;
+  plan?: { status: "draft" | "approved"; pct: number; blocked: number; late: number } | null;
   name: string;
   customer: string;
   city: string;

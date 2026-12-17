@@ -3,6 +3,9 @@ import Branding from "./pages/settings/Branding";
 import SurveyChecklist from "./pages/settings/SurveyChecklist";
 import Approvals from "./pages/Approvals";
 import Approvers from "./pages/settings/Approvers";
+import WorkingCalendar from "./pages/settings/WorkingCalendar";
+import ProjectTemplates from "./pages/settings/ProjectTemplates";
+import ProjectPlan from "./pages/projects/ProjectPlan";
 import { QuoteList } from "./pages/commercial/CommercialPages";
 import QuoteDetail from "./pages/commercial/QuoteDetail";
 import TaxInvoice from "./pages/finance/TaxInvoice";
@@ -62,6 +65,7 @@ createRoot(document.getElementById("root")!).render(
             <Route path="crm/opportunities/:id" element={<RequireModule module="acquisition"><OpportunityDetail /></RequireModule>} />
             <Route path="crm/segments" element={<RequireModule module="acquisition"><Segments /></RequireModule>} />
             <Route path="projects" element={<RequireModule module="projects"><Projects /></RequireModule>} />
+            <Route path="projects/:code" element={<RequireModule module="projects"><ProjectPlan /></RequireModule>} />
             <Route path="finance" element={<RequireModule module="finance"><FinanceOverview /></RequireModule>} />
             <Route path="finance/receivables" element={<RequireModule module="finance"><FinanceReceivables /></RequireModule>} />
             <Route path="finance/payables" element={<RequireModule module="finance"><FinancePayables /></RequireModule>} />
@@ -80,6 +84,9 @@ createRoot(document.getElementById("root")!).render(
             <Route path="settings/branding" element={<RequireAdmin><Branding /></RequireAdmin>} />
             <Route path="settings/checklist" element={<RequireAdmin><SurveyChecklist /></RequireAdmin>} />
             <Route path="settings/approvers" element={<RequireAdmin><Approvers /></RequireAdmin>} />
+            <Route path="settings/working-calendar" element={<RequireAdmin><WorkingCalendar /></RequireAdmin>} />
+            <Route path="settings/project-templates" element={<RequireAdmin><ProjectTemplates /></RequireAdmin>} />
+            <Route path="settings/project-templates/:id" element={<RequireAdmin><ProjectTemplates /></RequireAdmin>} />
             <Route path="energy" element={<RequireModule module="energy"><Energy /></RequireModule>} />
             <Route path="module/:slug" element={<Planned />} />
             <Route path="account" element={<ChangePassword />} />

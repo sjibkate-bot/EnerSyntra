@@ -147,7 +147,17 @@ def mask_projects(projs: list[dict[str, Any]], lvl: str) -> list[dict[str, Any]]
 @router.get("/projects")
 def projects(user: Principal = Depends(require_access("projects", "view")), s: Session = Depends(tenant_db)) -> list[dict[str, Any]]:
     from ..commercial import visibility as vis
-    return mask_projects(_projects(s), vis.level(s, user))
+    plans = {r.project_code: r for r in s.execute(text(
+        "SELECT p.project_code, p.status, "
+        "ROUND(SUM(GREATEST(t.duration, 1) * t.pct)::numeric / NULLIF(SUM(GREATEST(t.duration, 1)), 0)) AS pct, "
+        "COUNT(*) FILTER (WHERE t.status = 'blocked') AS blocked, "
+        "COUNT(*) FILTER (WHERE t.status <> 'done' AND t.finish_date < CURRENT_DATE) AS late "
+        "FROM project_plans p JOIN project_tasks t ON t.plan_id = p.id GROUP BY p.project_code, p.status"))}
+    out = mask_projects(_projects(s), vis.level(s, user))
+    for pr in out:
+        pl = plans.get(pr["code"])
+        pr["plan"] = ({"status": pl.status, "pct": int(pl.pct or 0), "blocked": pl.blocked, "late": pl.late} if pl else None)
+    return out
 
 
 # ---- energy ----------------------------------------------------------------------------
