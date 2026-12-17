@@ -8,7 +8,7 @@ import { Field } from "../../components/LeadFields";
 import { ApiError, api } from "../../lib/api";
 import { useCan } from "../../lib/access";
 import { ChartAccount, FinanceConfig, MilestonePlan, Proforma, TaxSetup, useFinanceConfig, useFinanceSetup, useMilestones, useProformas } from "../../lib/finance";
-import { ago, date, inr2, inrCompact } from "../../lib/format";
+import { ago, date, inr2, inrCompact, todayIso } from "../../lib/format";
 import { LoadError, Loading } from "../Dashboard";
 import { FinanceShell, Modal } from "./FinancePages";
 
@@ -242,7 +242,7 @@ export function FinanceSetupPage() {
           {notice && <div className="notice" role="status"><CheckIcon />{notice}<button className="link-btn" onClick={() => setNotice(null)}>Dismiss</button></div>}
           {section === "chart" && <ChartSection c={c} canManage={canManage} done={done} />}
           {section === "mapping" && <MappingSection c={c} canManage={canManage} done={done} />}
-          {section === "tax" && <TaxSection tax={c.tax} canManage={canManage} done={done} />}
+          {section === "tax" && <><TaxSection tax={c.tax} canManage={canManage} done={done} /><AnnualReturns canManage={canManage} done={done} /></>}
           {section === "lock" && <LockSection c={c} canManage={canManage} done={done} />}
           {section === "history" && <HistorySection />}
         </>
@@ -533,6 +533,57 @@ function HistorySection() {
         <ul className="history-list">{q.data?.map((h) => (
           <li key={h.at + h.subject}><strong>{h.subject}</strong><span className="sub">{h.by} · {ago(h.at)}</span><p>{h.detail}</p></li>
         ))}</ul>
+      </div>
+    </section>
+  );
+}
+
+
+type AnnualYears = { years: { year: string; filed: string | null; deadline: string }[] };
+
+/** When each year's GST annual return (GSTR-9) was filed. A credit note for that year's supplies is allowed until
+ *  30 November after the year, or this date if it is earlier (section 34 of the CGST Act). */
+function AnnualReturns({ canManage, done }: { canManage: boolean; done: (m: string) => void }) {
+  const qc = useQueryClient();
+  const q = useQuery({ queryKey: ["fin", "annual-returns"], queryFn: () => api<AnnualYears>("/api/finance/annual-returns") });
+  const [edit, setEdit] = useState<Record<string, string>>({});
+  const [error, setError] = useState<string | null>(null);
+  const save = useMutation({
+    mutationFn: () => api<AnnualYears>("/api/finance/annual-returns", { method: "PUT", body: JSON.stringify({ filed: Object.fromEntries(Object.entries(edit).map(([y, d]) => [y, d || null])) }) }),
+    onSuccess: (d) => { qc.setQueryData(["fin", "annual-returns"], d); qc.invalidateQueries({ queryKey: ["fin", "history"] }); setEdit({}); setError(null); done("Annual return dates saved. Credit-note deadlines follow them."); },
+    onError: (e) => setError(e instanceof ApiError ? e.message : "The dates could not be saved. Try again."),
+  });
+  if (!q.data) return null;
+  const effective = (y: AnnualYears["years"][number]) => {
+    const f = edit[y.year] ?? y.filed ?? "";
+    return f && f < y.deadline ? f : y.deadline;
+  };
+  return (
+    <section className="panel" aria-labelledby="ar-h" style={{ marginTop: 20 }}>
+      <div className="panel-head"><h2 id="ar-h">GST annual return and credit-note deadline</h2></div>
+      <div className="panel-body">
+        <p className="muted" style={{ fontSize: "var(--t-s)", marginBottom: 12 }}>
+          A GST credit note for a year's invoices can be issued until 30 November after that year, or until the annual return (GSTR-9) is filed, if earlier. Record the filing date here.
+        </p>
+        <div className="table-wrap">
+          <table className="data">
+            <thead><tr><th>Financial year</th><th>Annual return filed on</th><th>Credit notes allowed until</th></tr></thead>
+            <tbody>
+              {q.data.years.map((y) => (
+                <tr key={y.year}>
+                  <td>{y.year}</td>
+                  <td>{canManage
+                    ? <input type="date" aria-label={`Annual return for ${y.year} filed on`} value={edit[y.year] ?? y.filed ?? ""} max={todayIso()}
+                             onChange={(e) => setEdit((x) => ({ ...x, [y.year]: e.target.value }))} />
+                    : y.filed ? date(y.filed) : "Not filed"}</td>
+                  <td>{date(effective(y))}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        {error && <div className="form-error" role="alert">{error}</div>}
+        {canManage && <div className="form-actions"><button className="btn btn-primary" disabled={!Object.keys(edit).length || save.isPending} onClick={() => save.mutate()}>Save dates</button></div>}
       </div>
     </section>
   );

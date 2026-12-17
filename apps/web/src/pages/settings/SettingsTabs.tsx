@@ -12,6 +12,7 @@ const TABS = [
   { to: "/app/settings/approvers", label: "Approvers" },
   { to: "/app/settings/project-templates", label: "Project templates" },
   { to: "/app/settings/working-calendar", label: "Working calendar" },
+  { to: "/app/settings/feedback", label: "Feedback" },
   { to: "/app/settings/history", label: "Change history" },
 ];
 

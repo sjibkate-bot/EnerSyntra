@@ -245,3 +245,24 @@ def letterhead(user: Principal = Depends(signed_in), ctx: UserContext = Depends(
                s: Session = Depends(tenant_db)) -> dict[str, Any]:
     """The letterhead for printed documents. Bank details come in full only to the finance and purchase teams."""
     return branding.for_viewer(branding.letterhead(s), branding.may_see_bank(s, user.role, ctx.levels, user.email))
+
+
+# ---- feedback from people trying the product -----------------------------------------------------
+
+class FeedbackIn(BaseModel):
+    kind: str = Field(pattern="^(problem|idea|question)$")
+    message: str = Field(min_length=5, max_length=2000)
+    page: str = Field(default="", max_length=300)
+    screen: str = Field(default="", max_length=40)
+
+
+@router.post("/feedback", status_code=201)
+def send_feedback(body: FeedbackIn, user: Principal = Depends(signed_in), s: Session = Depends(tenant_db)) -> dict[str, Any]:
+    """Anyone signed in can send feedback from any page; the page address comes with it."""
+    if len(body.message.strip()) < 5:
+        raise HTTPException(422, "Write a few words, so we know what to look at.")
+    fid: Any = s.execute(text(
+        "INSERT INTO feedback (tenant_id, user_email, user_name, kind, message, page, screen) "
+        "VALUES (current_setting('app.tenant_id')::uuid, :e, :n, :k, :m, :p, :sc) RETURNING id"),
+        {"e": user.email, "n": user.full_name, "k": body.kind, "m": body.message.strip(), "p": body.page, "sc": body.screen}).scalar_one()
+    return {"id": str(fid)}

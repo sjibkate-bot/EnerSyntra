@@ -382,7 +382,8 @@ export function DocumentDrawer({ id, onClose, canEdit, onPay }: { id: string; on
           <div className="form-actions">
             {canEdit && !isNote && Number(d.outstanding) > 0 && <button className="btn btn-primary" onClick={() => onPay(d)}>{isInv ? "Record payment" : "Pay supplier"}</button>}
             {canEdit && !isNote && Number(d.outstanding) > 0 && <button className="btn btn-ghost" onClick={() => setNoteFor(d)}>{isInv ? "Credit note" : "Debit note"}</button>}
-            {isInv && <button className="btn btn-ghost" onClick={() => navigate(`/tax-invoice/${d.id}`)}>{isNote ? "Credit note" : "Tax invoice"}: preview and PDF</button>}
+            {(isInv || d.type === "supplier_debit_note") && <button className="btn btn-ghost" onClick={() => navigate(`/tax-invoice/${d.id}`)}>
+              {d.type === "supplier_debit_note" ? "Debit note" : isNote ? "Credit note" : "Tax invoice"}: preview and PDF</button>}
           </div>
           {noteFor && <NoteDialog doc={noteFor} onClose={() => setNoteFor(null)}
             onDone={(n) => { setNoteFor(null); setNoteDone(`${n.number} saved: ${inr2(n.total)} taken off ${d.number}. ${Number(n.tds) ? "Its GST and TDS are" : "Its GST is"} reversed in the books.`); }} />}
@@ -497,7 +498,8 @@ export function NoteDialog({ doc, onClose, onDone }: { doc: FinDoc; onClose: () 
     amount: !amountOk(amount) ? "Enter the amount before GST." : total > Number(doc.outstanding) + 0.01
       ? `Only ${inr2(doc.outstanding)} of ${doc.number} is unpaid.` : undefined,
     reason: !reason ? "Choose the reason." : reason === "other" && note.trim().length < 5 ? "Say what the note is for." : undefined,
-    date: on < doc.date ? `It cannot be dated before ${doc.number}.` : lock && on <= lock ? `The books are closed up to ${date(lock)}.` : undefined,
+    date: on < doc.date ? `It cannot be dated before ${doc.number}.` : lock && on <= lock ? `The books are closed up to ${date(lock)}.`
+      : credit && doc.credit_note_by && on > doc.credit_note_by ? `A GST credit note against ${doc.number} had to be issued by ${date(doc.credit_note_by)}.` : undefined,
   };
   function submit(e: FormEvent) {
     e.preventDefault(); setTried(true); setError(null);
@@ -515,7 +517,8 @@ export function NoteDialog({ doc, onClose, onDone }: { doc: FinDoc; onClose: () 
           <Field label="Amount before GST (₹)" required error={tried ? errs.amount : undefined} k="note-amt">
             <input inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} autoFocus />
           </Field>
-          <Field label="Date" required error={tried ? errs.date : undefined} k="note-date">
+          <Field label="Date" required error={tried ? errs.date : undefined} k="note-date"
+                 hint={credit && doc.credit_note_by ? `GST credit notes against ${doc.number} can be issued until ${date(doc.credit_note_by)} (financial year ${doc.gst_year}).` : undefined}>
             <input type="date" value={on} min={doc.date} max={todayIso()} onChange={(e) => setOn(e.target.value)} />
           </Field>
           <Field label="Reason" required error={tried ? errs.reason : undefined} k="note-reason">

@@ -17,6 +17,7 @@ export type FinDoc = {
   gst_treatment: GstTreatment | null;
   reason: string | null; against_id: string | null; against_number: string | null;
   allocations?: { number: string; type: DocType; date: string; amount: string; journal_id: string }[];
+  credit_note_by?: string; credit_note_why?: string; gst_year?: string;
 };
 
 export type TaxLine = { description: string; hsn_sac: string; taxable: string; rate: string; gst: string; cgst: string; sgst: string; igst: string };

@@ -92,7 +92,7 @@ export function Gantt({ plan, onOpen }: { plan: Plan; onOpen: (t: PlanTask) => v
         </div>
         <ul className="gantt-key" aria-label="Key">
           <li><i className="k-bar" />Planned</li><li><i className="k-done" />Done</li><li><i className="k-blocked" />Blocked</li>
-          <li><i className="k-late" />Late</li><li><i className="k-ms" />Billing milestone</li><li><i className="k-off" />Holiday or weekly off</li><li><i className="k-today" />Today</li>
+          <li><i className="k-late" />Late</li><li><i className="k-baseline" />Baseline</li><li><i className="k-ms" />Billing milestone</li><li><i className="k-off" />Holiday or weekly off</li><li><i className="k-today" />Today</li>
         </ul>
       </div>
       <div className="gantt-frame">
@@ -154,15 +154,17 @@ export function Gantt({ plan, onOpen }: { plan: Plan; onOpen: (t: PlanTask) => v
                 );
               }
               const bx = x(t.start); const bw = x(t.finish) - bx + W;
+              const moved = t.baseline_start && t.baseline_finish && (t.baseline_start !== t.start || t.baseline_finish !== t.finish);
               return (
                 <g key={t.id} className={`g-bar ${cls}`} onClick={() => onOpen(t)}>
+                  {moved && <rect x={x(t.baseline_start!)} y={y + ROW - 8} width={x(t.baseline_finish!) - x(t.baseline_start!) + W} height={3} rx={1.5} className="g-baseline" />}
                   <rect x={bx} y={y + 8} width={bw} height={ROW - 16} rx={4} className="g-bg" />
                   {t.pct > 0 && t.status !== "done" && <rect x={bx} y={y + 8} width={Math.max(4, (bw * t.pct) / 100)} height={ROW - 16} rx={4} className="g-fill" />}
                   {t.milestone_id && (
                     <rect x={bx + bw - 5} y={y + ROW / 2 - 5} width={10} height={10} rx={1.5} className="g-bill"
                           transform={`rotate(45 ${bx + bw} ${y + ROW / 2})`} />
                   )}
-                  <title>{`${t.name}\n${t.start} to ${t.finish}, ${t.duration} working days\n${t.status_label}, ${t.pct}%${t.milestone_name ? `\nBills ${t.milestone_name}` : ""}`}</title>
+                  <title>{`${t.name}\n${t.start} to ${t.finish}, ${t.duration} working days\n${t.status_label}, ${t.pct}%${t.slip_days ? `\nBaseline ${t.baseline_start} to ${t.baseline_finish} (${t.slip_days > 0 ? "+" : ""}${t.slip_days} days)` : ""}${t.delay_label ? `\nDelay: ${t.delay_label}` : ""}${t.milestone_name ? `\nBills ${t.milestone_name}` : ""}`}</title>
                 </g>
               );
             })}

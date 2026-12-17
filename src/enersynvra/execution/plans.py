@@ -27,6 +27,10 @@ from .schedule import LINK_TYPES, WEEKDAYS, Calendar, Holiday, ScheduleError, Ta
 CAL_KEY = "projects.calendar"
 OWNER_ROLES = ["Projects", "Site engineer", "Purchase", "Design", "Liaison", "Finance", "Customer"]
 STATUSES = {"not_started": "Not started", "in_progress": "In progress", "blocked": "Blocked", "done": "Done"}
+# Why work slips: recorded on a late or blocked task, and on every change to an approved plan.
+DELAY_REASONS = {"customer": "Customer or site access", "approvals": "DISCOM or government approval", "material": "Material delivery",
+                 "manpower": "Manpower or subcontractor", "weather": "Weather", "design": "Design change",
+                 "payment": "Payment held", "other": "Other"}
 
 
 class PlanError(Exception):
@@ -310,7 +314,7 @@ def _draft(s: Session, code: str) -> Any:
     if not p:
         raise PlanError(f"{code} has no plan yet.", 404)
     if p.status != "draft":
-        raise PlanError("The plan is approved. Changes to it go through a plan revision, which comes in the next release.", 409)
+        raise PlanError("The plan is approved. To change it, propose a plan change; the Purchase head approves it.", 409)
     return p
 
 
@@ -384,6 +388,8 @@ def approve(s: Session, code: str, email: str, note: str) -> dict[str, Any]:
         raise PlanError(f"Plans are approved by the {who}" + (" (no Purchase head is set)" if duty == "ceo" else "") + ".", 403)
     if p.created_by == email:
         raise PlanError("You drew up this plan, so someone else must approve it.", 403)
+    # The dates as approved become the baseline that every later change is measured against.
+    s.execute(text("UPDATE project_tasks SET baseline_start = start_date, baseline_finish = finish_date WHERE plan_id = :p"), {"p": p.id})
     s.execute(text("UPDATE project_plans SET status = 'approved', approved_by = :e, approved_as = :a, approved_at = now(), "
                    "approval_note = :n WHERE id = :p"), {"e": email, "a": acting, "n": note.strip() or None, "p": p.id})
     finish: Any = s.execute(text("SELECT MAX(finish_date) FROM project_tasks WHERE plan_id = :p"), {"p": p.id}).scalar_one()
@@ -392,7 +398,7 @@ def approve(s: Session, code: str, email: str, note: str) -> dict[str, Any]:
 
 
 def update_progress(s: Session, code: str, task_id: Any, status: str, pct: int, actual_start: dt.date | None,
-                    actual_finish: dt.date | None, note: str, by: str) -> dict[str, Any]:
+                    actual_finish: dt.date | None, note: str, by: str, delay_reason: str | None = None) -> dict[str, Any]:
     p = _plan_row(s, code)
     if not p:
         raise PlanError(f"{code} has no plan yet.", 404)
@@ -414,14 +420,22 @@ def update_progress(s: Session, code: str, task_id: Any, status: str, pct: int, 
         actual_start, actual_finish = actual_start or t.actual_start or today, None
     if status == "blocked" and len(note.strip()) < 5:
         raise PlanError("Say what is blocking the task.")
+    late_now = status != "done" and t.finish_date < today
+    finished_late = status == "done" and actual_finish is not None and actual_finish > t.finish_date
+    if delay_reason is not None and delay_reason not in DELAY_REASONS:
+        raise PlanError("Choose the reason for the delay from the list.")
+    if (status == "blocked" or late_now or finished_late) and not delay_reason:
+        why = "blocked" if status == "blocked" else "finished after its planned date" if finished_late else "past its planned finish"
+        raise PlanError(f"The task is {why}: choose the reason for the delay.")
     for d_ in (actual_start, actual_finish):
         if d_ and d_ > today:
             raise PlanError("Actual dates cannot be in the future.")
     if actual_start and actual_finish and actual_finish < actual_start:
         raise PlanError("The task cannot finish before it starts.")
     s.execute(text("UPDATE project_tasks SET status = :st, pct = :pc, actual_start = :a, actual_finish = :f, note = :n, updated_by = :by, "
-                   "updated_at = now() WHERE id = :i"),
-              {"st": status, "pc": pct, "a": actual_start, "f": actual_finish, "n": note.strip()[:300], "by": by, "i": t.id})
+                   "updated_at = now(), delay_reason = :dr WHERE id = :i"),
+              {"st": status, "pc": pct, "a": actual_start, "f": actual_finish, "n": note.strip()[:300], "by": by, "i": t.id,
+               "dr": delay_reason or None})
     if status in ("in_progress", "done"):
         s.execute(text("UPDATE projects SET stage = 'installation' WHERE code = :c AND stage = 'planning'"), {"c": code})
     return plan(s, code)
@@ -452,6 +466,10 @@ def plan(s: Session, code: str) -> dict[str, Any]:
             "start": r.start_date.isoformat(), "finish": r.finish_date.isoformat(), "status": r.status, "status_label": STATUSES[r.status],
             "pct": r.pct, "actual_start": r.actual_start.isoformat() if r.actual_start else None,
             "actual_finish": r.actual_finish.isoformat() if r.actual_finish else None, "note": r.note, "late": late,
+            "baseline_start": r.baseline_start.isoformat() if r.baseline_start else None,
+            "baseline_finish": r.baseline_finish.isoformat() if r.baseline_finish else None,
+            "slip_days": (r.finish_date - r.baseline_finish).days if r.baseline_finish else 0,
+            "delay_reason": r.delay_reason, "delay_label": DELAY_REASONS.get(r.delay_reason or ""),
             "updated_by": r.updated_name or r.updated_by, "updated_at": r.updated_at.isoformat() if r.updated_at else None})
     weight = sum(max(t["duration"], 1) for t in tasks) or 1
     done_pct = round(sum(max(t["duration"], 1) * t["pct"] for t in tasks) / weight)
@@ -479,12 +497,17 @@ def plan(s: Session, code: str) -> dict[str, Any]:
                                  or p.approved_by) if p.approved_by else None,
                  "approved_as": p.approved_as,
                  "approved_at": p.approved_at.isoformat() if p.approved_at else None, "approval_note": p.approval_note,
-                 "approver": ap.DUTIES[approver_duty]},
+                 "approver": ap.DUTIES[approver_duty], "revision": p.revision},
         "tasks": tasks, "start": start.isoformat(), "finish": finish.isoformat(), "pct": done_pct,
         "late_count": sum(1 for t in tasks if t["late"]), "blocked_count": sum(1 for t in tasks if t["status"] == "blocked"),
         "next_milestone": {"task": nxt["name"], "milestone": nxt["milestone_name"], "amount": nxt["milestone_amount"],
                            "date": nxt["finish"]} if nxt else None,
-        "off_days": off, "link_types": LINK_TYPES, "statuses": STATUSES,
+        "off_days": off, "link_types": LINK_TYPES, "statuses": STATUSES, "delay_reasons": DELAY_REASONS,
+        "revision": p.revision,
+        "baseline_finish": max((r.baseline_finish for r in rows if r.baseline_finish), default=None) and
+                           max(r.baseline_finish for r in rows if r.baseline_finish).isoformat(),
+        "slip_days": (finish - max(r.baseline_finish for r in rows if r.baseline_finish)).days if any(r.baseline_finish for r in rows) else 0,
+        "revisions": revisions(s, p.id),
     }
 
 
@@ -510,6 +533,187 @@ def waiting_for(s: Session, email: str) -> list[dict[str, Any]]:
         "(SELECT MAX(finish_date) FROM project_tasks t WHERE t.plan_id = p.id) AS finish "
         "FROM project_plans p JOIN projects pr ON pr.code = p.project_code JOIN parties pa ON pa.id = pr.party_id "
         "WHERE p.status = 'draft' AND p.created_by <> :e ORDER BY p.created_at"), {"e": email}).all()
-    return [{"project": r.project_code, "title": f"{r.customer}: plan for {r.project_code}", "submitted_by": r.created_name or r.created_by,
-             "submitted_at": r.created_at.isoformat(), "finish": r.finish.isoformat() if r.finish else None, "acting_as": acting}
-            for r in rows]
+    out = [{"project": r.project_code, "title": f"{r.customer}: plan for {r.project_code}", "submitted_by": r.created_name or r.created_by,
+            "submitted_at": r.created_at.isoformat(), "finish": r.finish.isoformat() if r.finish else None, "acting_as": acting,
+            "kind": "plan"} for r in rows]
+    revs = s.execute(text(
+        "SELECT p.project_code, v.number, v.requested_by, v.requested_at, v.preview, v.reason_code, pa.name AS customer, "
+        "(SELECT full_name FROM users u WHERE u.email = v.requested_by) AS requested_name "
+        "FROM plan_revisions v JOIN project_plans p ON p.id = v.plan_id JOIN projects pr ON pr.code = p.project_code "
+        "JOIN parties pa ON pa.id = pr.party_id WHERE v.status = 'pending' AND v.requested_by <> :e ORDER BY v.requested_at"),
+        {"e": email}).all()
+    out += [{"project": r.project_code, "title": f"{r.customer}: change {r.number} to the plan for {r.project_code} "
+             f"({DELAY_REASONS[r.reason_code]})", "submitted_by": r.requested_name or r.requested_by,
+             "submitted_at": r.requested_at.isoformat(), "finish": r.preview.get("finish_after"), "acting_as": acting, "kind": "revision"}
+            for r in revs]
+    return out
+
+
+# ---- changes to an approved plan ------------------------------------------------------------------
+# A change names a new start date (only before any work has started), new durations and new links, with a reason.
+# It is previewed, sent to the approver, and applied only when approved. Finished tasks keep their plan.
+
+def _approved(s: Session, code: str) -> Any:
+    p = _plan_row(s, code)
+    if not p:
+        raise PlanError(f"{code} has no plan yet.", 404)
+    if p.status != "approved":
+        raise PlanError("The plan is still a draft: change it directly, then send it for approval.", 409)
+    return p
+
+
+def _approver(s: Session, email: str) -> tuple[str | None, str]:
+    holders = approval_store.holders(s)
+    duty = "purchase_head" if "purchase_head" in holders else "ceo"
+    return ap.acting_as(duty, holders, email, dt.date.today()), ap.DUTIES[duty]
+
+
+def _apply_changes(s: Session, p: Any, changes: dict[str, Any], check: bool) -> tuple[dt.date, dict[str, tuple[dt.date, dt.date]], list[Any]]:
+    """The schedule the plan would have with these changes. With check, refuses changes that are not allowed."""
+    rows = s.execute(text("SELECT id, key, name, duration, links, status, actual_start, start_date, finish_date "
+                          "FROM project_tasks WHERE plan_id = :p ORDER BY seq"), {"p": p.id}).all()
+    by_id = {str(r.id): r for r in rows}
+    keys = {r.key for r in rows}
+    start = p.start_date
+    if changes.get("start_date"):
+        start = dt.date.fromisoformat(changes["start_date"])
+        if check and start != p.start_date and any(r.actual_start for r in rows):
+            raise PlanError("Work has already started, so the plan's start date stays. Change the durations of the remaining tasks instead.")
+    durations = {r.key: r.duration for r in rows}
+    links = {r.key: r.links for r in rows}
+    for tid, ch in (changes.get("tasks") or {}).items():
+        r = by_id.get(tid)
+        if not r:
+            raise PlanError("One of the changed tasks is not in this plan. Reload the page.")
+        if check and r.status == "done":
+            raise PlanError(f"{r.name} is done; its plan stays as it was.")
+        if "duration" in ch:
+            d = int(ch["duration"])
+            if not 0 <= d <= 365:
+                raise PlanError(f"{r.name}: the duration must be 0 to 365 working days.")
+            durations[r.key] = d
+        if "links" in ch:
+            clean = _links(r.name, ch["links"])
+            if any(x.task not in keys for x in clean):
+                raise PlanError(f"{r.name} is linked to a task that is not in the plan.")
+            links[r.key] = [{"task": x.task, "type": x.type, "lag": x.lag} for x in clean]
+    try:
+        sched = schedule([Task(r.key, durations[r.key], links_from(links[r.key])) for r in rows])
+    except ScheduleError as e:
+        raise PlanError(str(e)) from None
+    when = dates(sched, calendar(s), start, _project(s, p.project_code).state)
+    return start, {k: (v[0], v[1]) for k, v in when.items()}, [(r, durations[r.key], links[r.key]) for r in rows]
+
+
+def _preview(s: Session, p: Any, changes: dict[str, Any]) -> dict[str, Any]:
+    start, when, rows = _apply_changes(s, p, changes, check=True)
+    before = max(r.finish_date for r, _, _ in rows)
+    after = max(f for _, f in when.values())
+    moved = [{"task": r.name, "start_before": r.start_date.isoformat(), "finish_before": r.finish_date.isoformat(),
+              "start_after": when[r.key][0].isoformat(), "finish_after": when[r.key][1].isoformat(),
+              "duration_before": r.duration, "duration_after": d}
+             for r, d, l in rows if (r.start_date, r.finish_date) != when[r.key] or r.duration != d or r.links != l]
+    return {"finish_before": before.isoformat(), "finish_after": after.isoformat(), "days": (after - before).days,
+            "start_before": p.start_date.isoformat(), "start_after": start.isoformat(), "moved": moved}
+
+
+def _clean_changes(body: dict[str, Any]) -> dict[str, Any]:
+    out: dict[str, Any] = {"tasks": {}}
+    if body.get("start_date"):
+        out["start_date"] = str(body["start_date"])
+    for tid, ch in (body.get("tasks") or {}).items():
+        c = {k: ch[k] for k in ("duration", "links") if k in ch and ch[k] is not None}
+        if c:
+            out["tasks"][str(tid)] = c
+    return out
+
+
+def preview_revision(s: Session, code: str, body: dict[str, Any]) -> dict[str, Any]:
+    return _preview(s, _approved(s, code), _clean_changes(body))
+
+
+def propose_revision(s: Session, code: str, body: dict[str, Any], email: str) -> dict[str, Any]:
+    p = _approved(s, code)
+    if s.execute(text("SELECT 1 FROM plan_revisions WHERE plan_id = :p AND status = 'pending'"), {"p": p.id}).first():
+        raise PlanError("A change to this plan is already waiting for approval. Wait for the decision, or withdraw it first.", 409)
+    reason_code, reason = body.get("reason_code"), str(body.get("reason") or "").strip()
+    if reason_code not in DELAY_REASONS:
+        raise PlanError("Choose the reason for the change.")
+    if len(reason) < 5:
+        raise PlanError("Explain the change in a few words, so the approver can decide.")
+    changes = _clean_changes(body)
+    preview = _preview(s, p, changes)
+    if not preview["moved"] and preview["start_after"] == preview["start_before"]:
+        raise PlanError("Nothing would change. Change a duration, a link or the start date first.")
+    number = int(s.execute(text("SELECT COALESCE(MAX(number), 0) + 1 FROM plan_revisions WHERE plan_id = :p"), {"p": p.id}).scalar_one())
+    s.execute(text("INSERT INTO plan_revisions (tenant_id, plan_id, number, reason_code, reason, changes, preview, requested_by) "
+                   "VALUES (current_setting('app.tenant_id')::uuid, :p, :n, :rc, :r, CAST(:c AS jsonb), CAST(:pv AS jsonb), :by)"),
+              {"p": p.id, "n": number, "rc": reason_code, "r": reason[:500], "c": json.dumps(changes), "pv": json.dumps(preview), "by": email})
+    return plan(s, code)
+
+
+def _pending(s: Session, p: Any, rev_id: Any) -> Any:
+    r = s.execute(text("SELECT * FROM plan_revisions WHERE id = :i AND plan_id = :p"), {"i": str(rev_id), "p": p.id}).first()
+    if not r:
+        raise PlanError("That plan change was not found.", 404)
+    if r.status != "pending":
+        raise PlanError("That plan change has already been decided.", 409)
+    return r
+
+
+def decide_revision(s: Session, code: str, rev_id: Any, email: str, approve_it: bool, note: str) -> dict[str, Any]:
+    """The approver (Purchase head) approves or returns a change; an approved change is applied at once."""
+    p = _approved(s, code)
+    r = _pending(s, p, rev_id)
+    acting, who = _approver(s, email)
+    if not acting:
+        raise PlanError(f"Changes to a plan are approved by the {who}.", 403)
+    if r.requested_by == email:
+        raise PlanError("You proposed this change, so someone else must decide on it.", 403)
+    if not approve_it and len(note.strip()) < 5:
+        raise PlanError("Say why the change is returned, so the team knows what to do next.")
+    s.execute(text("UPDATE plan_revisions SET status = :st, decided_by = :e, decided_as = :a, decided_at = now(), decision_note = :n "
+                   "WHERE id = :i"),
+              {"st": "approved" if approve_it else "rejected", "e": email, "a": acting, "n": note.strip()[:500] or None, "i": r.id})
+    if approve_it:
+        start, when, rows = _apply_changes(s, p, r.changes, check=False)
+        for row, d, l in rows:
+            s.execute(text("UPDATE project_tasks SET duration = :d, links = CAST(:l AS jsonb), start_date = :s, finish_date = :f WHERE id = :i"),
+                      {"d": d, "l": json.dumps(l), "s": when[row.key][0], "f": when[row.key][1], "i": row.id})
+        s.execute(text("UPDATE project_plans SET start_date = :s, revision = revision + 1 WHERE id = :p"), {"s": start, "p": p.id})
+        s.execute(text("UPDATE plan_revisions SET applied_at = now() WHERE id = :i"), {"i": r.id})
+        finish = max(f for _, f in when.values())
+        s.execute(text("UPDATE projects SET target_commissioning = :f WHERE code = :c"), {"f": finish, "c": code})
+    return plan(s, code)
+
+
+def withdraw_revision(s: Session, code: str, rev_id: Any, email: str) -> dict[str, Any]:
+    p = _approved(s, code)
+    r = _pending(s, p, rev_id)
+    if r.requested_by != email:
+        raise PlanError("Only the person who proposed the change can withdraw it.", 403)
+    s.execute(text("UPDATE plan_revisions SET status = 'withdrawn', decided_by = :e, decided_at = now() WHERE id = :i"),
+              {"e": email, "i": r.id})
+    return plan(s, code)
+
+
+def revisions(s: Session, plan_id: Any) -> list[dict[str, Any]]:
+    rows = s.execute(text(
+        "SELECT v.*, (SELECT full_name FROM users u WHERE u.email = v.requested_by) AS req_name, "
+        "(SELECT full_name FROM users u WHERE u.email = v.decided_by) AS dec_name "
+        "FROM plan_revisions v WHERE v.plan_id = :p ORDER BY v.number DESC"), {"p": plan_id}).all()
+    label = {"pending": "Waiting for approval", "approved": "Approved", "rejected": "Returned", "withdrawn": "Withdrawn"}
+    return [{"id": str(r.id), "number": r.number, "status": r.status, "status_label": label[r.status],
+             "reason_code": r.reason_code, "reason_label": DELAY_REASONS[r.reason_code], "reason": r.reason,
+             "preview": r.preview, "requested_by": r.req_name or r.requested_by, "requested_email": r.requested_by,
+             "requested_at": r.requested_at.isoformat(), "decided_by": r.dec_name or r.decided_by, "decided_as": r.decided_as,
+             "decided_at": r.decided_at.isoformat() if r.decided_at else None, "decision_note": r.decision_note} for r in rows]
+
+
+def revision_flags(s: Session, out: dict[str, Any], email: str) -> None:
+    """What this person may do with the waiting change, if there is one."""
+    pend = next((v for v in out.get("revisions", []) if v["status"] == "pending"), None)
+    acting, _ = _approver(s, email)
+    out["pending_revision"] = pend
+    out["can_decide_revision"] = bool(pend and acting and pend["requested_email"] != email)
+    out["can_withdraw_revision"] = bool(pend and pend["requested_email"] == email)

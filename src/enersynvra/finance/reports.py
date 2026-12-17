@@ -90,6 +90,10 @@ def document(s: Session, doc_id: Any, today: date | None = None) -> dict[str, An
     if not r:
         return None
     out = doc_json(r, today or date.today())
+    if out["type"] == "customer_invoice":
+        from .documents import credit_note_deadline, gst_year
+        by, why = credit_note_deadline(s, date.fromisoformat(out["date"]))
+        out["credit_note_by"], out["credit_note_why"], out["gst_year"] = by.isoformat(), why, gst_year(date.fromisoformat(out["date"]))
     out["allocations"] = [
         {"number": a[0], "type": a[1], "date": a[2].isoformat(), "amount": _s(a[3]), "journal_id": a[4] or a[5]}
         for a in s.execute(text(

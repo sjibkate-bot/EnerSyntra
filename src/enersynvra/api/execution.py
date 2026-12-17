@@ -63,9 +63,14 @@ def save_template(body: dict[str, Any], admin: Principal = Depends(require_admin
 
 @router.get("/projects/{code}/plan")
 def get_plan(code: str, user: Principal = Depends(VIEW), s: Session = Depends(tenant_db)) -> dict[str, Any]:
-    out = _run(lambda: plans.plan(s, code))
+    return _with_flags(s, _run(lambda: plans.plan(s, code)), user.email)
+
+
+def _with_flags(s: Session, out: dict[str, Any], email: str) -> dict[str, Any]:
+    """What this person may do on the plan: approve the draft, decide on or withdraw a proposed change."""
     if out.get("plan"):
-        out["can_approve"] = plans.can_approve(s, out["plan"], user.email)
+        out["can_approve"] = plans.can_approve(s, out["plan"], email)
+        plans.revision_flags(s, out, email)
     return out
 
 
@@ -108,7 +113,7 @@ class ApproveIn(BaseModel):
 @router.post("/projects/{code}/plan/approve")
 def approve_plan(code: str, body: ApproveIn, user: Principal = Depends(signed_in), s: Session = Depends(tenant_db)) -> dict[str, Any]:
     """The Purchase head (or the CEO when nobody holds that duty) approves; access is by the duty, not the module."""
-    return _run(lambda: plans.approve(s, code, user.email, body.note))
+    return _with_flags(s, _run(lambda: plans.approve(s, code, user.email, body.note)), user.email)
 
 
 class ProgressIn(BaseModel):
@@ -117,9 +122,51 @@ class ProgressIn(BaseModel):
     actual_start: dt.date | None = None
     actual_finish: dt.date | None = None
     note: str = Field(default="", max_length=300)
+    delay_reason: str | None = None
 
 
 @router.post("/projects/{code}/tasks/{task_id}/progress")
 def progress(code: str, task_id: str, body: ProgressIn, user: Principal = Depends(EDIT), s: Session = Depends(tenant_db)) -> dict[str, Any]:
-    return _run(lambda: plans.update_progress(s, code, task_id, body.status, body.pct, body.actual_start, body.actual_finish,
-                                             body.note, user.email))
+    return _with_flags(s, _run(lambda: plans.update_progress(s, code, task_id, body.status, body.pct, body.actual_start,
+                                                            body.actual_finish, body.note, user.email, body.delay_reason)), user.email)
+
+
+# ---- changes to an approved plan: proposed by Projects, approved by the Purchase head ---------------
+
+class RevisionIn(BaseModel):
+    start_date: dt.date | None = None
+    tasks: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    reason_code: str | None = None
+    reason: str = Field(default="", max_length=500)
+
+    def body(self) -> dict[str, Any]:
+        return {"start_date": self.start_date.isoformat() if self.start_date else None, "tasks": self.tasks,
+                "reason_code": self.reason_code, "reason": self.reason}
+
+
+@router.post("/projects/{code}/revisions/preview")
+def preview_revision(code: str, body: RevisionIn, _: Principal = Depends(EDIT), s: Session = Depends(tenant_db)) -> dict[str, Any]:
+    """What the plan would look like with these changes. Nothing is saved."""
+    return _run(lambda: plans.preview_revision(s, code, body.body()))
+
+
+@router.post("/projects/{code}/revisions", status_code=201)
+def propose_revision(code: str, body: RevisionIn, user: Principal = Depends(EDIT), s: Session = Depends(tenant_db)) -> dict[str, Any]:
+    return _with_flags(s, _run(lambda: plans.propose_revision(s, code, body.body(), user.email)), user.email)
+
+
+class DecisionIn(BaseModel):
+    approve: bool
+    note: str = Field(default="", max_length=500)
+
+
+@router.post("/projects/{code}/revisions/{rev_id}/decision")
+def decide_revision(code: str, rev_id: str, body: DecisionIn, user: Principal = Depends(signed_in),
+                    s: Session = Depends(tenant_db)) -> dict[str, Any]:
+    """Approved or returned by the Purchase head (by the duty, not the module)."""
+    return _with_flags(s, _run(lambda: plans.decide_revision(s, code, rev_id, user.email, body.approve, body.note)), user.email)
+
+
+@router.post("/projects/{code}/revisions/{rev_id}/withdraw")
+def withdraw_revision(code: str, rev_id: str, user: Principal = Depends(EDIT), s: Session = Depends(tenant_db)) -> dict[str, Any]:
+    return _with_flags(s, _run(lambda: plans.withdraw_revision(s, code, rev_id, user.email)), user.email)

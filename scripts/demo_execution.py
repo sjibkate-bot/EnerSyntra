@@ -82,14 +82,21 @@ def seed_execution(s: Session, today: dt.date | None = None) -> None:
     plans.create_plan(s, code, ci["id"], T - dt.timedelta(days=46), ADMIN)
     p = s.execute(text("SELECT id FROM project_plans WHERE project_code = :c"), {"c": code}).scalar_one()
     plans.approve(s, code, PROJECTS, "Dates agreed with the site team and Kaveri's plant head")
+    # One approved change already: inverters reached site six working days late, so the plan moved (baseline kept).
+    mod = s.execute(text("SELECT id FROM project_tasks WHERE plan_id = :p AND key = 'modules_del'"), {"p": p}).scalar_one()
+    plans.propose_revision(s, code, {"tasks": {str(mod): {"duration": 21}}, "reason_code": "material",
+                                     "reason": "Inverters held at the distributor's warehouse; delivery moved by six working days"}, ADMIN)
+    rev = s.execute(text("SELECT id FROM plan_revisions WHERE plan_id = :p AND status = 'pending'"), {"p": p}).scalar_one()
+    plans.decide_revision(s, code, rev, PROJECTS, True, "Agreed; the installation crew is rebooked")
     for t in s.execute(text("SELECT id, key, start_date, finish_date, duration FROM project_tasks WHERE plan_id = :p ORDER BY seq"),
                        {"p": p}).all():
         if t.key == "inspector" and t.start_date <= T:
             plans.update_progress(s, code, t.id, "blocked", 40, t.start_date, None,
-                                  "Inspector's visit moved by the department; new slot requested", PROJECTS)
+                                  "Inspector's visit moved by the department; new slot requested", PROJECTS, "approvals")
         elif t.finish_date < T:
             plans.update_progress(s, code, t.id, "done", 100, t.start_date, t.finish_date, "", PROJECTS)
         elif t.start_date <= T:
             span = max((t.finish_date - t.start_date).days + 1, 1)
             done = min(95, max(5, round((T - t.start_date).days * 100 / span)))
-            plans.update_progress(s, code, t.id, "in_progress", done, t.start_date, None, "", PROJECTS)
+            plans.update_progress(s, code, t.id, "in_progress", done, t.start_date, None, "", PROJECTS,
+                                  "material" if t.finish_date < T else None)

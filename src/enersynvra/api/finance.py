@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from datetime import date, timedelta
 from decimal import Decimal
 from typing import Any
@@ -542,6 +543,47 @@ def set_lock(body: LockIn, user: Principal = Depends(MANAGE), s: Session = Depen
     return out
 
 
+class AnnualReturnsIn(BaseModel):
+    filed: dict[str, date | None]
+
+
+@router.get("/annual-returns")
+def get_annual_returns(_: Principal = Depends(VIEW), s: Session = Depends(tenant_db)) -> dict[str, Any]:
+    """When each year's GST annual return (GSTR-9) was filed: it can bring the credit-note deadline forward."""
+    from ..finance.documents import ANNUAL_RETURNS_KEY, gst_year
+    filed = tenant_config.get(s, ANNUAL_RETURNS_KEY, {})
+    this = gst_year(date.today())
+    start = int(this[:4])
+    years = [f"{y}-{str(y + 1)[2:]}" for y in range(start - 2, start + 1)]
+    return {"years": [{"year": y, "filed": filed.get(y), "deadline": f"{int(y[:4]) + 1}-11-30"} for y in years]}
+
+
+@router.put("/annual-returns")
+def put_annual_returns(body: AnnualReturnsIn, user: Principal = Depends(MANAGE), s: Session = Depends(tenant_db)) -> dict[str, Any]:
+    from ..finance.documents import ANNUAL_RETURNS_KEY
+    current: dict[str, str] = dict(tenant_config.get(s, ANNUAL_RETURNS_KEY, {}))
+    changes = []
+    for y, d in body.filed.items():
+        if not re.fullmatch(r"\d{4}-\d{2}", y) or int(y[5:]) != (int(y[:4]) + 1) % 100:
+            raise HTTPException(422, "Name the financial year like 2025-26.")
+        if d and d < date(int(y[:4]) + 1, 4, 1):
+            raise HTTPException(422, f"The annual return for {y} cannot be filed before the year ends.")
+        if d and d > date.today():
+            raise HTTPException(422, "The filing date cannot be in the future.")
+        old = current.get(y)
+        new = d.isoformat() if d else None
+        if old != new:
+            changes.append(f"{y}: {new or 'not filed'}")
+            if new:
+                current[y] = new
+            else:
+                current.pop(y, None)
+    tenant_config.put(s, ANNUAL_RETURNS_KEY, current, user.email)
+    if changes:
+        tenant_config.audit(s, user.email, user.full_name, "finance", "GST annual return filed", "; ".join(changes) + ".")
+    return get_annual_returns(user, s)
+
+
 @router.get("/history")
 def finance_history(_: Principal = Depends(VIEW), s: Session = Depends(tenant_db)) -> list[dict[str, Any]]:
     rows = s.execute(text("SELECT at, actor_name, subject, detail FROM settings_audit WHERE area = 'finance' ORDER BY at DESC LIMIT 100"))
@@ -557,8 +599,10 @@ def invoice_print(doc_id: str, _: Principal = Depends(VIEW), s: Session = Depend
         raise
     except Exception:
         raise HTTPException(404, "Document not found.") from None
-    if d["type"] not in ("customer_invoice", "customer_credit_note"):
-        raise HTTPException(404, "Only customer invoices and credit notes print as GST documents.")
+    if d["type"] not in ("customer_invoice", "customer_credit_note", "supplier_debit_note"):
+        raise HTTPException(404, "Only customer invoices, credit notes and debit notes print as GST documents.")
+    if d["type"] == "supplier_debit_note":
+        return _debit_note_print(s, d)
     if not d.get("tax_lines"):
         # Invoices from before the GST split: one line, tax split by place of supply.
         parties = fs.invoice_parties(s, d["project"])
@@ -579,6 +623,28 @@ def invoice_print(doc_id: str, _: Principal = Depends(VIEW), s: Session = Depend
     if d["against_id"]:
         orig = s.execute(text("SELECT number, doc_date FROM finance_documents WHERE id = :i"), {"i": d["against_id"]}).first()
         d["against_date"] = orig.doc_date.isoformat() if orig else None
+    return d
+
+
+def _debit_note_print(s: Session, d: dict[str, Any]) -> dict[str, Any]:
+    """A debit note to a supplier: issued by us, against their bill, for goods returned or a price reduced."""
+    from ..platform import india
+    v = s.execute(text("SELECT v.name, v.gstin, v.city FROM finance_documents f JOIN vendors v ON v.id = f.vendor_id WHERE f.id = :i"),
+                  {"i": d["id"]}).first()
+    bill = s.execute(text("SELECT number, doc_date FROM finance_documents WHERE id = :i"), {"i": d["against_id"]}).first()
+    co = s.execute(text("SELECT name, gstin FROM companies WHERE code = :c"), {"c": COMPANY}).first()
+    state = fs.company_state(s)
+    taxable, gst = Decimal(d["taxable"]), Decimal(d["gst"])
+    rate = fs.plain((gst / taxable * 100).quantize(Decimal("0.01"))) if taxable else "0"
+    d["tax_lines"] = [{"description": d.get("reason") or d["description"], "hsn_sac": "", "taxable": d["taxable"], "rate": rate,
+                       "gst": d["gst"], "cgst": d["cgst"], "sgst": d["sgst"], "igst": d["igst"]}]
+    d["supplier"] = {"name": co[0] if co else "", "gstin": (co[1] or "") if co else "", "state": state, "state_code": india.CODE_OF.get(state, "")}
+    d["recipient"] = {"name": v.name if v else d["counterparty"], "gstin": (v.gstin or "") if v else "", "city": (v.city or "") if v else ""}
+    d["against_number"] = bill.number if bill else d.get("against_number")
+    d["against_date"] = bill.doc_date.isoformat() if bill else None
+    d["note_total"] = fs.plain(taxable + gst)
+    d["amount_in_words"] = fs.rupees_in_words(taxable + gst)
+    d["place_code"] = ""
     return d
 
 

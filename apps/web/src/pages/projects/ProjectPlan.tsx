@@ -6,13 +6,14 @@ import { Dialog } from "../../components/Dialog";
 import { useCan } from "../../lib/access";
 import { ApiError, api } from "../../lib/api";
 import {
-  LINK_LABEL, STATUS_LABEL, linkPhrase, usePlan, useTemplates,
+  DELAY_LABEL, LINK_LABEL, STATUS_LABEL, linkPhrase, usePlan, useTemplates, type DelayReason,
   type LinkType, type Plan, type PlanTask, type TaskLink, type TaskStatus,
 } from "../../lib/execution";
 import { date, inrCompact, kwp, todayIso } from "../../lib/format";
 import { LoadError, Loading } from "../Dashboard";
 import { Gantt } from "./Gantt";
 import { PlanCalendar } from "./PlanCalendar";
+import { ChangeHistory, PendingChange, ProposeChange, shift } from "./PlanChanges";
 
 type PlanView = "list" | "gantt" | "calendar";
 const VIEW_KEY = "enersynvra.view.plan";
@@ -34,6 +35,7 @@ export default function ProjectPlan() {
   const [view, setView] = useRememberedView();
   const [open, setOpen] = useState<PlanTask | null>(null);
   const [approving, setApproving] = useState(false);
+  const [proposing, setProposing] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
 
   if (q.isLoading) return <Loading />;
@@ -65,7 +67,9 @@ export default function ProjectPlan() {
 
       <dl className="plan-figures">
         <div><dt>Progress</dt><dd>{p.pct}%<meter min={0} max={100} value={p.pct} aria-label="Progress" /></dd></div>
-        <div><dt>Planned finish</dt><dd>{date(p.finish)}<span className="sub">started {date(p.start)}</span></dd></div>
+        <div><dt>Planned finish</dt><dd>{date(p.finish)}<span className="sub">
+          {p.baseline_finish && p.slip_days ? <span className={p.slip_days > 0 ? "warn-text" : "good-text"}>Baseline {date(p.baseline_finish)}: {shift(p.slip_days)}</span>
+            : p.baseline_finish ? "On the baseline" : `starts ${date(p.start)}`}</span></dd></div>
         <div><dt>Next billing milestone</dt><dd>{p.next_milestone ? <>{inrCompact(p.next_milestone.amount)}<span className="sub">{p.next_milestone.milestone}, due {date(p.next_milestone.date)}</span></> : <span className="muted">None left</span>}</dd></div>
         <div><dt>Needs attention</dt><dd>
           {p.blocked_count + p.late_count === 0 ? <span className="good-text">Nothing</span> : (
@@ -78,9 +82,15 @@ export default function ProjectPlan() {
       {draft ? (
         <DraftBar plan={p} canEdit={canEdit} onApprove={() => setApproving(true)} />
       ) : (
-        <p className="plan-approved"><CheckIcon />Approved by {p.plan.approved_by}{p.plan.approved_as === "delegate" ? " (standing in)" : ""} on {date(p.plan.approved_at!.slice(0, 10))}
-{p.plan.approval_note ? <>: “{p.plan.approval_note}”.</> : "."} Dates are fixed; the team records progress.</p>
+        <div className="plan-approved-row">
+          <p className="plan-approved"><CheckIcon />Approved by {p.plan.approved_by}{p.plan.approved_as === "delegate" ? " (standing in)" : ""} on {date(p.plan.approved_at!.slice(0, 10))}
+            {p.plan.approval_note ? <>: “{p.plan.approval_note}”.</> : "."}
+            {p.plan.revision > 0 ? ` ${p.plan.revision} approved change${p.plan.revision === 1 ? "" : "s"} since.` : ""} Dates change only through an approved change.</p>
+          {canEdit && !p.pending_revision && <button className="btn btn-ghost btn-small" onClick={() => setProposing(true)}>Propose a change</button>}
+        </div>
       )}
+
+      {!draft && p.pending_revision && <PendingChange plan={p} onDone={setNotice} />}
 
       <section className="panel">
         <div className="panel-head">
@@ -101,6 +111,8 @@ export default function ProjectPlan() {
         </div>
       </section>
 
+      {!draft && <ChangeHistory revisions={p.revisions ?? []} baselineFinish={p.baseline_finish} finish={p.finish} />}
+      {proposing && <ProposeChange plan={p} onClose={() => setProposing(false)} onDone={(m) => { setProposing(false); setNotice(m); }} />}
       {current && <TaskDialog plan={p} task={current} canEdit={canEdit} onClose={() => setOpen(null)}
                               onSaved={(m) => { setNotice(m); setOpen(null); }} />}
       {approving && <ApproveDialog plan={p} onClose={() => setApproving(false)}
@@ -190,11 +202,12 @@ function TaskList({ plan, onOpen }: { plan: Plan; onOpen: (t: PlanTask) => void 
                   <button className="link-like row-link" onClick={() => onOpen(t)}>{t.duration === 0 ? "◆ " : ""}{t.name}</button>
                   {t.milestone_name && <span className="sub">Bills {t.milestone_name}{t.milestone_amount ? `, ${inrCompact(t.milestone_amount)}` : ""}
                     {t.invoice_number ? ` · invoiced ${t.invoice_number}` : t.ready_to_invoice ? " · ready to invoice" : ""}</span>}
-                  {t.status === "blocked" && t.note && <span className="sub bad-text">{t.note}</span>}
+                  {(t.status === "blocked" || t.late) && (t.note || t.delay_label) && <span className="sub bad-text">{[t.delay_label, t.note].filter(Boolean).join(": ")}</span>}
                 </td>
                 <td>{t.owner_role}</td>
                 <td className="nowrap">{date(t.start)}</td>
-                <td className="nowrap">{date(t.finish)}{t.late && <span className="sub warn-text">Late</span>}</td>
+                <td className="nowrap">{date(t.finish)}{t.late && <span className="sub warn-text">Late</span>}
+                  {!!t.slip_days && <span className={`sub ${t.slip_days > 0 ? "warn-text" : "good-text"}`}>{t.slip_days > 0 ? "+" : ""}{t.slip_days} d vs baseline</span>}</td>
                 <td className="r">{t.duration}</td>
                 <td><StatusPill t={t} /></td>
                 <td className="r">{t.pct}%</td>
@@ -292,12 +305,13 @@ function ProgressForm({ plan, task, onSaved, onClose }: { plan: Plan; task: Plan
   const [start, setStart] = useState(task.actual_start ?? (task.start <= today ? task.start : today));
   const [finish, setFinish] = useState(task.actual_finish ?? today);
   const [note, setNote] = useState(task.note ?? "");
+  const [delay, setDelay] = useState<DelayReason | "">(task.delay_reason ?? "");
   const [error, setError] = useState<string | null>(null);
   const m = useMutation({
     mutationFn: () => api<Plan>(`/api/execution/projects/${plan.project}/tasks/${task.id}/progress`, {
       method: "POST",
       body: JSON.stringify({
-        status, pct: status === "done" ? 100 : status === "not_started" ? 0 : pct, note,
+        status, pct: status === "done" ? 100 : status === "not_started" ? 0 : pct, note, delay_reason: delay || null,
         actual_start: status === "not_started" ? null : start, actual_finish: status === "done" ? finish : null,
       }),
     }),
@@ -310,7 +324,13 @@ function ProgressForm({ plan, task, onSaved, onClose }: { plan: Plan; task: Plan
     onError: (e) => setError(e instanceof ApiError ? e.message : "Progress could not be saved. Try again."),
   });
   return (
-    <form onSubmit={(e) => { e.preventDefault(); if (status === "blocked" && !note.trim()) { setError("Say what is blocking it, so the team can act."); return; } m.mutate(); }} noValidate>
+    <form onSubmit={(e) => {
+      e.preventDefault();
+      if (status === "blocked" && !note.trim()) { setError("Say what is blocking it, so the team can act."); return; }
+      const needsReason = status === "blocked" || (status !== "done" && task.finish < today) || (status === "done" && finish > task.finish);
+      if (needsReason && !delay) { setError("Choose the reason for the delay."); return; }
+      m.mutate();
+    }} noValidate>
       <div className="segmented status-pick" role="radiogroup" aria-label="Status">
         {(Object.keys(STATUS_LABEL) as TaskStatus[]).map((s) => (
           <label key={s} className={status === s ? "on" : ""}>
@@ -332,6 +352,14 @@ function ProgressForm({ plan, task, onSaved, onClose }: { plan: Plan; task: Plan
             <input type="date" value={finish} min={start} max={today} onChange={(e) => setFinish(e.target.value)} /></label>
         )}
       </div>
+      {(status === "blocked" || (status !== "done" && task.finish < today) || (status === "done" && finish > task.finish)) && (
+        <label className="field"><span className="field-label">Reason for the delay <span className="req" aria-label="required">*</span></span>
+          <select value={delay} onChange={(e) => setDelay(e.target.value as DelayReason)}>
+            <option value="">Choose the reason</option>
+            {(Object.keys(DELAY_LABEL) as DelayReason[]).map((k) => <option key={k} value={k}>{DELAY_LABEL[k]}</option>)}
+          </select>
+          <span className="hint">{status === "blocked" ? "Shown to the team and in reports." : status === "done" ? "It finished after its planned date." : "It is past its planned finish."}</span></label>
+      )}
       <label className="field"><span className="field-label">{status === "blocked" ? "What is blocking it" : "Note (optional)"}{status === "blocked" && <span className="req" aria-label="required"> *</span>}</span>
         <textarea className="full" rows={2} value={note} maxLength={300} onChange={(e) => setNote(e.target.value)} /></label>
       {task.updated_by && <p className="fine">Last updated by {task.updated_by}{task.updated_at && ` on ${date(task.updated_at.slice(0, 10))}`}.</p>}

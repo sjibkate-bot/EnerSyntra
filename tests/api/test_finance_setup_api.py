@@ -394,3 +394,44 @@ def test_debit_note_reverses_cost_input_gst_and_tds(client):
     assert r.status_code == 422 and "left to reduce" in r.text
     assert client.post(f"/api/finance/bills/{bill['id']}/debit-notes", headers=login(client, "vikram@iniksa.com"),
                        json={"amount": "1", "reason": "returned", "date": TODAY}).status_code == 403
+    # Printable: issued by us to the supplier, against their bill.
+    pr = client.get(f"/api/finance/invoices/{dn['id']}/print", headers=h).json()
+    assert pr["type"] == "supplier_debit_note" and pr["recipient"]["name"].startswith("Patil")
+    assert pr["against_number"] == bill["number"] and pr["note_total"] == "11800" and pr["tax_lines"][0]["rate"] == "18"
+
+
+def test_credit_note_deadline_and_annual_return(client):
+    h = login(client, "finance@iniksa.com")
+    inv = next(d for d in client.get("/api/finance/receivables", headers=h).json()["invoices"])
+    d = client.get(f"/api/finance/documents/{inv['id']}", headers=h).json()
+    fy_start = int(d["date"][:4]) if int(d["date"][5:7]) >= 4 else int(d["date"][:4]) - 1
+    assert d["credit_note_by"] == f"{fy_start + 1}-11-30" and d["gst_year"] == f"{fy_start}-{str(fy_start + 1)[2:]}"
+    years = client.get("/api/finance/annual-returns", headers=h).json()["years"]
+    assert len(years) == 3 and all(y["filed"] is None for y in years)
+    last = years[-2]["year"]                                     # last financial year: its return can be filed by now
+    filed = date(int(last[:4]) + 1, 9, 15)
+    if filed <= date.today():
+        r = client.put("/api/finance/annual-returns", headers=h, json={"filed": {last: filed.isoformat()}})
+        assert r.status_code == 200 and next(y for y in r.json()["years"] if y["year"] == last)["filed"] == filed.isoformat()
+    assert client.put("/api/finance/annual-returns", headers=h, json={"filed": {years[-1]["year"]: TODAY}}).status_code == 422
+    assert client.put("/api/finance/annual-returns", headers=login(client, "sales@iniksa.com"), json={"filed": {}}).status_code == 403
+
+
+def test_credit_note_deadline_rule():
+    from enersynvra.finance import documents
+    class Cfg:  # the annual-return dates the company recorded
+        filed: dict[str, str] = {}
+    orig = documents.__dict__.get("tenant_config")
+    import enersynvra.platform.tenant_config as tc
+    real = tc.get
+    tc.get = lambda s, key, default=None: Cfg.filed if key == documents.ANNUAL_RETURNS_KEY else real(s, key, default)  # type: ignore
+    try:
+        assert documents.gst_year(date(2026, 3, 31)) == "2025-26" and documents.gst_year(date(2026, 4, 1)) == "2026-27"
+        assert documents.credit_note_deadline(None, date(2025, 6, 10))[0] == date(2026, 11, 30)   # type: ignore[arg-type]
+        Cfg.filed = {"2025-26": "2026-10-05"}                                                     # filed earlier: that date wins
+        assert documents.credit_note_deadline(None, date(2025, 6, 10))[0] == date(2026, 10, 5)    # type: ignore[arg-type]
+        Cfg.filed = {"2025-26": "2026-12-20"}                                                     # filed later: 30 November wins
+        assert documents.credit_note_deadline(None, date(2025, 6, 10))[0] == date(2026, 11, 30)   # type: ignore[arg-type]
+    finally:
+        tc.get = real
+    assert orig is None

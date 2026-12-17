@@ -3,6 +3,7 @@ import { NavLink, Navigate, Outlet, useNavigate } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { Wordmark } from "./Brand";
 import { ThemeToggle } from "./ThemeToggle";
+import { FeedbackButton } from "./Feedback";
 import { ModuleKey, User, session } from "../lib/api";
 import { allows, useMe } from "../lib/access";
 import ChangePassword from "../pages/ChangePassword";
@@ -85,6 +86,7 @@ export default function AppShell() {
             </>
           )}
         </nav>
+        <div className="sidebar-feedback"><FeedbackButton /></div>
         <div className="sidebar-foot">
           <span className="avatar" aria-hidden="true">{initials}</span>
           <div className="who">

@@ -427,6 +427,30 @@ def _note_reason(reason: str, note: str, reasons: dict[str, str]) -> str:
     return reasons[reason] + (f": {note}" if note else "")
 
 
+# ---- GST time limit for credit notes (CGST Act, section 34(2)) ------------------------------------
+# A credit note that reduces GST must be declared by 30 November after the end of the financial year of the supply,
+# or by the date that year's annual return is filed, if that is earlier. The annual-return dates are recorded in
+# Finance setup. GST financial years run April to March whatever the company's own books use.
+
+ANNUAL_RETURNS_KEY = "finance.annual_returns"
+
+
+def gst_year(d: date) -> str:
+    start = d.year if d.month >= 4 else d.year - 1
+    return f"{start}-{str(start + 1)[2:]}"
+
+
+def credit_note_deadline(s: Session, invoice_date: date) -> tuple[date, str]:
+    from ..platform import tenant_config
+
+    fy = gst_year(invoice_date)
+    nov = date(int(fy[:4]) + 1, 11, 30)
+    filed = tenant_config.get(s, ANNUAL_RETURNS_KEY, {}).get(fy)
+    if filed and date.fromisoformat(filed) < nov:
+        return date.fromisoformat(filed), f"the date the annual return for {fy} was filed"
+    return nov, f"30 November after financial year {fy}"
+
+
 def credit_note(s: Session, poster: Poster, *, invoice_id: Any, amount: Decimal, reason: str, note: str, on: date) -> str:
     """Reduce a customer invoice: revenue and its GST are reversed in the invoice's own proportions (same HSN/SAC,
     rates and CGST/SGST or IGST), and the credit settles that much of the invoice. Up to what is still unpaid."""
@@ -442,6 +466,11 @@ def credit_note(s: Session, poster: Poster, *, invoice_id: Any, amount: Decimal,
         raise FinanceError("Invoice not found.", 404)
     if on < inv.doc_date:
         raise FinanceError("The credit note cannot be dated before the invoice.")
+    deadline, why = credit_note_deadline(s, inv.doc_date)
+    if on > deadline:
+        raise FinanceError(f"{inv.number} is from financial year {gst_year(inv.doc_date)}. A GST credit note against it had to be "
+                           f"issued by {deadline:%d %b %Y} ({why}, section 34 of the CGST Act), so its GST can no longer be "
+                           "reduced. Agree any settlement with your CA.")
     label = _note_reason(reason, note, CREDIT_REASONS)
     credited = money(s.execute(text("SELECT COALESCE(SUM(taxable), 0) FROM finance_documents WHERE against_id = :i"),
                                {"i": inv.id}).scalar_one())

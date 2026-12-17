@@ -53,17 +53,17 @@ export default function Approvals() {
 
       {plans.length > 0 && (
         <section className="panel" aria-labelledby="ap-p">
-          <div className="panel-head"><h2 id="ap-p">Project plans waiting for you</h2><span className="aside">{plans.length}</span></div>
+          <div className="panel-head"><h2 id="ap-p">Project plans and changes waiting for you</h2><span className="aside">{plans.length}</span></div>
           <div className="panel-body">
             <ul className="inbox">
               {plans.map((x) => (
-                <li key={x.project}>
+                <li key={`${x.project}-${x.kind ?? "plan"}`}>
                   <div>
                     <Link to={`/app/projects/${x.project}`}><strong>{x.title}</strong></Link>
-                    <div className="muted">Drawn up by {x.submitted_by}, {ago(x.submitted_at)}{x.finish && <> · finishes {date(x.finish)}</>}</div>
+                    <div className="muted">{x.kind === "revision" ? "Proposed" : "Drawn up"} by {x.submitted_by}, {ago(x.submitted_at)}{x.finish && <> · {x.kind === "revision" ? "would finish" : "finishes"} {date(x.finish)}</>}</div>
                   </div>
                   <div className="inbox-act">
-                    <span className="pill pill-warning">Your step: {x.acting_as === "delegate" ? "standing in" : "plan approval"}</span>
+                    <span className="pill pill-warning">Your step: {x.acting_as === "delegate" ? "standing in" : x.kind === "revision" ? "plan change" : "plan approval"}</span>
                     <Link className="btn btn-small btn-primary" to={`/app/projects/${x.project}`}>Review</Link>
                   </div>
                 </li>

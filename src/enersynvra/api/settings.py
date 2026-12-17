@@ -286,6 +286,28 @@ def put_export_roles(body: ExportRolesIn, admin: Principal = Depends(require_adm
     return {"roles": keys}
 
 
+# ---- feedback (what testers sent) ---------------------------------------------------------------
+
+@router.get("/feedback")
+def list_feedback(_: Principal = Depends(require_admin), s: Session = Depends(tenant_db)) -> list[dict[str, Any]]:
+    rows = s.execute(text("SELECT id, user_name, user_email, kind, message, page, screen, status, created_at FROM feedback "
+                          "ORDER BY created_at DESC LIMIT 500"))
+    return [{"id": str(r[0]), "by": r[1], "email": r[2], "kind": r[3], "message": r[4], "page": r[5], "screen": r[6],
+             "status": r[7], "at": r[8].isoformat()} for r in rows]
+
+
+class FeedbackStatusIn(BaseModel):
+    status: Literal["new", "seen", "done"]
+
+
+@router.put("/feedback/{fid}")
+def set_feedback_status(fid: UUID, body: FeedbackStatusIn, _: Principal = Depends(require_admin), s: Session = Depends(tenant_db)) -> dict[str, Any]:
+    n = s.execute(text("UPDATE feedback SET status = :s WHERE id = :i RETURNING id"), {"s": body.status, "i": str(fid)}).first()
+    if not n:
+        raise HTTPException(404, "Feedback not found.")
+    return {"id": str(fid), "status": body.status}
+
+
 # ---- custom roles --------------------------------------------------------------------------
 
 class RoleIn(BaseModel):

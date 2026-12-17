@@ -5,6 +5,7 @@ import SurveyChecklist from "./pages/settings/SurveyChecklist";
 import Approvals from "./pages/Approvals";
 import Approvers from "./pages/settings/Approvers";
 import WorkingCalendar from "./pages/settings/WorkingCalendar";
+import FeedbackList from "./pages/settings/FeedbackList";
 import ProjectTemplates from "./pages/settings/ProjectTemplates";
 import ProjectPlan from "./pages/projects/ProjectPlan";
 import { QuoteList } from "./pages/commercial/CommercialPages";
@@ -88,6 +89,7 @@ createRoot(document.getElementById("root")!).render(
             <Route path="settings/checklist" element={<RequireAdmin><SurveyChecklist /></RequireAdmin>} />
             <Route path="settings/approvers" element={<RequireAdmin><Approvers /></RequireAdmin>} />
             <Route path="settings/working-calendar" element={<RequireAdmin><WorkingCalendar /></RequireAdmin>} />
+            <Route path="settings/feedback" element={<RequireAdmin><FeedbackList /></RequireAdmin>} />
             <Route path="settings/project-templates" element={<RequireAdmin><ProjectTemplates /></RequireAdmin>} />
             <Route path="settings/project-templates/:id" element={<RequireAdmin><ProjectTemplates /></RequireAdmin>} />
             <Route path="energy" element={<RequireModule module="energy"><Energy /></RequireModule>} />

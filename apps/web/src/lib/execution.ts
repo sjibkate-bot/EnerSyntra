@@ -33,6 +33,21 @@ export type PlanTask = {
   invoice_number: string | null; ready_to_invoice: boolean; start: string; finish: string; status: TaskStatus; status_label: string;
   pct: number; actual_start: string | null; actual_finish: string | null; note: string | null; late: boolean;
   updated_by: string | null; updated_at: string | null;
+  baseline_start: string | null; baseline_finish: string | null; slip_days: number;
+  delay_reason: DelayReason | null; delay_label: string | null;
+};
+export type DelayReason = "customer" | "approvals" | "material" | "manpower" | "weather" | "design" | "payment" | "other";
+export const DELAY_LABEL: Record<DelayReason, string> = {
+  customer: "Customer or site access", approvals: "DISCOM or government approval", material: "Material delivery",
+  manpower: "Manpower or subcontractor", weather: "Weather", design: "Design change", payment: "Payment held", other: "Other",
+};
+export type Moved = { task: string; start_before: string; finish_before: string; start_after: string; finish_after: string; duration_before: number; duration_after: number };
+export type RevisionPreview = { finish_before: string; finish_after: string; days: number; start_before: string; start_after: string; moved: Moved[] };
+export type Revision = {
+  id: string; number: number; status: "pending" | "approved" | "rejected" | "withdrawn"; status_label: string;
+  reason_code: DelayReason; reason_label: string; reason: string; preview: RevisionPreview;
+  requested_by: string; requested_email: string; requested_at: string; decided_by: string | null; decided_as: string | null;
+  decided_at: string | null; decision_note: string | null;
 };
 export type OffDay = { date: string; reason: string; holiday: boolean };
 export type Plan = {
@@ -41,9 +56,11 @@ export type Plan = {
   plan: null | {
     id: string; status: "draft" | "approved"; template_id: string; template_name: string; template_version: number | null;
     start_date: string; created_by: string; approved_by: string | null; approved_as: string | null; approved_at: string | null;
-    approval_note: string | null; approver: string;
+    approval_note: string | null; approver: string; revision: number;
   };
   can_approve?: boolean;
+  revision?: number; baseline_finish?: string | null; slip_days?: number; revisions?: Revision[];
+  pending_revision?: Revision | null; can_decide_revision?: boolean; can_withdraw_revision?: boolean;
   tasks: PlanTask[]; start: string; finish: string; pct: number; late_count: number; blocked_count: number;
   next_milestone: { task: string; milestone: string; amount: string; date: string } | null; off_days: OffDay[];
 };
