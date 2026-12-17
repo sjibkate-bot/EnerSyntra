@@ -15,6 +15,7 @@ export type User = {
   tenant: string;
   company_line: string;
   is_admin: boolean;
+  can_export?: boolean;
   must_change_password: boolean;
   access: Record<ModuleKey, Level>;
   modules: { key: ModuleKey; label: string; level: Level; level_label: string }[];

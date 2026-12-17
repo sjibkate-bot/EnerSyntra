@@ -1,5 +1,5 @@
 import { Fragment, ReactNode, useState } from "react";
-import { Link, NavLink } from "react-router-dom";
+import { Link, NavLink, useSearchParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { CheckIcon } from "../../components/Brand";
 import { AgeingBars, CashFlowChart, ProjectMarginBars } from "../../components/FinanceCharts";
@@ -17,7 +17,13 @@ export type Modal = { kind: "invoice"; project?: string; milestone?: string; pro
 /** Header, tabs and the two everyday actions, shared by all Finance screens. */
 export function FinanceShell({ title, summary, children }: { title: string; summary: string; children: (open: (m: Modal) => void) => ReactNode }) {
   const canEdit = useCan("finance", "edit");
-  const [modal, setModal] = useState<Modal>(null);
+  // A link with ?doc=<id> (from Business intelligence) opens that document straight away.
+  const [params, setParams] = useSearchParams();
+  const [modal, setModalState] = useState<Modal>(() => (params.get("doc") ? { kind: "doc", id: params.get("doc")! } : null));
+  const setModal = (m: Modal) => {
+    setModalState(m);
+    if (!m && params.get("doc")) { params.delete("doc"); setParams(params, { replace: true }); }
+  };
   const [notice, setNotice] = useState<string | null>(null);
   const done = (msg: string) => { setModal(null); setNotice(msg); };
   return (

@@ -52,3 +52,17 @@ export function useTheme(): [Theme, (t: Theme) => void] {
   };
   return [theme, setTheme];
 }
+
+/** Printing and PDFs always use the light colours, whatever the screen shows. */
+let printing: Theme | null = null;
+export function installPrintTheme() {
+  window.addEventListener("beforeprint", () => {
+    printing = currentThemeApplied();
+    if (printing === "dark") applyTheme("light");
+  });
+  window.addEventListener("afterprint", () => {
+    if (printing === "dark") applyTheme("dark");
+    printing = null;
+  });
+}
+export function printLight() { window.print(); }

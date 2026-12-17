@@ -1,3 +1,4 @@
+import { installPrintTheme } from "./lib/theme";
 import { StrictMode } from "react";
 import Branding from "./pages/settings/Branding";
 import SurveyChecklist from "./pages/settings/SurveyChecklist";
@@ -46,6 +47,7 @@ import OpportunityDetail from "./pages/crm/OpportunityDetail";
 
 const queryClient = new QueryClient({ defaultOptions: { queries: { staleTime: 30_000, retry: 1 } } });
 
+installPrintTheme();
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
     <QueryClientProvider client={queryClient}>
@@ -80,6 +82,7 @@ createRoot(document.getElementById("root")!).render(
             <Route path="engineering/surveys/:id" element={<RequireModule module="engineering"><SurveyDetail /></RequireModule>} />
             <Route path="engineering/designs/:id" element={<RequireModule module="engineering"><DesignDetail /></RequireModule>} />
             <Route path="insights" element={<Insights />} />
+            <Route path="insights/:tab" element={<Insights />} />
             <Route path="approvals" element={<Approvals />} />
             <Route path="settings/branding" element={<RequireAdmin><Branding /></RequireAdmin>} />
             <Route path="settings/checklist" element={<RequireAdmin><SurveyChecklist /></RequireAdmin>} />

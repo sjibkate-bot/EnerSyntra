@@ -1,4 +1,8 @@
+import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { CheckIcon } from "../../components/Brand";
+import { ApiError, api } from "../../lib/api";
 import { RoleDef, accessSummary, useRoles } from "../../lib/settings";
 import { LoadError, Loading } from "../Dashboard";
 import { SettingsHeader } from "./SettingsTabs";
@@ -64,6 +68,54 @@ export default function Roles() {
         <div className="panel-head"><h2 id="builtin-h">Built-in roles</h2><span className="aside">Fixed; duplicate one to start a custom role</span></div>
         {table(builtin, "builtin")}
       </section>
+
+      <ExportRoles roles={q.data.roles.filter((r) => r.active)} />
     </div>
+  );
+}
+
+/** Which roles may export Business intelligence to Excel or PDF. Admin always may. */
+function ExportRoles({ roles }: { roles: RoleDef[] }) {
+  const qc = useQueryClient();
+  const q = useQuery({ queryKey: ["settings", "export-roles"], queryFn: () => api<{ roles: string[] }>("/api/settings/export-roles") });
+  const [picked, setPicked] = useState<string[] | null>(null);
+  const [saved, setSaved] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => { if (q.data && picked === null) setPicked(q.data.roles); }, [q.data, picked]);
+  const save = useMutation({
+    mutationFn: () => api<{ roles: string[] }>("/api/settings/export-roles", { method: "PUT", body: JSON.stringify({ roles: picked }) }),
+    onSuccess: (d) => {
+      qc.setQueryData(["settings", "export-roles"], d);
+      for (const k of [["me"], ["settings", "audit"]]) qc.invalidateQueries({ queryKey: k });
+      setPicked(d.roles); setSaved(true); setError(null);
+    },
+    onError: (e) => setError(e instanceof ApiError ? e.message : "The change could not be saved. Try again."),
+  });
+  if (!picked) return null;
+  const dirty = JSON.stringify([...picked].sort()) !== JSON.stringify([...(q.data?.roles ?? [])].sort());
+  return (
+    <section className="panel" aria-labelledby="export-h" style={{ marginTop: 20 }}>
+      <div className="panel-head"><h2 id="export-h">Export from Business intelligence</h2><span className="aside">Excel and PDF</span></div>
+      <div className="panel-body">
+        <p className="muted" style={{ fontSize: "var(--t-s)", marginBottom: 12 }}>
+          People in these roles see Export to Excel and Save as PDF. An export holds only what they can already see: their modules, with costs hidden where their role hides them.
+        </p>
+        {saved && <div className="notice" role="status"><CheckIcon />Saved. The change applies the next time each person opens a page.</div>}
+        <div className="weekday-picks" role="group" aria-labelledby="export-h">
+          {roles.map((r) => {
+            const on = r.is_admin || picked.includes(r.key);
+            return (
+              <label key={r.key} className={on ? "on" : ""}>
+                <input type="checkbox" checked={on} disabled={r.is_admin}
+                       onChange={() => { setSaved(false); setPicked(on ? picked.filter((k) => k !== r.key) : [...picked, r.key]); }} />
+                {r.label}{r.is_admin && " (always)"}
+              </label>
+            );
+          })}
+        </div>
+        {error && <div className="form-error" role="alert">{error}</div>}
+        <div className="form-actions"><button className="btn btn-primary" disabled={!dirty || save.isPending} onClick={() => save.mutate()}>Save export permissions</button></div>
+      </div>
+    </section>
   );
 }

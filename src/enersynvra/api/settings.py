@@ -248,6 +248,44 @@ def reset_password(user_id: UUID, admin: Principal = Depends(require_admin), s: 
     return {"temporary_password": password}
 
 
+# ---- export from business intelligence ------------------------------------------------------
+# Which roles may download Business intelligence as Excel or PDF. Admin always may. An export holds only
+# what the person can already see on screen, so cost masking and module access still apply.
+
+EXPORT_KEY = "bi.export_roles"
+
+
+def export_roles(s: Session) -> list[str]:
+    keys = tenant_config.get(s, EXPORT_KEY, [])
+    return [k for k in keys if isinstance(k, str)]
+
+
+class ExportRolesIn(BaseModel):
+    roles: list[str] = Field(default_factory=list, max_length=50)
+
+
+@router.get("/export-roles")
+def get_export_roles(_: Principal = Depends(require_admin), s: Session = Depends(tenant_db)) -> dict[str, Any]:
+    return {"roles": export_roles(s)}
+
+
+@router.put("/export-roles")
+def put_export_roles(body: ExportRolesIn, admin: Principal = Depends(require_admin), s: Session = Depends(tenant_db)) -> dict[str, Any]:
+    cat = catalog.catalog(s)
+    unknown = [k for k in body.roles if k not in cat]
+    if unknown:
+        raise HTTPException(422, "One of those roles no longer exists. Reload the page and try again.")
+    keys = sorted({k for k in body.roles if k != "admin"})
+    before = set(export_roles(s))
+    tenant_config.put(s, EXPORT_KEY, keys, admin.email)
+    added = [cat[k].label for k in keys if k not in before]
+    removed = [cat[k].label for k in before if k not in keys and k in cat]
+    if added or removed:
+        parts = ([f"May now export: {', '.join(added)}"] if added else []) + ([f"May no longer export: {', '.join(removed)}"] if removed else [])
+        _audit(s, admin, "roles", "Export from Business intelligence", "; ".join(parts) + ".")
+    return {"roles": keys}
+
+
 # ---- custom roles --------------------------------------------------------------------------
 
 class RoleIn(BaseModel):

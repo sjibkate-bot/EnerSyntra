@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -391,6 +391,17 @@ def add_vendor(body: VendorIn, _: Principal = Depends(EDIT), s: Session = Depend
     except IntegrityError:
         raise HTTPException(409, "A supplier with this name already exists.") from None
     return {"id": str(vid), "name": " ".join(body.name.split()), "category": body.category, "payment_days": body.payment_days}
+
+
+@router.get("/cash/movements")
+def cash_movements(month: str, _: Principal = Depends(VIEW), s: Session = Depends(tenant_db)) -> list[dict[str, Any]]:
+    """The bank entries behind one month of the cash-flow chart (month as YYYY-MM)."""
+    try:
+        start = date.fromisoformat(month + "-01")
+    except ValueError:
+        raise HTTPException(422, "Give the month as YYYY-MM, for example 2026-11.")
+    end = (date(start.year + 1, 1, 1) if start.month == 12 else date(start.year, start.month + 1, 1)) - timedelta(days=1)
+    return reports.cash_movements(s, start, end)
 
 
 @router.get("/cash")

@@ -67,6 +67,9 @@ def _holidays(years: list[int]) -> list[dict[str, Any]]:
 
 def seed_execution(s: Session, today: dt.date | None = None) -> None:
     T = today or dt.date.today()
+    # Business intelligence: Finance and the owner (Viewer) may export; Admin always may.
+    from enersynvra.platform import tenant_config
+    tenant_config.put(s, "bi.export_roles", ["finance", "viewer"], ADMIN)
     plans.save_calendar(s, {"weekly_offs": [6], "second_fourth_saturday": False, "holidays": _holidays([T.year, T.year + 1])},
                         ADMIN, "Sneha Joshi")
     ci = plans.save_template(s, {"name": "C&I rooftop", "description": "Factory or commercial rooftop with net metering",

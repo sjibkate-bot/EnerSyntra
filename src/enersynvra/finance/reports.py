@@ -216,6 +216,24 @@ def cash(s: Session, months: int = 6, today: date | None = None) -> dict[str, An
     }
 
 
+def cash_movements(s: Session, start: date, end: date) -> list[dict[str, Any]]:
+    """Every receipt into and payment out of the company's bank accounts between two dates, newest first."""
+    rows = s.execute(text(
+        "SELECT j.journal_date, j.event_type, j.source_document, l.side, l.amount, d.description, COALESCE(pa.name, v.name), "
+        "d.id, d.project_code, l.account, a.name "
+        "FROM journal_lines l JOIN journals j ON j.journal_id = l.journal_id AND j.company = l.company "
+        "JOIN accounts a ON a.code = l.account AND a.company = l.company "
+        "LEFT JOIN finance_documents d ON d.journal_id = j.journal_id "
+        "LEFT JOIN parties pa ON pa.id = d.party_id LEFT JOIN vendors v ON v.id = d.vendor_id "
+        "WHERE l.company = :c AND l.account = ANY(:a) AND j.journal_date BETWEEN :s AND :e "
+        "ORDER BY j.journal_date DESC, j.journal_id DESC"),
+        {"c": COMPANY, "a": bank_accounts(s), "s": start, "e": end}).all()
+    return [{"date": r[0].isoformat(), "what": MOVEMENT_LABELS.get(r[1], r[1].replace("_", " ").capitalize()),
+             "document": r[2], "document_id": str(r[7]) if r[7] else None, "project": r[8], "counterparty": r[6],
+             "description": r[5], "bank": r[10], "direction": "in" if r[3] == "debit" else "out", "amount": _s(r[4])}
+            for r in rows]
+
+
 def profit_and_loss(s: Session, start: date, end: date) -> dict[str, Any]:
     """Revenue and cost of sales booked in the period, by project, from the ledger."""
     rows = s.execute(text(

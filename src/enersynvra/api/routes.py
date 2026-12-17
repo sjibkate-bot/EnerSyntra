@@ -44,6 +44,7 @@ def user_payload(s: Session, ctx: UserContext) -> dict[str, Any]:
     return {"email": p.email, "name": p.full_name, "role": p.role, "role_label": roles.get(s, p.role).label,
             "tenant": tenant, "company_line": " · ".join(x for x in ("IN01", company.get("state", "Maharashtra")) if x),
             "is_admin": ctx.is_admin, "must_change_password": ctx.must_change_password,
+            "can_export": ctx.is_admin or p.role in tenant_config.get(s, "bi.export_roles", []),
             "access": ctx.levels,
             "modules": [{"key": k, "label": label, "level": ctx.levels[k], "level_label": LEVEL_LABELS[ctx.levels[k]]}
                         for k, label in MODULES]}
