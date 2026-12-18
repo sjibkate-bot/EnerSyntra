@@ -23,7 +23,8 @@ MB = 1024 * 1024
 # What each attachment category accepts, and how large a file may be.
 CATEGORIES: dict[str, dict[str, object]] = {
     "electricity_bill": {"label": "Electricity bill", "types": ("application/pdf", "image/png", "image/jpeg"), "max_bytes": 15 * MB},
-    "site_photo": {"label": "Site photo", "types": ("image/png", "image/jpeg", "image/heic", "image/webp"), "max_bytes": 25 * MB},
+    "site_photo": {"label": "Site photo", "types": ("image/png", "image/jpeg", "image/heic", "image/webp"), "max_bytes": 25 * MB,
+                   "for": ("lead", "opportunity", "survey", "goods_receipt")},
     "site_video": {"label": "Site video", "types": ("video/mp4", "video/quicktime", "video/webm"), "max_bytes": 250 * MB},
     "other": {"label": "Other document", "types": ("application/pdf", "image/png", "image/jpeg"), "max_bytes": 15 * MB},
     # Vendor onboarding documents.

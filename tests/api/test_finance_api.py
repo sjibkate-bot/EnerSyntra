@@ -93,10 +93,10 @@ def test_bills_and_supplier_payments(client):
     assert ledger(client, h, "131000") == wip0 + Decimal("100000") and ledger(client, h, "240200") == tds0 - Decimal("2000")
     r = client.post(f"/api/finance/bills/{bill['id']}/payments", headers=h, json={"amount": "116000", "date": TODAY})
     assert r.json()["status"] == "paid"
-    # Goods bills cannot exceed goods received and not yet billed (none left in the demo data).
+    # Goods bills cannot exceed goods received and not yet billed.
     sury = next(v["id"] for v in setup["vendors"] if v["name"].startswith("Suryadeep"))
     r = client.post("/api/finance/bills", headers=h, json={"vendor_id": sury, "kind": "goods", "description": "Modules",
-                                                           "reference": "X/1", "taxable": "500000", "date": TODAY})
+                                                           "reference": "X/1", "taxable": "500000000", "date": TODAY})
     assert r.status_code == 422 and "received and not yet billed" in r.text
     r = client.post("/api/finance/bills", headers=h, json={"vendor_id": patil, "kind": "service", "description": "No project",
                                                            "reference": "X/2", "taxable": "1000", "date": TODAY})

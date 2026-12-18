@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 from ..platform import access, approval_store
 from ..platform.auth import Principal
 from ..supply import procurement as proc
+from ..supply import stores
 from .deps import UserContext, require_access, require_admin, signed_in, tenant_db, user_context
 
 router = APIRouter(prefix="/api/supply", tags=["supply"])
@@ -181,3 +182,89 @@ def put_policy(body: dict[str, Any], admin: Principal = Depends(require_admin), 
     value = _run(lambda: proc.clean_policy(body))
     summary = proc.describe_policy(value) + f"; GST {value['gst_rate']}% by default"
     return approval_store.apply_or_propose(s, admin, "procurement", value, summary, proc.save_policy)
+
+
+# ---- goods received, stock and issues, three-way match ----------------------------------------------------
+
+def _poster(s: Session, user: Principal) -> Any:
+    from .finance import _poster as finance_poster
+    return finance_poster(s, user)
+
+
+def _can_receive(ctx: UserContext = Depends(user_context), _: Principal = Depends(signed_in)) -> Principal:
+    """Goods are received by Purchase or the site team."""
+    if not (access.allows(ctx.levels, "supply", "edit") or access.allows(ctx.levels, "projects", "edit")):
+        raise HTTPException(403, "Recording goods received needs Edit access to Procurement & supply or to Project execution.")
+    return ctx.principal
+
+
+FIN_EDIT = require_access("finance", "edit")
+
+
+@router.get("/orders/{oid}/receiving")
+def receiving(oid: UUID, user: Principal = Depends(VIEW), s: Session = Depends(tenant_db)) -> dict[str, Any]:
+    return _run(lambda: stores.order_detail(s, oid, user.email))
+
+
+@router.post("/orders/{oid}/receipts", status_code=201)
+def receive(oid: UUID, body: dict[str, Any], user: Principal = Depends(_can_receive), s: Session = Depends(tenant_db)) -> dict[str, Any]:
+    return _run(lambda: stores.record_receipt(s, _poster(s, user), oid, body, user.email))
+
+
+@router.get("/receipts")
+def list_receipts(project: str | None = None, _: Principal = Depends(VIEW), s: Session = Depends(tenant_db)) -> list[dict[str, Any]]:
+    return stores.receipts(s, project=project)
+
+
+@router.get("/receipts/{gid}")
+def get_receipt(gid: UUID, _: Principal = Depends(VIEW), s: Session = Depends(tenant_db)) -> dict[str, Any]:
+    return _run(lambda: stores.receipt(s, gid))
+
+
+@router.get("/stock")
+def stock(_: Principal = Depends(VIEW), s: Session = Depends(tenant_db)) -> dict[str, Any]:
+    return {"store": stores.store_stock(s), "issues": stores.issues(s), "receipts": stores.receipts(s),
+            "projects": [{"code": r.code, "name": r.name} for r in s.execute(text("SELECT code, name FROM projects WHERE stage <> 'handed_over' ORDER BY code"))]}
+
+
+@router.get("/projects/{code}/site")
+def site(code: str, _: Principal = Depends(_can_see_project), s: Session = Depends(tenant_db)) -> dict[str, Any]:
+    return {"at_site": stores.at_site(s, code), "receipts": stores.receipts(s, project=code), "issues": stores.issues(s, project=code)}
+
+
+@router.post("/issues", status_code=201)
+def issue(body: dict[str, Any], user: Principal = Depends(EDIT), s: Session = Depends(tenant_db)) -> dict[str, Any]:
+    return _run(lambda: stores.issue(s, _poster(s, user), body, user.email))
+
+
+@router.post("/orders/{oid}/bills/check")
+def check_bill(oid: UUID, body: dict[str, Any], _: Principal = Depends(FIN_EDIT), s: Session = Depends(tenant_db)) -> dict[str, Any]:
+    return _run(lambda: stores.check_bill(s, oid, body))
+
+
+@router.post("/orders/{oid}/bills", status_code=201)
+def match_bill(oid: UUID, body: dict[str, Any], user: Principal = Depends(FIN_EDIT), s: Session = Depends(tenant_db)) -> dict[str, Any]:
+    return _run(lambda: stores.match_bill(s, _poster(s, user), oid, body, user.email))
+
+
+@router.get("/bills")
+def list_bills(status: str | None = None, user: Principal = Depends(VIEW), s: Session = Depends(tenant_db)) -> dict[str, Any]:
+    acting, who = stores._releaser(s, user.email)
+    return {"bills": stores.matches(s, user.email, status=status), "releaser": who, "can_release": bool(acting)}
+
+
+class NoteIn(BaseModel):
+    note: str = Field(default="", max_length=500)
+
+
+@router.post("/bills/{mid}/release")
+def release_bill(mid: UUID, body: NoteIn, user: Principal = Depends(VIEW), s: Session = Depends(tenant_db)) -> dict[str, Any]:
+    return _run(lambda: stores.release(s, _poster(s, user), mid, user.email, body.note))
+
+
+@router.post("/bills/{mid}/cancel")
+def cancel_bill(mid: UUID, body: NoteIn, user: Principal = Depends(signed_in), ctx: UserContext = Depends(user_context),
+                s: Session = Depends(tenant_db)) -> dict[str, Any]:
+    if not (access.allows(ctx.levels, "supply", "edit") or access.allows(ctx.levels, "finance", "edit")):
+        raise HTTPException(403, "Cancelling a held bill needs Edit access to Procurement & supply or Finance.")
+    return _run(lambda: stores.cancel(s, mid, user.email, body.note))

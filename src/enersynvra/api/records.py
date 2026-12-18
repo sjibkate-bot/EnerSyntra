@@ -24,10 +24,11 @@ from ..platform.access import MODULE_LABELS, allows
 from .deps import UserContext, require_access, signed_in, tenant_db, user_context
 
 router = APIRouter(prefix="/api", tags=["records"])
-Entity = Literal["lead", "opportunity", "survey", "vendor"]
+Entity = Literal["lead", "opportunity", "survey", "vendor", "goods_receipt"]
 # Which module's access governs a record's comments and files.
-ENTITY_MODULE = {"lead": "acquisition", "opportunity": "acquisition", "survey": "engineering", "vendor": "supply"}
-ENTITY_TABLE = {"lead": "leads", "opportunity": "opportunities", "survey": "site_surveys", "vendor": "vendors"}
+ENTITY_MODULE = {"lead": "acquisition", "opportunity": "acquisition", "survey": "engineering", "vendor": "supply", "goods_receipt": "supply"}
+ENTITY_TABLE = {"lead": "leads", "opportunity": "opportunities", "survey": "site_surveys", "vendor": "vendors",
+                "goods_receipt": "goods_receipts"}
 
 
 def _check(ctx: UserContext, entity: str, minimum: str) -> Principal:
@@ -55,7 +56,7 @@ CONTACT_CHANNELS = {"call": "Phone call", "visit": "Site visit", "meeting": "Mee
 def _require_entity(s: Session, entity: str, entity_id: UUID) -> None:
     table = ENTITY_TABLE[entity]
     if not s.execute(text(f"SELECT 1 FROM {table} WHERE id = :i"), {"i": entity_id}).first():  # RLS hides other tenants
-        raise HTTPException(404, {"lead": "Lead", "opportunity": "Opportunity", "survey": "Site survey", "vendor": "Vendor"}[entity] + " not found.")
+        raise HTTPException(404, {"lead": "Lead", "opportunity": "Opportunity", "survey": "Site survey", "vendor": "Vendor", "goods_receipt": "Goods receipt"}[entity] + " not found.")
 
 
 def _sources(s: Session, entity: str, entity_id: UUID) -> list[tuple[str, UUID]]:
@@ -118,7 +119,7 @@ def _attachment_json(r: Any, from_lead: bool) -> dict[str, Any]:
 @router.get("/files/categories")
 def categories(_: Principal = Depends(signed_in)) -> list[dict[str, Any]]:
     return [{"key": k, "label": v["label"], "types": list(v["types"]), "max_mb": int(v["max_bytes"]) // files.MB,  # type: ignore[call-overload]
-             "for": list(v.get("for", files.RECORD_ENTITIES)) if k != "other" else [*files.RECORD_ENTITIES, "vendor"]}  # type: ignore[call-overload]
+             "for": list(v.get("for", files.RECORD_ENTITIES)) if k != "other" else [*files.RECORD_ENTITIES, "vendor", "goods_receipt"]}  # type: ignore[call-overload]
             for k, v in files.CATEGORIES.items()]
 
 

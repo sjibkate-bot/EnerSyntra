@@ -1,0 +1,474 @@
+"""Goods received, stock and issues to site, and the three-way match of supplier bills.
+
+- Goods are received against an approved purchase order, at the project site or at the store. What is accepted counts;
+  what is rejected stays to be delivered. Never more than was ordered. Inverters and batteries are received with their
+  serial numbers; modules may be.
+- A receipt posts to the books through the existing rules: stock up, goods received not billed up. Goods received at
+  site are issued to the project in the same step, so they become project cost straight away.
+- The store holds what was delivered there, at average cost. Issuing to a project moves it to project cost.
+- A supplier's bill is matched against the order and the goods accepted: quantity no more than accepted and not yet
+  billed, rate no more than the order rate, the same GST rate, and lines that add up to the bill. A matched bill is
+  recorded in Finance at once. A bill that does not match is held; the Finance head can release it with a note, or
+  Purchase cancels it and asks the supplier for a corrected invoice.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+import re
+from decimal import ROUND_HALF_UP, Decimal
+from typing import Any
+
+from sqlalchemy import text
+from sqlalchemy.orm import Session
+
+from ..finance import documents as docs
+from ..platform import approval_store
+from ..platform import approvals as ap
+from ..platform.numbering import next_number
+from .procurement import CATEGORIES, ProcError, _money, _names, _num, _qty
+
+SERIAL_REQUIRED = {"inverter", "battery"}
+SERIAL_ALLOWED = {"inverter", "battery", "module"}
+STORE = "STORE"
+CENT = Decimal("0.01")
+MATCH_LABELS = {"matched": "Matched, sent to Finance", "held": "Held: does not match", "released": "Released by the Finance head",
+                "cancelled": "Cancelled"}
+
+
+def _today() -> dt.date:
+    return dt.date.today()
+
+
+def _date(v: Any, what: str) -> dt.date:
+    try:
+        d = dt.date.fromisoformat(str(v))
+    except ValueError:
+        raise ProcError(f"{what}: choose a date.") from None
+    if d > _today():
+        raise ProcError(f"{what} cannot be in the future.")
+    return d
+
+
+def _order(s: Session, oid: Any) -> Any:
+    r = s.execute(text("SELECT o.*, v.name AS vendor_name FROM purchase_orders o JOIN vendors v ON v.id = o.vendor_id WHERE o.id = :i"),
+                  {"i": oid}).first()
+    if not r:
+        raise ProcError("Purchase order not found.", 404)
+    return r
+
+
+def _item_class(category: str) -> str:
+    return "SOLAR_PANEL" if category == "module" else "OTHER"
+
+
+def _post(poster: docs.Poster, key: str, event: str, on: dt.date, number: str, amount_key: str,
+          by_class: dict[str, Decimal], attrs: dict[str, str], dims: dict[str, str]) -> str | None:
+    """One journal per item class (panels have their own stock account)."""
+    ids = []
+    for cls, value in sorted(by_class.items()):
+        if value <= 0:
+            continue
+        try:
+            ids.append(poster.post(f"{key}-{cls}", event, on, number, {amount_key: value}, {**attrs, "item_class": cls}, dims))
+        except docs.FinanceError as e:
+            raise ProcError(e.message) from None
+    return ",".join(ids) or None
+
+
+# ---- what is still to receive and to bill on an order --------------------------------------------------
+
+def order_progress(s: Session, oid: Any) -> dict[str, dict[str, Decimal]]:
+    """Per order line (material id): ordered, accepted, rejected, billed (on matches not cancelled)."""
+    r = _order(s, oid)
+    out = {x["material_id"]: {"ordered": Decimal(x["qty"]), "accepted": Decimal(0), "rejected": Decimal(0), "billed": Decimal(0)}
+           for x in r.lines}
+    for g in s.execute(text("SELECT lines FROM goods_receipts WHERE order_id = :i"), {"i": oid}):
+        for x in g.lines:
+            if x["material_id"] in out:
+                out[x["material_id"]]["accepted"] += Decimal(x["accepted"])
+                out[x["material_id"]]["rejected"] += Decimal(x["rejected"])
+    for m in s.execute(text("SELECT lines FROM bill_matches WHERE order_id = :i AND status <> 'cancelled'"), {"i": oid}):
+        for x in m.lines:
+            if x["material_id"] in out:
+                out[x["material_id"]]["billed"] += Decimal(x["qty"])
+    return out
+
+
+def receipt_status(progress: dict[str, dict[str, Decimal]]) -> str:
+    acc = sum((p["accepted"] for p in progress.values()), Decimal(0))
+    if acc == 0:
+        return "none"
+    return "full" if all(p["accepted"] >= p["ordered"] for p in progress.values()) else "partial"
+
+
+def _serials(raw: Any) -> list[str]:
+    if isinstance(raw, str):
+        raw = re.split(r"[\s,;]+", raw)
+    out: list[str] = []
+    for x in raw or []:
+        x = str(x).strip().upper()
+        if x:
+            out.append(x[:40])
+    return out
+
+
+# ---- goods received ---------------------------------------------------------------------------------------
+
+def record_receipt(s: Session, poster: docs.Poster, oid: Any, body: dict[str, Any], email: str) -> dict[str, Any]:
+    o = _order(s, oid)
+    if o.status != "approved":
+        raise ProcError("Goods are received only against an approved purchase order.", 409)
+    on = _date(body.get("received_on") or _today().isoformat(), "Date received")
+    if o.approved_at and on < o.approved_at.date():
+        raise ProcError("The goods cannot be received before the order was approved.")
+    location = body.get("location") or o.deliver_to
+    if location not in ("site", "store"):
+        raise ProcError("Received at the site or the store.")
+    challan = " ".join(str(body.get("challan_no") or "").split())[:40]
+    if not challan:
+        raise ProcError("Enter the delivery challan number, so the receipt can be traced to the vendor's paperwork.")
+    progress = order_progress(s, oid)
+    by_line = {x["material_id"]: x for x in o.lines}
+    lines, seen_serials = [], set()
+    for i, raw in enumerate(body.get("lines") or [], 1):
+        x = by_line.get(str(raw.get("material_id") or ""))
+        if not x:
+            raise ProcError(f"Line {i} is not on {o.number}.")
+        received = _num(raw.get("received") if raw.get("received") not in (None, "") else 0, f"{x['name']}: received", allow_zero=True)
+        if received == 0:
+            continue
+        rejected = _num(raw.get("rejected") or 0, f"{x['name']}: rejected", allow_zero=True)
+        if rejected > received:
+            raise ProcError(f"{x['name']}: rejected cannot be more than received.")
+        accepted = received - rejected
+        p = progress[x["material_id"]]
+        left = p["ordered"] - p["accepted"]
+        if accepted > left:
+            raise ProcError(f"{x['name']}: only {_qty(left)} {x['unit']} is still to be received on {o.number}. "
+                            "Anything more needs another order.")
+        reason = " ".join(str(raw.get("reject_reason") or "").split())[:200]
+        if rejected > 0 and len(reason) < 3:
+            raise ProcError(f"{x['name']}: say why {_qty(rejected)} {x['unit']} was rejected (damaged, wrong make, short…).")
+        serials = _serials(raw.get("serials"))
+        if serials and x["category"] not in SERIAL_ALLOWED:
+            serials = []
+        if x["category"] in SERIAL_REQUIRED and accepted > 0 and not serials:
+            raise ProcError(f"{x['name']}: enter the serial number of each one accepted.")
+        if serials and Decimal(len(serials)) != accepted:
+            raise ProcError(f"{x['name']}: {len(serials)} serial numbers for {_qty(accepted)} accepted. Enter one for each.")
+        dup = {sn for sn in serials if sn in seen_serials} | {sn for sn in serials if serials.count(sn) > 1}
+        if dup:
+            raise ProcError(f"{x['name']}: serial number {sorted(dup)[0]} is entered twice.")
+        seen_serials.update(serials)
+        if serials:
+            hit = s.execute(text("SELECT ref_number, sn FROM stock_moves, jsonb_array_elements_text(serials) sn "
+                                 "WHERE kind = 'receipt' AND sn = ANY(:sns) LIMIT 1"), {"sns": serials}).first()
+            if hit:
+                raise ProcError(f"Serial number {hit.sn} was already received on {hit.ref_number}.")
+        lines.append({"material_id": x["material_id"], "item_code": x["item_code"], "name": x["name"], "category": x["category"],
+                      "unit": x["unit"], "rate": x["rate"], "received": _qty(received), "accepted": _qty(accepted),
+                      "rejected": _qty(rejected), "reject_reason": reason if rejected else "", "serials": serials})
+    if not lines:
+        raise ProcError("Enter what was received on at least one line.")
+    value = sum((Decimal(x["accepted"]) * Decimal(x["rate"]) for x in lines), Decimal(0)).quantize(CENT, ROUND_HALF_UP)
+    number = next_number(s, "GRN")
+    gid: Any = s.execute(text("SELECT gen_random_uuid()")).scalar_one()
+    by_class: dict[str, Decimal] = {}
+    for x in lines:
+        by_class[_item_class(x["category"])] = by_class.get(_item_class(x["category"]), Decimal(0)) + \
+            (Decimal(x["accepted"]) * Decimal(x["rate"])).quantize(CENT, ROUND_HALF_UP)
+    warehouse = STORE if location == "store" else f"SITE-{o.project_code}"
+    dims = {"project": o.project_code, "warehouse": warehouse}
+    jid = _post(poster, f"GRN-{gid}", "GRN_POSTED", on, number, "value", by_class, {"document_type": "PO"}, dims)
+    # Delivered to site: in use on the project from today, so it is issued to the project in the same step.
+    iid = _post(poster, f"GRN-{gid}-SITE", "MATERIAL_ISSUED", on, number, "cost", by_class, {}, dims) if location == "site" else None
+    s.execute(text(
+        "INSERT INTO goods_receipts (id, tenant_id, number, order_id, project_code, vendor_id, location, received_on, challan_no, vehicle_no, "
+        "lines, value, note, journal_id, issue_journal_id, created_by) VALUES (:id, current_setting('app.tenant_id')::uuid, :n, :o, :c, :v, "
+        ":loc, :on, :ch, :veh, CAST(:l AS jsonb), :val, :nt, :j, :ij, :e)"),
+        {"id": gid, "n": number, "o": o.id, "c": o.project_code, "v": o.vendor_id, "loc": location, "on": on, "ch": challan,
+         "veh": " ".join(str(body.get("vehicle_no") or "").split())[:20], "l": json.dumps(lines), "val": value,
+         "nt": " ".join(str(body.get("note") or "").split())[:1000], "j": jid, "ij": iid, "e": email})
+    for x in lines:
+        if Decimal(x["accepted"]) == 0:
+            continue
+        _move(s, STORE if location == "store" else o.project_code, x, Decimal(x["accepted"]),
+              (Decimal(x["accepted"]) * Decimal(x["rate"])).quantize(CENT, ROUND_HALF_UP), "receipt", "goods_receipt", gid, number,
+              o.project_code, x["serials"], email)
+    return receipt(s, gid)
+
+
+def _move(s: Session, location: str, x: dict[str, Any], qty: Decimal, value: Decimal, kind: str, ref_type: str, ref_id: Any,
+          ref_number: str, for_project: str | None, serials: list[str], email: str) -> None:
+    s.execute(text(
+        "INSERT INTO stock_moves (tenant_id, location, item_code, name, category, unit, qty, value, kind, ref_type, ref_id, ref_number, "
+        "for_project, serials, created_by) VALUES (current_setting('app.tenant_id')::uuid, :loc, :ic, :n, :cat, :u, :q, :v, :k, :rt, :ri, "
+        ":rn, :fp, CAST(:sn AS jsonb), :e)"),
+        {"loc": location, "ic": x.get("item_code"), "n": x["name"], "cat": x["category"], "u": x["unit"], "q": qty, "v": value, "k": kind,
+         "rt": ref_type, "ri": ref_id, "rn": ref_number, "fp": for_project, "sn": json.dumps(serials), "e": email})
+
+
+def _receipt_row(r: Any, names: dict[str, str]) -> dict[str, Any]:
+    return {"id": str(r.id), "number": r.number, "order_id": str(r.order_id), "order_number": getattr(r, "order_number", None),
+            "project": r.project_code, "vendor": getattr(r, "vendor_name", None), "location": r.location,
+            "received_on": r.received_on.isoformat(), "challan_no": r.challan_no, "vehicle_no": r.vehicle_no,
+            "lines": [{**x, "category_label": CATEGORIES.get(x["category"], x["category"])} for x in r.lines],
+            "value": _money(r.value), "note": r.note, "posted": bool(r.journal_id),
+            "rejected": any(Decimal(x["rejected"]) > 0 for x in r.lines),
+            "created_by": names.get(r.created_by, r.created_by), "created_at": r.created_at.isoformat()}
+
+
+def receipt(s: Session, gid: Any) -> dict[str, Any]:
+    r = s.execute(text("SELECT g.*, o.number AS order_number, v.name AS vendor_name FROM goods_receipts g "
+                       "JOIN purchase_orders o ON o.id = g.order_id JOIN vendors v ON v.id = g.vendor_id WHERE g.id = :i"), {"i": gid}).first()
+    if not r:
+        raise ProcError("Goods receipt not found.", 404)
+    return _receipt_row(r, _names(s))
+
+
+def receipts(s: Session, order_id: Any = None, project: str | None = None) -> list[dict[str, Any]]:
+    names = _names(s)
+    rows = s.execute(text(
+        "SELECT g.*, o.number AS order_number, v.name AS vendor_name FROM goods_receipts g JOIN purchase_orders o ON o.id = g.order_id "
+        "JOIN vendors v ON v.id = g.vendor_id WHERE (CAST(:o AS uuid) IS NULL OR g.order_id = CAST(:o AS uuid)) "
+        "AND (CAST(:p AS text) IS NULL OR g.project_code = :p) ORDER BY g.received_on DESC, g.number DESC"),
+        {"o": str(order_id) if order_id else None, "p": project}).all()
+    return [_receipt_row(r, names) for r in rows]
+
+
+# ---- stock and issues ---------------------------------------------------------------------------------------
+
+def store_stock(s: Session) -> list[dict[str, Any]]:
+    rows = s.execute(text(
+        "SELECT item_code, name, category, unit, sum(qty) AS qty, sum(value) AS value, "
+        "string_agg(DISTINCT for_project, ', ') FILTER (WHERE kind = 'receipt') AS bought_for "
+        "FROM stock_moves WHERE location = 'STORE' GROUP BY item_code, name, category, unit HAVING sum(qty) > 0 ORDER BY category, name"))
+    return [{"item_code": r.item_code, "name": r.name, "category": r.category, "category_label": CATEGORIES.get(r.category, r.category),
+             "unit": r.unit, "qty": _qty(r.qty), "value": _money(r.value), "rate": _money(r.value / r.qty), "bought_for": r.bought_for or ""}
+            for r in rows]
+
+
+def at_site(s: Session, project: str) -> list[dict[str, Any]]:
+    rows = s.execute(text(
+        "SELECT item_code, name, category, unit, sum(qty) AS qty, sum(value) AS value, "
+        "sum(qty) FILTER (WHERE kind = 'receipt') AS delivered, sum(qty) FILTER (WHERE kind = 'issue_in') AS issued "
+        "FROM stock_moves WHERE location = :p GROUP BY item_code, name, category, unit ORDER BY category, name"), {"p": project})
+    return [{"item_code": r.item_code, "name": r.name, "category_label": CATEGORIES.get(r.category, r.category), "unit": r.unit,
+             "qty": _qty(r.qty), "value": _money(r.value), "delivered": _qty(Decimal(r.delivered or 0)), "issued": _qty(Decimal(r.issued or 0))} for r in rows]
+
+
+def issue(s: Session, poster: docs.Poster, body: dict[str, Any], email: str) -> dict[str, Any]:
+    code = str(body.get("project") or "")
+    p = s.execute(text("SELECT code, stage FROM projects WHERE code = :c"), {"c": code}).first()
+    if not p:
+        raise ProcError("Choose the project the material is going to.")
+    if p.stage == "handed_over":
+        raise ProcError("This project is handed over: issue material to an open project.")
+    on = _date(body.get("issued_on") or _today().isoformat(), "Date issued")
+    stock = {x["item_code"]: x for x in store_stock(s)}
+    lines = []
+    for i, raw in enumerate(body.get("lines") or [], 1):
+        st = stock.get(str(raw.get("item_code") or ""))
+        if not st:
+            raise ProcError(f"Line {i}: choose an item that is in the store.")
+        qty = _num(raw.get("qty"), f"{st['name']}: quantity")
+        if qty > Decimal(st["qty"]):
+            raise ProcError(f"{st['name']}: only {st['qty']} {st['unit']} is in the store.")
+        rate = Decimal(st["rate"])
+        value = (qty * rate).quantize(CENT, ROUND_HALF_UP) if qty < Decimal(st["qty"]) else Decimal(st["value"])
+        lines.append({"item_code": st["item_code"], "name": st["name"], "category": st["category"], "unit": st["unit"],
+                      "qty": _qty(qty), "rate": _money(rate), "value": _money(value)})
+    if not lines:
+        raise ProcError("Add at least one item to issue.")
+    total = sum((Decimal(x["value"]) for x in lines), Decimal(0))
+    number = next_number(s, "ISS")
+    iid: Any = s.execute(text("SELECT gen_random_uuid()")).scalar_one()
+    by_class: dict[str, Decimal] = {}
+    for x in lines:
+        by_class[_item_class(x["category"])] = by_class.get(_item_class(x["category"]), Decimal(0)) + Decimal(x["value"])
+    jid = _post(poster, f"ISS-{iid}", "MATERIAL_ISSUED", on, number, "cost", by_class, {}, {"project": code, "warehouse": STORE})
+    s.execute(text("INSERT INTO material_issues (id, tenant_id, number, project_code, issued_on, lines, value, note, journal_id, created_by) "
+                   "VALUES (:id, current_setting('app.tenant_id')::uuid, :n, :c, :on, CAST(:l AS jsonb), :v, :nt, :j, :e)"),
+              {"id": iid, "n": number, "c": code, "on": on, "l": json.dumps(lines), "v": total,
+               "nt": " ".join(str(body.get("note") or "").split())[:500], "j": jid, "e": email})
+    for x in lines:
+        _move(s, STORE, x, -Decimal(x["qty"]), -Decimal(x["value"]), "issue_out", "issue", iid, number, code, [], email)
+        _move(s, code, x, Decimal(x["qty"]), Decimal(x["value"]), "issue_in", "issue", iid, number, code, [], email)
+    return {"number": number, "project": code, "value": _money(total), "lines": lines}
+
+
+def issues(s: Session, project: str | None = None) -> list[dict[str, Any]]:
+    names = _names(s)
+    rows = s.execute(text("SELECT * FROM material_issues WHERE (CAST(:p AS text) IS NULL OR project_code = :p) ORDER BY issued_on DESC, number DESC"),
+                     {"p": project})
+    return [{"id": str(r.id), "number": r.number, "project": r.project_code, "issued_on": r.issued_on.isoformat(), "lines": r.lines,
+             "value": _money(r.value), "note": r.note, "created_by": names.get(r.created_by, r.created_by)} for r in rows]
+
+
+# ---- three-way match ------------------------------------------------------------------------------------------
+
+def _releaser(s: Session, email: str) -> tuple[str | None, str]:
+    holders = approval_store.holders(s)
+    duty = "finance_head" if "finance_head" in holders else "ceo"
+    return ap.acting_as(duty, holders, email, _today()), ap.DUTIES[duty]
+
+
+def check_bill(s: Session, oid: Any, body: dict[str, Any]) -> dict[str, Any]:
+    """The bill's lines against the order and the goods accepted, with every difference in plain words."""
+    o = _order(s, oid)
+    progress = order_progress(s, oid)
+    by_line = {x["material_id"]: x for x in o.lines}
+    gst_rate = _num(body.get("gst_rate", o.gst_rate), "GST rate on the bill", allow_zero=True)
+    stated = _num(body.get("taxable"), "The bill's total before GST")
+    lines, problems = [], []
+    for raw in body.get("lines") or []:
+        x = by_line.get(str(raw.get("material_id") or ""))
+        if not x:
+            raise ProcError("A bill line is not on this order.")
+        qty = _num(raw.get("qty") if raw.get("qty") not in (None, "") else 0, f"{x['name']}: quantity billed", allow_zero=True)
+        if qty == 0:
+            continue
+        rate = _num(raw.get("rate"), f"{x['name']}: rate billed", allow_zero=True)
+        p = progress[x["material_id"]]
+        receivable = max(p["accepted"] - p["billed"], Decimal(0))
+        line_problems = []
+        if qty > receivable:
+            line_problems.append(f"{x['name']}: billed {_qty(qty)} {x['unit']}, but only {_qty(receivable)} accepted and not yet billed")
+        if rate > Decimal(x["rate"]) + Decimal("0.005"):
+            line_problems.append(f"{x['name']}: rate ₹{_money(rate)} is above the order rate ₹{x['rate']}")
+        problems += line_problems
+        lines.append({"material_id": x["material_id"], "name": x["name"], "unit": x["unit"], "qty": _qty(qty), "rate": _money(rate),
+                      "order_rate": x["rate"], "receivable": _qty(receivable), "amount": _money(qty * rate), "problems": line_problems})
+    if not lines:
+        raise ProcError("Enter the quantity billed on at least one line.")
+    total = sum((Decimal(x["qty"]) * Decimal(x["rate"]) for x in lines), Decimal(0)).quantize(CENT, ROUND_HALF_UP)
+    if abs(total - stated) > Decimal("1"):
+        problems.append(f"The bill's total before GST (₹{_money(stated)}) does not add up to its lines (₹{_money(total)})")
+    if gst_rate != o.gst_rate:
+        problems.append(f"GST on the bill is {gst_rate.normalize():f}%, on the order {o.gst_rate.normalize():f}%")
+    return {"lines": lines, "taxable": _money(stated), "gst_rate": f"{gst_rate.normalize():f}",
+            "gst": _money((stated * gst_rate / 100).quantize(CENT, ROUND_HALF_UP)), "problems": problems, "matches": not problems}
+
+
+def _post_bill(s: Session, poster: docs.Poster, o: Any, ref: str, on: dt.date, taxable: Decimal, gst_rate: Decimal) -> Any:
+    try:
+        return docs.record_bill(s, poster, vendor_id=o.vendor_id, kind="goods", project=o.project_code,
+                                description=f"{o.number}: goods as received", taxable=taxable, gst_rate=gst_rate, tds=None, on=on,
+                                due=on + dt.timedelta(days=int(o.payment_days if o.payment_days is not None else 30)), reference=ref)
+    except docs.FinanceError as e:
+        raise ProcError(e.message) from None
+
+
+def match_bill(s: Session, poster: docs.Poster, oid: Any, body: dict[str, Any], email: str) -> dict[str, Any]:
+    o = _order(s, oid)
+    if o.status != "approved":
+        raise ProcError("Bills are matched against an approved purchase order.", 409)
+    ref = " ".join(str(body.get("reference") or "").split())[:40]
+    if not ref:
+        raise ProcError("Enter the supplier's invoice number.")
+    if s.execute(text("SELECT 1 FROM bill_matches WHERE vendor_id = :v AND lower(reference) = lower(:r) AND status <> 'cancelled'"),
+                 {"v": o.vendor_id, "r": ref}).first():
+        raise ProcError(f"Invoice {ref} from {o.vendor_name} has already been entered.", 409)
+    on = _date(body.get("bill_date"), "Invoice date")
+    chk = check_bill(s, oid, body)
+    status = "matched" if chk["matches"] else "held"
+    bill_id = _post_bill(s, poster, o, ref, on, Decimal(chk["taxable"]), Decimal(chk["gst_rate"])) if status == "matched" else None
+    mid: Any = s.execute(text(
+        "INSERT INTO bill_matches (tenant_id, order_id, vendor_id, reference, bill_date, lines, gst_rate, taxable, gst, problems, status, "
+        "bill_id, created_by) VALUES (current_setting('app.tenant_id')::uuid, :o, :v, :r, :d, CAST(:l AS jsonb), :gr, :t, :g, "
+        "CAST(:p AS jsonb), :st, :b, :e) RETURNING id"),
+        {"o": o.id, "v": o.vendor_id, "r": ref, "d": on, "l": json.dumps(chk["lines"]), "gr": Decimal(chk["gst_rate"]),
+         "t": Decimal(chk["taxable"]), "g": Decimal(chk["gst"]), "p": json.dumps(chk["problems"]), "st": status, "b": bill_id,
+         "e": email}).scalar_one()
+    return match(s, mid, email)
+
+
+def _held(s: Session, mid: Any) -> Any:
+    m = s.execute(text("SELECT * FROM bill_matches WHERE id = :i"), {"i": mid}).first()
+    if not m:
+        raise ProcError("Bill not found.", 404)
+    if m.status != "held":
+        raise ProcError("Only a held bill can be released or cancelled.", 409)
+    return m
+
+
+def release(s: Session, poster: docs.Poster, mid: Any, email: str, note: str) -> dict[str, Any]:
+    m = _held(s, mid)
+    acting, who = _releaser(s, email)
+    if not acting:
+        raise ProcError(f"A held bill is released by the {who}.", 403)
+    if m.created_by == email:
+        raise ProcError("You entered this bill, so someone else must release it.", 403)
+    if len(note.strip()) < 5:
+        raise ProcError("Say why the bill can be paid although it does not match, for the record.")
+    o = _order(s, m.order_id)
+    bill_id = _post_bill(s, poster, o, m.reference, m.bill_date, m.taxable, m.gst_rate)
+    s.execute(text("UPDATE bill_matches SET status = 'released', bill_id = :b, decided_by = :e, decided_as = :a, decided_at = now(), "
+                   "decision_note = :n WHERE id = :i"), {"b": bill_id, "e": email, "a": acting, "n": note.strip()[:500], "i": mid})
+    return match(s, mid, email)
+
+
+def cancel(s: Session, mid: Any, email: str, note: str) -> dict[str, Any]:
+    _held(s, mid)
+    if len(note.strip()) < 5:
+        raise ProcError("Say why, for example that the supplier will send a corrected invoice.")
+    s.execute(text("UPDATE bill_matches SET status = 'cancelled', decided_by = :e, decided_at = now(), decision_note = :n WHERE id = :i"),
+              {"e": email, "n": note.strip()[:500], "i": mid})
+    return match(s, mid, email)
+
+
+def _match_row(r: Any, names: dict[str, str], viewer: str, can_release: bool) -> dict[str, Any]:
+    return {"id": str(r.id), "order_id": str(r.order_id), "order_number": getattr(r, "order_number", None),
+            "project": getattr(r, "project_code", None), "vendor": getattr(r, "vendor_name", None), "reference": r.reference,
+            "bill_date": r.bill_date.isoformat(), "lines": r.lines, "gst_rate": f"{r.gst_rate.normalize():f}", "taxable": _money(r.taxable),
+            "gst": _money(r.gst), "total": _money(r.taxable + r.gst), "problems": r.problems, "status": r.status,
+            "status_label": MATCH_LABELS[r.status], "bill_number": getattr(r, "bill_number", None),
+            "created_by": names.get(r.created_by, r.created_by), "created_email": r.created_by, "created_at": r.created_at.isoformat(),
+            "decided_by": names.get(r.decided_by or "", r.decided_by), "decided_as": r.decided_as, "decision_note": r.decision_note,
+            "can_release": r.status == "held" and can_release and r.created_by != viewer}
+
+
+_MATCH_SQL = ("SELECT m.*, o.number AS order_number, o.project_code, v.name AS vendor_name, f.number AS bill_number FROM bill_matches m "
+              "JOIN purchase_orders o ON o.id = m.order_id JOIN vendors v ON v.id = m.vendor_id "
+              "LEFT JOIN finance_documents f ON f.id = m.bill_id ")
+
+
+def match(s: Session, mid: Any, viewer: str) -> dict[str, Any]:
+    r = s.execute(text(_MATCH_SQL + "WHERE m.id = :i"), {"i": mid}).first()
+    if not r:
+        raise ProcError("Bill not found.", 404)
+    return _match_row(r, _names(s), viewer, bool(_releaser(s, viewer)[0]))
+
+
+def matches(s: Session, viewer: str, order_id: Any = None, status: str | None = None) -> list[dict[str, Any]]:
+    names = _names(s)
+    can = bool(_releaser(s, viewer)[0])
+    rows = s.execute(text(_MATCH_SQL + "WHERE (CAST(:o AS uuid) IS NULL OR m.order_id = CAST(:o AS uuid)) "
+                          "AND (CAST(:st AS text) IS NULL OR m.status = :st) ORDER BY m.created_at DESC"),
+                     {"o": str(order_id) if order_id else None, "st": status})
+    return [_match_row(r, names, viewer, can) for r in rows]
+
+
+def order_detail(s: Session, oid: Any, viewer: str) -> dict[str, Any]:
+    """Receiving and billing on one order, line by line."""
+    o = _order(s, oid)
+    progress = order_progress(s, oid)
+    lines = []
+    for x in o.lines:
+        p = progress[x["material_id"]]
+        lines.append({"material_id": x["material_id"], "name": x["name"], "unit": x["unit"], "category": x["category"],
+                      "serials_required": x["category"] in SERIAL_REQUIRED, "serials_allowed": x["category"] in SERIAL_ALLOWED,
+                      "rate": x["rate"], "ordered": _qty(p["ordered"]), "accepted": _qty(p["accepted"]), "rejected": _qty(p["rejected"]),
+                      "to_receive": _qty(max(p["ordered"] - p["accepted"], Decimal(0))), "billed": _qty(p["billed"]),
+                      "to_bill": _qty(max(p["accepted"] - p["billed"], Decimal(0)))})
+    acting, who = _releaser(s, viewer)
+    return {"status": receipt_status(progress), "lines": lines, "receipts": receipts(s, order_id=oid),
+            "bills": matches(s, viewer, order_id=oid), "releaser": who, "can_release": bool(acting)}
+
+
+def waiting_for(s: Session, email: str) -> list[dict[str, Any]]:
+    if not _releaser(s, email)[0]:
+        return []
+    return [m for m in matches(s, email, status="held") if m["created_email"] != email]

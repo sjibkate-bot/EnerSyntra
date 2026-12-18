@@ -424,6 +424,10 @@ def materials(s: Session, code: str, exclude_order: Any = None) -> list[dict[str
     rows = s.execute(text(
         "SELECT m.*, r.number AS request_number FROM project_materials m LEFT JOIN material_requests r ON r.id = m.request_id "
         "WHERE m.project_code = :c ORDER BY m.seq"), {"c": code}).all()
+    received: dict[str, Decimal] = {}
+    for g in s.execute(text("SELECT l->>'material_id' AS mid, (l->>'accepted')::numeric AS q FROM goods_receipts g, "
+                            "jsonb_array_elements(g.lines) l WHERE g.project_code = :c"), {"c": code}):
+        received[g.mid] = received.get(g.mid, Decimal(0)) + g.q
     out = []
     for r in rows:
         u = used.get(str(r.id), {"ordered": Decimal(0), "in_progress": Decimal(0), "ordered_value": Decimal(0)})
@@ -432,7 +436,7 @@ def materials(s: Session, code: str, exclude_order: Any = None) -> list[dict[str
                     "category_label": CATEGORIES[r.category], "unit": r.unit, "qty": _qty(r.qty), "budget_rate": _money(r.budget_rate),
                     "budget": _money(r.qty * r.budget_rate), "source": r.source, "request_number": r.request_number,
                     "ordered": _qty(u["ordered"]), "in_progress": _qty(u["in_progress"]), "left": _qty(max(left, Decimal(0))),
-                    "ordered_value": _money(u["ordered_value"])})
+                    "ordered_value": _money(u["ordered_value"]), "received": _qty(received.get(str(r.id), Decimal(0)))})
     return out
 
 
@@ -800,7 +804,18 @@ def orders(s: Session, code: str | None = None, status: str | None = None) -> li
              "taxable": _money(r.taxable), "total": _money(r.total), "returned": bool(r.return_note) and r.status == "draft",
              "delivery_date": r.delivery_date.isoformat() if r.delivery_date else None,
              "created_by": names.get(r.created_by, r.created_by), "created_at": r.created_at.isoformat(),
-             "approved_at": r.approved_at.isoformat() if r.approved_at else None} for r in rows]
+             "approved_at": r.approved_at.isoformat() if r.approved_at else None,
+             "receipt": _receipt_state(s, r) if r.status == "approved" else None} for r in rows]
+
+
+def _receipt_state(s: Session, r: Any) -> str:
+    acc: dict[str, Decimal] = {}
+    for g in s.execute(text("SELECT l->>'material_id' AS mid, (l->>'accepted')::numeric AS q FROM goods_receipts g, "
+                            "jsonb_array_elements(g.lines) l WHERE g.order_id = :i"), {"i": r.id}):
+        acc[g.mid] = acc.get(g.mid, Decimal(0)) + g.q
+    if not acc:
+        return "none"
+    return "full" if all(acc.get(x["material_id"], Decimal(0)) >= Decimal(x["qty"]) for x in r.lines) else "partial"
 
 
 # ---- per project ------------------------------------------------------------------------------------

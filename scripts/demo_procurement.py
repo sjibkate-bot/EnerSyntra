@@ -9,7 +9,9 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from enersynvra.platform.auth import Principal
 from enersynvra.supply import procurement as proc
+from enersynvra.supply import stores
 
 PURCHASE, PURCHASE_HEAD, FINANCE_HEAD, CEO = "purchase@iniksa.com", "projects@iniksa.com", "finance@iniksa.com", "owner@iniksa.com"
 
@@ -146,3 +148,35 @@ def seed_procurement(s: Session) -> None:
     # PO-0004: cables, a draft still being put together.
     proc.create_order(s, "PRJ-005", {"vendor_id": _vendor_id(s, "Konkan Cables and Wires"),
                                      "lines": [_line(s, "PRJ-005", "CBL-DC4", 4800, "61", "Polycab")]}, PURCHASE)
+
+
+def seed_receiving(s: Session) -> None:
+    """PO-0001 (mounting structure) delivered in two lots: one to site, one to the store with some rejected. One bill
+    matches and goes to Finance; one bills above the order rate and is held for the Finance head. Part of the store's
+    stock is issued to the project."""
+    from enersynvra.api.finance import _poster
+
+    tid = s.execute(text("SELECT current_setting('app.tenant_id')")).scalar_one()
+
+    def who(email: str) -> Any:
+        r = s.execute(text("SELECT id, email, full_name, role FROM users WHERE email = :e"), {"e": email}).one()
+        return _poster(s, Principal(r[0], tid, r[1], r[2], r[3]))
+
+    oid = s.execute(text("SELECT id FROM purchase_orders WHERE number = 'PO-0001'")).scalar_one()
+    o = s.execute(text("SELECT lines FROM purchase_orders WHERE id = :i"), {"i": oid}).scalar_one()
+    mid = o[0]["material_id"]
+    today = dt.date.today().isoformat()
+    site, finance = who(PURCHASE_HEAD), who(FINANCE_HEAD)
+    stores.record_receipt(s, site, oid, {"location": "site", "received_on": today, "challan_no": "SMS/DC/1182", "vehicle_no": "MH15 GV 4410",
+                                         "lines": [{"material_id": mid, "received": 250}],
+                                         "note": "First lot unloaded at the foundry shed; checked against the drawing."}, PURCHASE_HEAD)
+    stores.record_receipt(s, who(PURCHASE), oid, {"location": "store", "received_on": today, "challan_no": "SMS/DC/1190",
+                                                  "lines": [{"material_id": mid, "received": 150, "rejected": 10,
+                                                             "reject_reason": "Ten purlins bent in transit; returned on the same truck"}]},
+                          PURCHASE)
+    stores.match_bill(s, finance, oid, {"reference": "SMS/2026-27/0412", "bill_date": today, "taxable": "1025000", "gst_rate": "18",
+                                        "lines": [{"material_id": mid, "qty": 250, "rate": "4100"}]}, FINANCE_HEAD)
+    stores.match_bill(s, finance, oid, {"reference": "SMS/2026-27/0431", "bill_date": today, "taxable": "581000", "gst_rate": "18",
+                                        "lines": [{"material_id": mid, "qty": 140, "rate": "4150"}]}, FINANCE_HEAD)
+    stores.issue(s, who(PURCHASE), {"project": "PRJ-005", "issued_on": today, "note": "Second lot to site for the east block",
+                                    "lines": [{"item_code": "STR-RCC", "qty": 100}]}, PURCHASE)

@@ -231,3 +231,94 @@ def test_vendor_onboarding_details_documents_and_terms(client):
     r = client.put(f"{P}/orders/{o['id']}", headers=rohan, json={"payment_terms": "Paid on delivery.", "payment_days": 0}).json()
     assert r["payment_terms"] == "Paid on delivery." and r["payment_days"] == 0
     client.post(f"{P}/orders/{o['id']}/cancel", headers=rohan)
+
+
+def _approved_order(client, item, vendor, qty, rate, make=""):
+    rohan, meera, amit, suresh = (login(client, e) for e in
+                                  ("purchase@iniksa.com", "projects@iniksa.com", "finance@iniksa.com", "owner@iniksa.com"))
+    mat = _material(client, rohan, "PRJ-002", item)
+    v = _vendor(client, rohan, vendor)
+    o = client.post(f"{P}/projects/PRJ-002/orders", headers=rohan,
+                    json={"vendor_id": v["id"], "lines": [{"material_id": mat["id"], "qty": qty, "rate": rate, "make": make}]}).json()
+    client.post(f"{P}/orders/{o['id']}/submit", headers=rohan)
+    for h in (meera, amit, suresh):
+        client.post(f"{P}/orders/{o['id']}/decision", headers=h, json={"approve": True})
+    return o["id"], mat["id"]
+
+
+def test_goods_received_stock_and_issue(client):
+    rohan, arjun = login(client, "purchase@iniksa.com"), login(client, "service@iniksa.com")
+    oid, mid = _approved_order(client, "CBL-DC4", "Konkan Cables and Wires", 1000, "61", "Polycab")
+    url = f"{P}/orders/{oid}/receipts"
+    good = {"location": "store", "challan_no": "KCW/881", "lines": [{"material_id": mid, "received": 600, "rejected": 50, "reject_reason": "Cut drums"}]}
+    assert client.post(url, headers=arjun, json=good).status_code == 403
+    assert "challan" in client.post(url, headers=rohan, json={**good, "challan_no": ""}).text
+    assert "say why" in client.post(url, headers=rohan, json={**good, "lines": [{"material_id": mid, "received": 600, "rejected": 50}]}).text
+    assert "only 1000" in client.post(url, headers=rohan, json={**good, "lines": [{"material_id": mid, "received": 1001}]}).text
+    r = client.post(url, headers=rohan, json=good)
+    assert r.status_code == 201 and r.json()["value"] == "33550.00" and r.json()["posted"]
+    d = client.get(f"{P}/orders/{oid}/receiving", headers=rohan).json()
+    assert d["status"] == "partial" and d["lines"][0]["accepted"] == "550" and d["lines"][0]["to_receive"] == "450"
+    assert "only 450" in client.post(url, headers=rohan, json={**good, "challan_no": "KCW/882", "lines": [{"material_id": mid, "received": 451}]}).text
+    store = {x["item_code"]: x for x in client.get(f"{P}/stock", headers=rohan).json()["store"]}
+    assert Decimal(store["CBL-DC4"]["qty"]) >= 550
+    before = Decimal(store["CBL-DC4"]["qty"])
+    assert "in the store" in client.post(f"{P}/issues", headers=rohan, json={"project": "PRJ-002", "lines": [{"item_code": "CBL-DC4", "qty": str(before + 1)}]}).text
+    r = client.post(f"{P}/issues", headers=rohan, json={"project": "PRJ-002", "lines": [{"item_code": "CBL-DC4", "qty": 200}]})
+    assert r.status_code == 201
+    store = {x["item_code"]: x for x in client.get(f"{P}/stock", headers=rohan).json()["store"]}
+    assert Decimal(store["CBL-DC4"]["qty"]) == before - 200
+    site = client.get(f"{P}/projects/PRJ-002/site", headers=rohan).json()
+    assert any(x["item_code"] == "CBL-DC4" and Decimal(x["issued"]) >= 200 for x in site["at_site"])
+    mats = client.get(f"{P}/projects/PRJ-002", headers=rohan).json()["materials"]
+    assert next(m for m in mats if m["id"] == mid)["received"] == "550"
+
+
+def test_serial_numbers(client):
+    rohan = login(client, "purchase@iniksa.com")
+    oid, mid = _approved_order(client, "MOD-545", "Suryadeep Modules Pvt Ltd", 3, "13800", "Aditya Solar")
+    url = f"{P}/orders/{oid}/receipts"
+    base = {"location": "site", "challan_no": "SDM/77"}
+    assert "2 serial numbers for 3" in client.post(url, headers=rohan, json={**base, "lines": [{"material_id": mid, "received": 3, "serials": "A1 A2"}]}).text
+    assert "entered twice" in client.post(url, headers=rohan, json={**base, "lines": [{"material_id": mid, "received": 3, "serials": "A1 A1 A2"}]}).text
+    r = client.post(url, headers=rohan, json={**base, "lines": [{"material_id": mid, "received": 3, "serials": "sx-1001\nsx-1002, sx-1003"}]})
+    assert r.status_code == 201 and r.json()["lines"][0]["serials"] == ["SX-1001", "SX-1002", "SX-1003"]
+    assert client.get(f"{P}/orders/{oid}/receiving", headers=rohan).json()["status"] == "full"
+    # Inverters must come with serial numbers.
+    inv = next(o for o in client.get(f"{P}/overview", headers=rohan).json()["orders"]
+               if o["project"] == "PRJ-002" and o["status"] == "approved" and "inverter" in o["summary"].lower())
+    imid = client.get(f"{P}/orders/{inv['id']}/receiving", headers=rohan).json()["lines"][0]["material_id"]
+    r = client.post(f"{P}/orders/{inv['id']}/receipts", headers=rohan, json={**base, "lines": [{"material_id": imid, "received": 1}]})
+    assert r.status_code == 422 and "serial number of each" in r.text
+    r = client.post(f"{P}/orders/{inv['id']}/receipts", headers=rohan, json={**base, "lines": [{"material_id": imid, "received": 1, "serials": "SX-1001"}]})
+    assert "already received" in r.text
+
+
+def test_three_way_match(client):
+    rohan, amit, admin = login(client, "purchase@iniksa.com"), login(client, "finance@iniksa.com"), login(client, "demo@iniksa.com")
+    oid, mid = _approved_order(client, "CBL-AC", "Konkan Cables and Wires", 100, "950", "Polycab")
+    client.post(f"{P}/orders/{oid}/receipts", headers=rohan, json={"location": "site", "challan_no": "KCW/900", "lines": [{"material_id": mid, "received": 60}]})
+    url = f"{P}/orders/{oid}/bills"
+    bill = {"reference": "KCW/INV/5501", "bill_date": "2026-12-01", "taxable": "38000", "gst_rate": "18",
+            "lines": [{"material_id": mid, "qty": 40, "rate": "950"}]}
+    assert client.post(url, headers=rohan, json=bill).status_code == 403          # bills are Finance's
+    chk = client.post(f"{url}/check", headers=admin, json={**bill, "taxable": "39000"}).json()
+    assert not chk["matches"] and "does not add up" in chk["problems"][0]
+    r = client.post(url, headers=admin, json=bill).json()
+    assert r["status"] == "matched" and r["bill_number"]
+    assert client.post(url, headers=admin, json=bill).status_code == 409          # same supplier invoice twice
+    over = {"reference": "KCW/INV/5502", "bill_date": "2026-12-02", "taxable": "29400", "gst_rate": "12",
+            "lines": [{"material_id": mid, "qty": 30, "rate": "980"}]}
+    r = client.post(url, headers=admin, json=over).json()
+    assert r["status"] == "held" and len(r["problems"]) == 3 and not r["bill_number"]
+    assert any(b["id"] == r["id"] for b in client.get("/api/approvals", headers=amit).json()["held_bills"])
+    assert client.post(f"{P}/bills/{r['id']}/release", headers=rohan, json={"note": "fine by me"}).status_code == 403
+    assert client.post(f"{P}/bills/{r['id']}/release", headers=amit, json={"note": "x"}).status_code == 422
+    rel = client.post(f"{P}/bills/{r['id']}/release", headers=amit, json={"note": "Agreed price rise; supplier to send a debit note."}).json()
+    assert rel["status"] == "released" and rel["bill_number"] and rel["decided_by"] == "Amit Deshpande"
+    d = client.get(f"{P}/orders/{oid}/receiving", headers=rohan).json()["lines"][0]
+    assert d["billed"] == "70" and d["to_bill"] == "0"
+    third = {**over, "reference": "KCW/INV/5503", "lines": [{"material_id": mid, "qty": 5, "rate": "950"}], "taxable": "4750", "gst_rate": "18"}
+    r = client.post(url, headers=admin, json=third).json()
+    assert r["status"] == "held" and "only 0 accepted" in r["problems"][0]
+    assert client.post(f"{P}/bills/{r['id']}/cancel", headers=rohan, json={"note": "Supplier to send a corrected invoice."}).json()["status"] == "cancelled"
