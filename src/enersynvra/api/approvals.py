@@ -27,6 +27,9 @@ router = APIRouter(prefix="/api/approvals", tags=["approvals"])
 def _apply(area: str) -> Any:
     if area == "quotations":
         return lambda s, v, by: quote_policy.save(s, quote_policy.Policy(**v), by)
+    if area == "procurement":
+        from ..supply import procurement
+        return procurement.save_policy
     return approval_store.write_holders
 
 
@@ -56,8 +59,11 @@ def inbox(ctx: UserContext = Depends(user_context), s: Session = Depends(tenant_
     changes = approval_store.pending(s) if holders.get("ceo") and holders["ceo"].email == me else []
     from ..execution import plans as project_plans
     plan_list = project_plans.waiting_for(s, me)
+    from ..supply import procurement
+    buying = procurement.waiting_for(s, me)
     return {"duties": [{"duty": d, "label": ap.DUTIES[d], "acting_as": a} for d, a in mine.items()],
-            "quotes": quotes, "changes": changes, "plans": plan_list, "count": len(quotes) + len(changes) + len(plan_list)}
+            "quotes": quotes, "changes": changes, "plans": plan_list, "orders": buying["orders"], "requests": buying["requests"],
+            "count": len(quotes) + len(changes) + len(plan_list) + len(buying["orders"]) + len(buying["requests"])}
 
 
 @router.get("/changes/{cid}")

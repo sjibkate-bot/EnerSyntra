@@ -158,6 +158,7 @@ USERS = [
     ("kiran@iniksa.com", "Kiran Reddy", "sales"),
     ("vikram@iniksa.com", "Vikram Shekhawat", "sales"),
     ("projects@iniksa.com", "Meera Kulkarni", "projects"),
+    ("purchase@iniksa.com", "Rohan Desai", "projects"),
     ("service@iniksa.com", "Arjun Patil", "service"),
     ("owner@iniksa.com", "Suresh Joshi", "viewer"),
 ]
@@ -341,6 +342,8 @@ def seed(admin_url: str, app_url: str, tenant_name: str = "Iniksa Demo EPC", use
             seed_finance_setup(s)
             from demo_execution import seed_execution  # noqa: E402
             seed_execution(s)
+            from demo_procurement import seed_procurement  # noqa: E402
+            seed_procurement(s)
         tb = engine.ledger.trial_balance(t.COMPANY)
         assert sum(tb.values(), Decimal(0)) == 0, "seeded ledger does not balance"
     print(f"seeded tenant '{tenant_name}' ({tid}); sign in as {DEMO_EMAIL} / {DEMO_PASSWORD}")

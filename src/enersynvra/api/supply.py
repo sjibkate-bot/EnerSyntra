@@ -1,0 +1,170 @@
+"""Procurement & supply: vendors, project materials, requests for more material, and purchase orders."""
+
+from __future__ import annotations
+
+from typing import Any, Callable, TypeVar
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field
+from sqlalchemy import text
+from sqlalchemy.orm import Session
+
+from ..platform import access, approval_store
+from ..platform.auth import Principal
+from ..supply import procurement as proc
+from .deps import UserContext, require_access, require_admin, signed_in, tenant_db, user_context
+
+router = APIRouter(prefix="/api/supply", tags=["supply"])
+VIEW = require_access("supply", "view")
+EDIT = require_access("supply", "edit")
+T = TypeVar("T")
+
+
+def _run(fn: Callable[[], T]) -> T:
+    try:
+        return fn()
+    except proc.ProcError as e:
+        raise HTTPException(e.status, e.message) from None
+
+
+def _can_request(ctx: UserContext = Depends(user_context), _: Principal = Depends(signed_in)) -> Principal:
+    """Requests for more material come from the project team or from Purchase."""
+    if not (access.allows(ctx.levels, "supply", "edit") or access.allows(ctx.levels, "projects", "edit")):
+        raise HTTPException(403, "Raising a request needs Edit access to Procurement & supply or to Project execution.")
+    return ctx.principal
+
+
+def _can_see_project(ctx: UserContext = Depends(user_context), _: Principal = Depends(signed_in)) -> Principal:
+    if not (access.allows(ctx.levels, "supply", "view") or access.allows(ctx.levels, "projects", "view")):
+        raise HTTPException(403, "You do not have access to see Procurement & supply. Ask your administrator.")
+    return ctx.principal
+
+
+@router.get("/overview")
+def overview(user: Principal = Depends(VIEW), s: Session = Depends(tenant_db)) -> dict[str, Any]:
+    acting, who = proc._approver(s, user.email)
+    return {"projects": proc.projects(s), "orders": proc.orders(s), "requests": proc.requests(s),
+            "policy": {**proc.policy(s), "describe": proc.describe_policy(proc.policy(s))},
+            "categories": proc.CATEGORIES, "vendor_approver": who, "can_approve_vendors": bool(acting)}
+
+
+# ---- vendors ------------------------------------------------------------------------------------------
+
+@router.get("/vendors")
+def list_vendors(user: Principal = Depends(VIEW), s: Session = Depends(tenant_db)) -> dict[str, Any]:
+    acting, who = proc._approver(s, user.email)
+    return {"vendors": proc.vendors(s), "categories": proc.CATEGORIES, "approver": who, "can_approve": bool(acting)}
+
+
+@router.post("/vendors", status_code=201)
+def add_vendor(body: dict[str, Any], user: Principal = Depends(EDIT), s: Session = Depends(tenant_db)) -> dict[str, Any]:
+    return _run(lambda: proc.save_vendor(s, None, body, user.email))
+
+
+@router.put("/vendors/{vid}")
+def edit_vendor(vid: UUID, body: dict[str, Any], user: Principal = Depends(EDIT), s: Session = Depends(tenant_db)) -> dict[str, Any]:
+    return _run(lambda: proc.save_vendor(s, vid, body, user.email))
+
+
+@router.post("/vendors/{vid}/approve")
+def approve_vendor(vid: UUID, user: Principal = Depends(VIEW), s: Session = Depends(tenant_db)) -> dict[str, Any]:
+    return _run(lambda: proc.approve_vendor(s, vid, user.email))
+
+
+@router.get("/items")
+def items(_: Principal = Depends(_can_see_project), s: Session = Depends(tenant_db)) -> list[dict[str, Any]]:
+    return [{"code": r.code, "name": r.name, "category": r.category, "unit": r.unit, "unit_cost": str(r.unit_cost)}
+            for r in s.execute(text("SELECT code, name, category, unit, unit_cost FROM items WHERE active ORDER BY category, code"))]
+
+
+# ---- projects and requests ------------------------------------------------------------------------------
+
+@router.get("/projects/{code}")
+def project(code: str, user: Principal = Depends(_can_see_project), s: Session = Depends(tenant_db)) -> dict[str, Any]:
+    return _run(lambda: proc.project(s, code, user.email))
+
+
+class RequestIn(BaseModel):
+    reason: str = Field(default="", max_length=1000)
+    lines: list[dict[str, Any]] = Field(default_factory=list, max_length=50)
+
+
+@router.post("/projects/{code}/requests", status_code=201)
+def raise_request(code: str, body: RequestIn, user: Principal = Depends(_can_request), s: Session = Depends(tenant_db)) -> dict[str, Any]:
+    return _run(lambda: proc.raise_request(s, code, body.model_dump(), user.email))
+
+
+class DecisionIn(BaseModel):
+    approve: bool
+    note: str = Field(default="", max_length=1000)
+
+
+@router.post("/requests/{rid}/decision")
+def decide_request(rid: UUID, body: DecisionIn, user: Principal = Depends(_can_see_project), s: Session = Depends(tenant_db)) -> dict[str, Any]:
+    return _run(lambda: proc.decide_request(s, rid, user.email, body.approve, body.note))
+
+
+@router.post("/requests/{rid}/withdraw")
+def withdraw_request(rid: UUID, user: Principal = Depends(_can_see_project), s: Session = Depends(tenant_db)) -> dict[str, Any]:
+    return _run(lambda: proc.withdraw_request(s, rid, user.email))
+
+
+# ---- purchase orders ------------------------------------------------------------------------------------
+
+@router.post("/projects/{code}/orders", status_code=201)
+def create_order(code: str, body: dict[str, Any], user: Principal = Depends(EDIT), s: Session = Depends(tenant_db)) -> dict[str, Any]:
+    return _run(lambda: proc.create_order(s, code, body, user.email))
+
+
+@router.get("/orders/{oid}")
+def get_order(oid: UUID, user: Principal = Depends(VIEW), s: Session = Depends(tenant_db)) -> dict[str, Any]:
+    out = _run(lambda: proc.order(s, oid, user.email))
+    if out["status"] == "draft":
+        out["materials"] = proc.materials(s, out["project"], exclude_order=oid)
+        out["vendors"] = [v for v in proc.vendors(s) if v["approved"]]
+    return out
+
+
+@router.put("/orders/{oid}")
+def update_order(oid: UUID, body: dict[str, Any], user: Principal = Depends(EDIT), s: Session = Depends(tenant_db)) -> dict[str, Any]:
+    return _run(lambda: proc.update_order(s, oid, body, user.email))
+
+
+@router.post("/orders/{oid}/submit")
+def submit_order(oid: UUID, user: Principal = Depends(EDIT), s: Session = Depends(tenant_db)) -> dict[str, Any]:
+    return _run(lambda: proc.submit_order(s, oid, user.email))
+
+
+@router.post("/orders/{oid}/decision")
+def decide_order(oid: UUID, body: DecisionIn, user: Principal = Depends(VIEW), s: Session = Depends(tenant_db)) -> dict[str, Any]:
+    return _run(lambda: proc.decide_order(s, oid, user.email, body.approve, body.note))
+
+
+@router.post("/orders/{oid}/cancel")
+def cancel_order(oid: UUID, user: Principal = Depends(EDIT), s: Session = Depends(tenant_db)) -> dict[str, Any]:
+    return _run(lambda: proc.cancel_order(s, oid, user.email))
+
+
+@router.get("/orders/{oid}/print")
+def print_order(oid: UUID, user: Principal = Depends(VIEW), s: Session = Depends(tenant_db)) -> dict[str, Any]:
+    out = _run(lambda: proc.order(s, oid, user.email))
+    if out["status"] != "approved":
+        raise HTTPException(409, "A purchase order is printed once it is approved.")
+    return out
+
+
+# ---- settings: who approves purchase orders (a business rule: the CEO approves changes) ------------------
+
+@router.get("/policy")
+def get_policy(_: Principal = Depends(signed_in), s: Session = Depends(tenant_db)) -> dict[str, Any]:
+    p = proc.policy(s)
+    return {**p, "describe": proc.describe_policy(p), "pending": approval_store.pending(s, "procurement"),
+            "default_terms": proc.DEFAULT_TERMS}
+
+
+@router.put("/policy")
+def put_policy(body: dict[str, Any], admin: Principal = Depends(require_admin), s: Session = Depends(tenant_db)) -> dict[str, Any]:
+    value = _run(lambda: proc.clean_policy(body))
+    summary = proc.describe_policy(value) + f"; GST {value['gst_rate']}% by default"
+    return approval_store.apply_or_propose(s, admin, "procurement", value, summary, proc.save_policy)

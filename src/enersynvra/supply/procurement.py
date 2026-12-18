@@ -1,0 +1,701 @@
+"""Procurement: approved vendors and makes, each project's materials list, requests and purchase orders.
+
+How it fits together:
+- A project's materials list starts as the bill of materials of the design it was won on. Lines are never
+  changed or removed. Material beyond the list is asked for in a request, which the Purchase head approves;
+  an approved request adds its lines to the list.
+- Purchase raises orders from the list: a vendor approved by the Purchase head, lines from the list with the
+  make, quantity and rate edited as agreed. An order can never buy more of a line than is still left.
+- Every order is approved in a chain set in Settings (Purchase head, Finance head and CEO by default), each step
+  by a different person, none of them the person who raised it. Stand-ins work as they do for quotations.
+- An approved order is final and counts as committed cost on the project. It is taken out of the project's
+  estimate to complete, so the forecast cost does not count it twice.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
+from typing import Any
+
+from sqlalchemy import text
+from sqlalchemy.orm import Session
+
+from ..platform import approval_store, tenant_config
+from ..platform import approvals as ap
+from ..platform.numbering import next_number
+
+CATEGORIES = {
+    "module": "Modules", "inverter": "Inverters", "structure": "Mounting structures", "cable": "Cables",
+    "bos": "Balance of system", "battery": "Batteries", "service": "Services and installation",
+}
+POLICY_KEY = "procurement.policy"
+DEFAULT_TERMS = ("Prices are firm until delivery. Deliver with a tax invoice, delivery challan and test certificates. "
+                 "Serial numbers of modules and inverters to be listed on the challan. Payment as per agreed terms after "
+                 "receipt and inspection.")
+DEFAULT_POLICY: dict[str, Any] = {"steps": list(ap.ORDER), "gst_rate": "18", "terms": DEFAULT_TERMS}
+STATUS_LABELS = {"draft": "Draft", "pending_approval": "Waiting for approval", "approved": "Approved", "cancelled": "Cancelled"}
+REQUEST_LABELS = {"pending": "Waiting for the Purchase head", "approved": "Approved", "rejected": "Returned", "withdrawn": "Withdrawn"}
+CENT = Decimal("0.01")
+MILLI = Decimal("0.001")
+
+
+class ProcError(Exception):
+    def __init__(self, message: str, status: int = 422) -> None:
+        super().__init__(message)
+        self.message, self.status = message, status
+
+
+def _money(v: Decimal) -> str:
+    return str(v.quantize(CENT, ROUND_HALF_UP))
+
+
+def _qty(v: Decimal) -> str:
+    q = v.quantize(MILLI, ROUND_HALF_UP).normalize()
+    return f"{q:f}"
+
+
+def _num(v: Any, what: str, allow_zero: bool = False) -> Decimal:
+    try:
+        n = Decimal(str(v).replace(",", "").strip())
+    except (InvalidOperation, ValueError):
+        raise ProcError(f"{what}: enter a number.") from None
+    if not n.is_finite() or n < 0 or (n == 0 and not allow_zero):
+        raise ProcError(f"{what}: enter a number above zero." if not allow_zero else f"{what} cannot be negative.")
+    return n
+
+
+def _today() -> dt.date:
+    return dt.date.today()
+
+
+def _names(s: Session) -> dict[str, str]:
+    return {r.email: r.full_name for r in s.execute(text("SELECT email, full_name FROM users"))}
+
+
+# ---- policy (Settings): who approves orders ------------------------------------------------------
+
+def policy(s: Session) -> dict[str, Any]:
+    stored = tenant_config.get(s, POLICY_KEY, {})
+    out = {**DEFAULT_POLICY, **{k: v for k, v in stored.items() if k in DEFAULT_POLICY}}
+    out["steps"] = [d for d in ap.ORDER if d in set(out["steps"])]
+    return out
+
+
+def clean_policy(raw: dict[str, Any]) -> dict[str, Any]:
+    steps = raw.get("steps") or []
+    if any(d not in ap.DUTIES for d in steps):
+        raise ProcError("Unknown approver.")
+    steps = [d for d in ap.ORDER if d in set(steps)]
+    if not steps:
+        raise ProcError("Choose at least one approver for purchase orders.")
+    rate = _num(raw.get("gst_rate", "18"), "GST rate", allow_zero=True)
+    if rate > 28:
+        raise ProcError("GST rate: 28% at most.")
+    terms = " ".join(str(raw.get("terms", "")).split())[:2000]
+    return {"steps": steps, "gst_rate": f"{rate.normalize():f}", "terms": terms}
+
+
+def describe_policy(p: dict[str, Any]) -> str:
+    return "Every purchase order is approved by " + " then ".join(ap.DUTIES[d] for d in p["steps"])
+
+
+def save_policy(s: Session, value: dict[str, Any], by: str) -> None:
+    tenant_config.put(s, POLICY_KEY, value, by)
+
+
+# ---- vendors --------------------------------------------------------------------------------------
+
+def _clean_supplies(raw: Any) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    seen = set()
+    for x in raw or []:
+        cat = str(x.get("category", ""))
+        if cat not in CATEGORIES:
+            raise ProcError("Choose what the vendor supplies from the list.")
+        if cat in seen:
+            raise ProcError(f"{CATEGORIES[cat]} is listed twice for this vendor.")
+        seen.add(cat)
+        makes: list[str] = []
+        for m in x.get("makes") or []:
+            m = " ".join(str(m).split())[:60]
+            if m and m.lower() not in {y.lower() for y in makes}:
+                makes.append(m)
+        out.append({"category": cat, "makes": makes})
+    return out
+
+
+def _approver(s: Session, email: str) -> tuple[str | None, str]:
+    """Vendors and requests are approved by the Purchase head, or the CEO when no one holds that duty."""
+    holders = approval_store.holders(s)
+    duty = "purchase_head" if "purchase_head" in holders else "ceo"
+    return ap.acting_as(duty, holders, email, _today()), ap.DUTIES[duty]
+
+
+def vendors(s: Session) -> list[dict[str, Any]]:
+    names = _names(s)
+    rows = s.execute(text(
+        "SELECT v.*, (SELECT count(*) FROM purchase_orders o WHERE o.vendor_id = v.id AND o.status = 'approved') AS orders, "
+        "(SELECT coalesce(sum(o.taxable), 0) FROM purchase_orders o WHERE o.vendor_id = v.id AND o.status = 'approved') AS ordered "
+        "FROM vendors v ORDER BY lower(v.name)")).all()
+    return [_vendor(r, names) for r in rows]
+
+
+def _vendor(r: Any, names: dict[str, str]) -> dict[str, Any]:
+    supplies = r.supplies or []
+    return {"id": str(r.id), "name": r.name, "gstin": r.gstin, "city": r.city, "category": r.category,
+            "payment_days": r.payment_days, "contact_name": r.contact_name, "phone": r.phone, "email": r.email,
+            "address": r.address,
+            "supplies": [{**x, "label": CATEGORIES.get(x["category"], x["category"])} for x in supplies],
+            "approved": r.approved_at is not None, "approved_by": names.get(r.approved_by or "", r.approved_by),
+            "approved_as": r.approved_as, "approved_at": r.approved_at.isoformat() if r.approved_at else None,
+            "orders": int(getattr(r, "orders", 0) or 0), "ordered": _money(Decimal(getattr(r, "ordered", 0) or 0))}
+
+
+def vendor(s: Session, vid: Any) -> dict[str, Any]:
+    r = s.execute(text("SELECT * FROM vendors WHERE id = :i"), {"i": vid}).first()
+    if not r:
+        raise ProcError("Vendor not found.", 404)
+    return _vendor(r, _names(s))
+
+
+def save_vendor(s: Session, vid: Any | None, body: dict[str, Any], email: str) -> dict[str, Any]:
+    name = " ".join(str(body.get("name", "")).split())
+    if len(name) < 2:
+        raise ProcError("Enter the vendor's name.")
+    gstin = str(body.get("gstin") or "").strip().upper() or None
+    if gstin and len(gstin) != 15:
+        raise ProcError("A GSTIN has 15 characters.")
+    email_v = str(body.get("email") or "").strip()
+    if email_v and "@" not in email_v:
+        raise ProcError("Enter a valid email address, or leave it empty.")
+    try:
+        days = int(body.get("payment_days", 30))
+    except (TypeError, ValueError):
+        raise ProcError("Payment days: enter a whole number.") from None
+    if not 0 <= days <= 365:
+        raise ProcError("Payment days: 0 to 365.")
+    supplies = _clean_supplies(body.get("supplies"))
+    if not supplies:
+        raise ProcError("Choose at least one thing this vendor supplies.")
+    vals = {"n": name, "g": gstin, "c": " ".join(str(body.get("city", "")).split())[:80],
+            "cat": CATEGORIES[supplies[0]["category"]], "d": days,
+            "cn": " ".join(str(body.get("contact_name", "")).split())[:80],
+            "ph": " ".join(str(body.get("phone", "")).split())[:30], "em": email_v[:120],
+            "ad": " ".join(str(body.get("address", "")).split())[:300], "su": json.dumps(supplies)}
+    dup = s.execute(text("SELECT id FROM vendors WHERE lower(name) = lower(:n) AND (CAST(:i AS uuid) IS NULL OR id <> CAST(:i AS uuid))"),
+                    {"n": name, "i": str(vid) if vid else None}).first()
+    if dup:
+        raise ProcError("A vendor with this name already exists.", 409)
+    if vid is None:
+        new_id: Any = s.execute(text(
+            "INSERT INTO vendors (tenant_id, name, gstin, city, category, payment_days, contact_name, phone, email, address, supplies) "
+            "VALUES (current_setting('app.tenant_id')::uuid, :n, :g, :c, :cat, :d, :cn, :ph, :em, :ad, CAST(:su AS jsonb)) RETURNING id"),
+            vals).scalar_one()
+        return vendor(s, new_id)
+    old = s.execute(text("SELECT supplies, approved_at FROM vendors WHERE id = :i"), {"i": vid}).first()
+    if not old:
+        raise ProcError("Vendor not found.", 404)
+    # What a vendor is approved for is what the Purchase head looked at: changing it needs approval again.
+    reset = old.approved_at is not None and _supply_key(old.supplies) != _supply_key(supplies)
+    s.execute(text(
+        "UPDATE vendors SET name = :n, gstin = :g, city = :c, category = :cat, payment_days = :d, contact_name = :cn, phone = :ph, "
+        "email = :em, address = :ad, supplies = CAST(:su AS jsonb), updated_at = now()"
+        + (", approved_by = NULL, approved_as = NULL, approved_at = NULL" if reset else "") + " WHERE id = :i"), {**vals, "i": vid})
+    out = vendor(s, vid)
+    out["approval_reset"] = reset
+    return out
+
+
+def _supply_key(supplies: list[dict[str, Any]]) -> set[tuple[str, str]]:
+    return {(x["category"], m.lower()) for x in supplies for m in (x.get("makes") or ["*"])}
+
+
+def approve_vendor(s: Session, vid: Any, email: str) -> dict[str, Any]:
+    acting, who = _approver(s, email)
+    if not acting:
+        raise ProcError(f"Vendors are approved by the {who}.", 403)
+    r = s.execute(text("SELECT approved_at, supplies FROM vendors WHERE id = :i"), {"i": vid}).first()
+    if not r:
+        raise ProcError("Vendor not found.", 404)
+    if r.approved_at:
+        raise ProcError("This vendor is already approved.", 409)
+    if not r.supplies:
+        raise ProcError("Add what this vendor supplies, and the makes, before approving.")
+    s.execute(text("UPDATE vendors SET approved_by = :e, approved_as = :a, approved_at = now() WHERE id = :i"),
+              {"e": email, "a": acting, "i": vid})
+    return vendor(s, vid)
+
+
+# ---- materials --------------------------------------------------------------------------------------
+
+def _project(s: Session, code: str) -> Any:
+    r = s.execute(text(
+        "SELECT p.*, pa.name AS customer FROM projects p JOIN parties pa ON pa.id = p.party_id WHERE p.code = :c"), {"c": code}).first()
+    if not r:
+        raise ProcError("Project not found.", 404)
+    return r
+
+
+def add_materials(s: Session, code: str, lines: list[dict[str, Any]], source: str, by: str, request_id: Any = None) -> None:
+    seq = int(s.execute(text("SELECT coalesce(max(seq), 0) FROM project_materials WHERE project_code = :c"), {"c": code}).scalar_one())
+    for ln in lines:
+        seq += 1
+        s.execute(text(
+            "INSERT INTO project_materials (tenant_id, project_code, seq, item_code, name, category, unit, qty, budget_rate, source, "
+            "request_id, created_by) VALUES (current_setting('app.tenant_id')::uuid, :c, :q, :ic, :n, :cat, :u, :qty, :r, :src, :rq, :by)"),
+            {"c": code, "q": seq, "ic": ln.get("item_code"), "n": ln["name"], "cat": ln["category"], "u": ln["unit"],
+             "qty": Decimal(str(ln["qty"])), "r": Decimal(str(ln["budget_rate"])), "src": source, "rq": request_id, "by": by})
+
+
+def ensure_materials(s: Session, code: str, by: str) -> None:
+    """The first time a project won on a quotation is opened here, its design's bill of materials becomes its list."""
+    if s.execute(text("SELECT 1 FROM project_materials WHERE project_code = :c LIMIT 1"), {"c": code}).first():
+        return
+    bom = s.execute(text(
+        "SELECT d.bom FROM projects p JOIN quotations q ON q.id = p.quotation_id JOIN designs d ON d.id = q.design_id WHERE p.code = :c"),
+        {"c": code}).scalar()
+    if not bom:
+        return
+    lines = [{"item_code": b.get("code"), "name": b["name"], "category": b["category"], "unit": b["unit"], "qty": b["qty"],
+              "budget_rate": b["unit_cost"]} for b in bom if b.get("category") in CATEGORIES and Decimal(str(b["qty"])) > 0]
+    add_materials(s, code, lines, "bom", by)
+
+
+def _used(s: Session, code: str, exclude_order: Any = None) -> dict[str, dict[str, Decimal]]:
+    """Per material line: quantity on approved orders, and on drafts or orders waiting for approval."""
+    rows = s.execute(text(
+        "SELECT o.status, l->>'material_id' AS mid, (l->>'qty')::numeric AS qty, (l->>'rate')::numeric AS rate "
+        "FROM purchase_orders o, jsonb_array_elements(o.lines) l WHERE o.project_code = :c AND o.status <> 'cancelled' "
+        "AND (CAST(:x AS uuid) IS NULL OR o.id <> CAST(:x AS uuid))"), {"c": code, "x": str(exclude_order) if exclude_order else None})
+    out: dict[str, dict[str, Decimal]] = {}
+    for r in rows:
+        d = out.setdefault(r.mid, {"ordered": Decimal(0), "in_progress": Decimal(0), "ordered_value": Decimal(0)})
+        if r.status == "approved":
+            d["ordered"] += r.qty
+            d["ordered_value"] += r.qty * r.rate
+        else:
+            d["in_progress"] += r.qty
+    return out
+
+
+def materials(s: Session, code: str, exclude_order: Any = None) -> list[dict[str, Any]]:
+    used = _used(s, code, exclude_order)
+    rows = s.execute(text(
+        "SELECT m.*, r.number AS request_number FROM project_materials m LEFT JOIN material_requests r ON r.id = m.request_id "
+        "WHERE m.project_code = :c ORDER BY m.seq"), {"c": code}).all()
+    out = []
+    for r in rows:
+        u = used.get(str(r.id), {"ordered": Decimal(0), "in_progress": Decimal(0), "ordered_value": Decimal(0)})
+        left = r.qty - u["ordered"] - u["in_progress"]
+        out.append({"id": str(r.id), "seq": r.seq, "item_code": r.item_code, "name": r.name, "category": r.category,
+                    "category_label": CATEGORIES[r.category], "unit": r.unit, "qty": _qty(r.qty), "budget_rate": _money(r.budget_rate),
+                    "budget": _money(r.qty * r.budget_rate), "source": r.source, "request_number": r.request_number,
+                    "ordered": _qty(u["ordered"]), "in_progress": _qty(u["in_progress"]), "left": _qty(max(left, Decimal(0))),
+                    "ordered_value": _money(u["ordered_value"])})
+    return out
+
+
+# ---- requests for material beyond the list ----------------------------------------------------------
+
+def _clean_request_lines(s: Session, raw: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    items = {r.code: r for r in s.execute(text("SELECT code, name, category, unit, unit_cost FROM items WHERE active"))}
+    out = []
+    for i, x in enumerate(raw or [], 1):
+        code = str(x.get("item_code") or "")
+        it = items.get(code)
+        if not it:
+            raise ProcError(f"Line {i}: choose an item from the list.")
+        qty = _num(x.get("qty"), f"Line {i} ({it.name}): quantity")
+        out.append({"item_code": code, "name": it.name, "category": it.category, "unit": it.unit, "qty": _qty(qty),
+                    "budget_rate": _money(Decimal(it.unit_cost))})
+    if not out:
+        raise ProcError("Add at least one line to the request.")
+    return out
+
+
+def raise_request(s: Session, code: str, body: dict[str, Any], email: str) -> dict[str, Any]:
+    p = _project(s, code)
+    if p.stage == "handed_over":
+        raise ProcError("This project is handed over: material for it is no longer bought here.")
+    reason = " ".join(str(body.get("reason", "")).split())
+    if len(reason) < 5:
+        raise ProcError("Say why this material is needed beyond the bill of materials.")
+    lines = _clean_request_lines(s, body.get("lines") or [])
+    number = next_number(s, "MR")
+    s.execute(text("INSERT INTO material_requests (tenant_id, number, project_code, lines, reason, requested_by) "
+                   "VALUES (current_setting('app.tenant_id')::uuid, :n, :c, CAST(:l AS jsonb), :r, :e)"),
+              {"n": number, "c": code, "l": json.dumps(lines), "r": reason[:1000], "e": email})
+    return project(s, code, email)
+
+
+def _request(s: Session, rid: Any) -> Any:
+    r = s.execute(text("SELECT * FROM material_requests WHERE id = :i"), {"i": rid}).first()
+    if not r:
+        raise ProcError("Request not found.", 404)
+    if r.status != "pending":
+        raise ProcError("This request has already been decided.", 409)
+    return r
+
+
+def decide_request(s: Session, rid: Any, email: str, approve_it: bool, note: str) -> dict[str, Any]:
+    r = _request(s, rid)
+    acting, who = _approver(s, email)
+    if not acting:
+        raise ProcError(f"Requests for more material are approved by the {who}.", 403)
+    if r.requested_by == email:
+        raise ProcError("You raised this request, so someone else must decide on it.", 403)
+    if not approve_it and len(note.strip()) < 5:
+        raise ProcError("Say why the request is returned, so the team knows what to do next.")
+    s.execute(text("UPDATE material_requests SET status = :st, decided_by = :e, decided_as = :a, decided_at = now(), decision_note = :n "
+                   "WHERE id = :i"),
+              {"st": "approved" if approve_it else "rejected", "e": email, "a": acting, "n": note.strip()[:500] or None, "i": r.id})
+    if approve_it:
+        add_materials(s, r.project_code, r.lines, "request", email, r.id)
+    return project(s, r.project_code, email)
+
+
+def withdraw_request(s: Session, rid: Any, email: str) -> dict[str, Any]:
+    r = _request(s, rid)
+    if r.requested_by != email:
+        raise ProcError("Only the person who raised the request can withdraw it.", 403)
+    s.execute(text("UPDATE material_requests SET status = 'withdrawn', decided_at = now() WHERE id = :i"), {"i": r.id})
+    return project(s, r.project_code, email)
+
+
+def requests(s: Session, code: str | None = None, status: str | None = None) -> list[dict[str, Any]]:
+    names = _names(s)
+    rows = s.execute(text(
+        "SELECT r.*, p.name AS project_name FROM material_requests r JOIN projects p ON p.code = r.project_code "
+        "WHERE (CAST(:c AS text) IS NULL OR r.project_code = :c) AND (CAST(:st AS text) IS NULL OR r.status = :st) "
+        "ORDER BY r.requested_at DESC"), {"c": code, "st": status}).all()
+    return [{"id": str(r.id), "number": r.number, "project": r.project_code, "project_name": r.project_name, "lines": r.lines,
+             "value": _money(sum((Decimal(x["qty"]) * Decimal(x["budget_rate"]) for x in r.lines), Decimal(0))),
+             "reason": r.reason, "status": r.status, "status_label": REQUEST_LABELS[r.status],
+             "requested_by": names.get(r.requested_by, r.requested_by), "requested_email": r.requested_by,
+             "requested_at": r.requested_at.isoformat(), "decided_by": names.get(r.decided_by or "", r.decided_by),
+             "decided_as": r.decided_as, "decided_at": r.decided_at.isoformat() if r.decided_at else None,
+             "decision_note": r.decision_note} for r in rows]
+
+
+# ---- purchase orders --------------------------------------------------------------------------------
+
+def _get_order(s: Session, oid: Any) -> Any:
+    r = s.execute(text("SELECT * FROM purchase_orders WHERE id = :i"), {"i": oid}).first()
+    if not r:
+        raise ProcError("Purchase order not found.", 404)
+    return r
+
+
+def _check_lines(s: Session, code: str, vendor_id: Any, raw: list[dict[str, Any]], exclude_order: Any = None) -> tuple[Any, list[dict[str, Any]]]:
+    """Lines as they will be saved. Refuses an unapproved vendor, a make the vendor is not approved for, and more than is left."""
+    v = s.execute(text("SELECT * FROM vendors WHERE id = :i"), {"i": vendor_id}).first()
+    if not v:
+        raise ProcError("Choose a vendor.")
+    if v.approved_at is None:
+        raise ProcError(f"{v.name} is not an approved vendor yet. The Purchase head approves vendors in Procurement, Vendors.")
+    supplies = {x["category"]: x.get("makes") or [] for x in (v.supplies or [])}
+    mats = {m["id"]: m for m in materials(s, code, exclude_order)}
+    out, seen = [], set()
+    for i, x in enumerate(raw or [], 1):
+        m = mats.get(str(x.get("material_id") or ""))
+        if not m:
+            raise ProcError(f"Line {i}: choose a line from the project's materials list. Anything else needs a request first.")
+        if m["id"] in seen:
+            raise ProcError(f"{m['name']} is on this order twice. Use one line.")
+        seen.add(m["id"])
+        if m["category"] not in supplies:
+            raise ProcError(f"{v.name} is not approved to supply {m['category_label'].lower()} ({m['name']}).")
+        make = " ".join(str(x.get("make") or "").split())[:60]
+        allowed = supplies[m["category"]]
+        if allowed:
+            if not make:
+                raise ProcError(f"{m['name']}: choose the make. {v.name} is approved for {', '.join(allowed)}.")
+            hit = next((a for a in allowed if a.lower() == make.lower()), None)
+            if not hit:
+                raise ProcError(f"{m['name']}: {v.name} is approved for {', '.join(allowed)}, not {make}.")
+            make = hit
+        qty = _num(x.get("qty"), f"{m['name']}: quantity")
+        if qty > Decimal(m["left"]):
+            raise ProcError(f"{m['name']}: only {m['left']} {m['unit']} is left to order on this project. "
+                            "Raise a request for anything beyond the materials list.")
+        rate = _num(x.get("rate"), f"{m['name']}: rate", allow_zero=True)
+        out.append({"material_id": m["id"], "item_code": m["item_code"], "name": m["name"], "category": m["category"],
+                    "unit": m["unit"], "make": make, "qty": _qty(qty), "rate": _money(rate), "budget_rate": m["budget_rate"]})
+    if not out:
+        raise ProcError("Add at least one line to the order.")
+    return v, out
+
+
+def _totals(lines: list[dict[str, Any]], gst_rate: Decimal) -> tuple[Decimal, Decimal, Decimal]:
+    taxable = sum((Decimal(x["qty"]) * Decimal(x["rate"]) for x in lines), Decimal(0)).quantize(CENT, ROUND_HALF_UP)
+    gst = (taxable * gst_rate / 100).quantize(CENT, ROUND_HALF_UP)
+    return taxable, gst, taxable + gst
+
+
+def _order_fields(s: Session, body: dict[str, Any]) -> dict[str, Any]:
+    pol = policy(s)
+    rate = _num(body.get("gst_rate", pol["gst_rate"]), "GST rate", allow_zero=True)
+    if rate > 28:
+        raise ProcError("GST rate: 28% at most.")
+    when = body.get("delivery_date")
+    try:
+        delivery = dt.date.fromisoformat(when) if when else None
+    except ValueError:
+        raise ProcError("Delivery date: choose a date.") from None
+    to = body.get("deliver_to") or "site"
+    if to not in ("site", "store"):
+        raise ProcError("Deliver to the site or the store.")
+    terms = str(body.get("terms") if body.get("terms") is not None else pol["terms"]).strip()[:2000]
+    return {"gr": rate, "dd": delivery, "to": to, "tm": terms, "nt": " ".join(str(body.get("note", "")).split())[:1000]}
+
+
+def create_order(s: Session, code: str, body: dict[str, Any], email: str) -> dict[str, Any]:
+    p = _project(s, code)
+    if p.stage == "handed_over":
+        raise ProcError("This project is handed over: material for it is no longer bought here.")
+    v, lines = _check_lines(s, code, body.get("vendor_id"), body.get("lines") or [])
+    f = _order_fields(s, body)
+    taxable, gst, total = _totals(lines, f["gr"])
+    number = next_number(s, "PO")
+    oid: Any = s.execute(text(
+        "INSERT INTO purchase_orders (tenant_id, number, project_code, vendor_id, lines, gst_rate, taxable, gst, total, delivery_date, "
+        "deliver_to, terms, note, created_by) VALUES (current_setting('app.tenant_id')::uuid, :n, :c, :v, CAST(:l AS jsonb), :gr, :t, :g, "
+        ":tot, :dd, :to, :tm, :nt, :e) RETURNING id"),
+        {"n": number, "c": code, "v": v.id, "l": json.dumps(lines), "t": taxable, "g": gst, "tot": total, "e": email, **f}).scalar_one()
+    return order(s, oid, email)
+
+
+def update_order(s: Session, oid: Any, body: dict[str, Any], email: str) -> dict[str, Any]:
+    r = _get_order(s, oid)
+    if r.status != "draft":
+        raise ProcError("Only a draft can be edited. Ask an approver to send it back if it needs to change.", 409)
+    v, lines = _check_lines(s, r.project_code, body.get("vendor_id", str(r.vendor_id)), body.get("lines") or r.lines, exclude_order=r.id)
+    f = _order_fields(s, {"gst_rate": r.gst_rate, "delivery_date": r.delivery_date.isoformat() if r.delivery_date else None,
+                          "deliver_to": r.deliver_to, "terms": r.terms, "note": r.note, **body})
+    taxable, gst, total = _totals(lines, f["gr"])
+    s.execute(text(
+        "UPDATE purchase_orders SET vendor_id = :v, lines = CAST(:l AS jsonb), gst_rate = :gr, taxable = :t, gst = :g, total = :tot, "
+        "delivery_date = :dd, deliver_to = :to, terms = :tm, note = :nt, updated_at = now() WHERE id = :i"),
+        {"i": r.id, "v": v.id, "l": json.dumps(lines), "t": taxable, "g": gst, "tot": total, **f})
+    return order(s, oid, email)
+
+
+def _steps(s: Session, oid: Any) -> list[Any]:
+    return list(s.execute(text(
+        "SELECT a.*, u.full_name AS acted_name FROM approval_steps a LEFT JOIN users u ON u.email = a.acted_by "
+        "WHERE a.doc_type = 'purchase_order' AND a.doc_id = :i AND a.round = (SELECT max(round) FROM approval_steps "
+        "WHERE doc_type = 'purchase_order' AND doc_id = :i) ORDER BY a.seq"), {"i": oid}))
+
+
+def submit_order(s: Session, oid: Any, email: str) -> dict[str, Any]:
+    r = _get_order(s, oid)
+    if r.status != "draft":
+        raise ProcError("This order has already been sent for approval.", 409)
+    # Checked again now: the vendor's approval or what is left may have changed since the draft was saved.
+    _check_lines(s, r.project_code, r.vendor_id, r.lines, exclude_order=r.id)
+    pol = policy(s)
+    try:
+        chain = ap.plan(pol["steps"], approval_store.holders(s), email, _today())
+    except ap.ApprovalError as err:
+        raise ProcError(str(err)) from None
+    rnd = int(s.execute(text("SELECT coalesce(max(round), 0) FROM approval_steps WHERE doc_type = 'purchase_order' AND doc_id = :i"),
+                        {"i": oid}).scalar_one()) + 1
+    for seq, duty in enumerate(chain, 1):
+        why = "Purchase approvals" if duty in pol["steps"] else "No one holds the duty; the CEO approves instead"
+        s.execute(text("INSERT INTO approval_steps (tenant_id, doc_type, doc_id, round, seq, duty, reasons) "
+                       "VALUES (current_setting('app.tenant_id')::uuid, 'purchase_order', :i, :r, :q, :d, :why)"),
+                  {"i": oid, "r": rnd, "q": seq, "d": duty, "why": why})
+    s.execute(text("UPDATE purchase_orders SET status = 'pending_approval', submitted_by = :e, submitted_at = now(), return_note = NULL, "
+                   "updated_at = now() WHERE id = :i"), {"i": oid, "e": email})
+    return order(s, oid, email)
+
+
+def _current(s: Session, r: Any, email: str) -> tuple[Any, str]:
+    if r.status != "pending_approval":
+        raise ProcError("This order is not waiting for approval.", 409)
+    steps = _steps(s, r.id)
+    cur = next((x for x in steps if x.status == "pending"), None)
+    if cur is None:
+        raise ProcError("This order has no open approval step.", 409)
+    as_ = ap.acting_as(cur.duty, approval_store.holders(s), email, _today())
+    if not as_:
+        raise ProcError(f"This step is for the {ap.DUTIES[cur.duty]}. You do not hold that duty or stand in for it today.", 403)
+    if email == r.submitted_by:
+        raise ProcError("You sent this order for approval, so someone else must approve it.", 409)
+    if any(x.acted_by == email for x in steps if x.status == "approved"):
+        raise ProcError("You have already approved an earlier step; each step needs a different person.", 409)
+    return cur, as_
+
+
+def decide_order(s: Session, oid: Any, email: str, approve_it: bool, note: str) -> dict[str, Any]:
+    r = _get_order(s, oid)
+    step, as_ = _current(s, r, email)
+    note = note.strip()[:1000]
+    if not approve_it and len(note) < 5:
+        raise ProcError("Say what should change, so Purchase knows what to do.")
+    if approve_it:
+        s.execute(text("UPDATE approval_steps SET status = 'approved', acted_by = :e, acted_as = :a, note = :n, acted_at = now() WHERE id = :i"),
+                  {"i": step.id, "e": email, "a": as_, "n": note or None})
+        if not any(x.status == "pending" for x in _steps(s, oid)):
+            s.execute(text("UPDATE purchase_orders SET status = 'approved', approved_at = now(), updated_at = now() WHERE id = :i"), {"i": oid})
+            # Ordered cost is now committed; it leaves the estimate to complete so the forecast does not count it twice.
+            s.execute(text("UPDATE projects SET committed_cost = committed_cost + :t, "
+                           "estimate_to_complete = greatest(estimate_to_complete - :t, 0) WHERE code = :c"),
+                      {"t": r.taxable, "c": r.project_code})
+    else:
+        s.execute(text("UPDATE approval_steps SET status = 'returned', acted_by = :e, acted_as = :a, note = :n, acted_at = now() WHERE id = :i"),
+                  {"i": step.id, "e": email, "a": as_, "n": note})
+        s.execute(text("UPDATE approval_steps SET status = 'cancelled' WHERE doc_type = 'purchase_order' AND doc_id = :i AND status = 'pending'"),
+                  {"i": oid})
+        s.execute(text("UPDATE purchase_orders SET status = 'draft', return_note = :n, updated_at = now() WHERE id = :i"),
+                  {"i": oid, "n": f"{ap.DUTIES[step.duty]}: {note}"})
+    return order(s, oid, email)
+
+
+def cancel_order(s: Session, oid: Any, email: str) -> dict[str, Any]:
+    r = _get_order(s, oid)
+    if r.status != "draft":
+        raise ProcError("Only a draft can be cancelled. An order waiting for approval can be sent back by an approver first.", 409)
+    s.execute(text("UPDATE purchase_orders SET status = 'cancelled', updated_at = now() WHERE id = :i"), {"i": oid})
+    return order(s, oid, email)
+
+
+def _budget_check(s: Session, r: Any) -> dict[str, Any]:
+    """What approvers need to see: rates above budget, and whether the project would go over its budget."""
+    over_lines = []
+    for x in r.lines:
+        diff = (Decimal(x["rate"]) - Decimal(x["budget_rate"])) * Decimal(x["qty"])
+        if diff > 0:
+            over_lines.append({"name": x["name"], "rate": x["rate"], "budget_rate": x["budget_rate"], "over_by": _money(diff)})
+    budget_lines = sum((Decimal(x["qty"]) * Decimal(x["budget_rate"]) for x in r.lines), Decimal(0))
+    p = _project(s, r.project_code)
+    waiting = Decimal(s.execute(text(
+        "SELECT coalesce(sum(taxable), 0) FROM purchase_orders WHERE project_code = :c AND status = 'pending_approval' AND id <> :i"),
+        {"c": r.project_code, "i": r.id}).scalar_one())
+    counted = Decimal(0) if r.status == "approved" else r.taxable
+    after = p.actual_cost + p.committed_cost + waiting + counted
+    return {"budget_for_lines": _money(budget_lines), "order_value": _money(r.taxable),
+            "difference": _money(r.taxable - budget_lines), "over_lines": over_lines,
+            "project_budget": _money(p.budget_cost), "project_after": _money(after),
+            "project_over_by": _money(max(after - p.budget_cost, Decimal(0)))}
+
+
+def order(s: Session, oid: Any, viewer: str) -> dict[str, Any]:
+    r = _get_order(s, oid)
+    names = _names(s)
+    v = vendor(s, r.vendor_id)
+    p = _project(s, r.project_code)
+    holders = approval_store.holders(s)
+    steps = _steps(s, r.id) if r.submitted_at else []
+    cur = next((x for x in steps if x.status == "pending"), None) if r.status == "pending_approval" else None
+    can_act, as_ = False, None
+    if cur:
+        as_ = ap.acting_as(cur.duty, holders, viewer, _today())
+        can_act = bool(as_) and viewer != r.submitted_by and not any(x.acted_by == viewer for x in steps if x.status == "approved")
+    pol = policy(s)
+    return {
+        "id": str(r.id), "number": r.number, "status": r.status, "status_label": STATUS_LABELS[r.status],
+        "project": r.project_code, "project_name": p.name, "customer": p.customer, "city": p.city, "site_state": getattr(p, "site_state", None),
+        "vendor": v, "lines": [{**x, "category_label": CATEGORIES.get(x["category"], x["category"]),
+                                "amount": _money(Decimal(x["qty"]) * Decimal(x["rate"]))} for x in r.lines],
+        "gst_rate": f"{r.gst_rate.normalize():f}", "taxable": _money(r.taxable), "gst": _money(r.gst), "total": _money(r.total),
+        "delivery_date": r.delivery_date.isoformat() if r.delivery_date else None, "deliver_to": r.deliver_to,
+        "terms": r.terms, "note": r.note, "return_note": r.return_note,
+        "created_by": names.get(r.created_by, r.created_by), "created_email": r.created_by, "created_at": r.created_at.isoformat(),
+        "submitted_by": names.get(r.submitted_by or "", r.submitted_by), "submitted_at": r.submitted_at.isoformat() if r.submitted_at else None,
+        "approved_at": r.approved_at.isoformat() if r.approved_at else None,
+        "budget": _budget_check(s, r),
+        "approval": {
+            "policy": describe_policy(pol),
+            "steps": [{"seq": x.seq, "duty": x.duty, "label": ap.DUTIES[x.duty], "status": x.status,
+                       "holder": holders[x.duty].name if x.duty in holders else None,
+                       "acted_by": x.acted_name or x.acted_by, "acted_as": x.acted_as, "note": x.note,
+                       "acted_at": x.acted_at.isoformat() if x.acted_at else None} for x in steps],
+            "current": cur.duty if cur else None, "current_label": ap.DUTIES[cur.duty] if cur else None,
+            "can_act": can_act, "acting_as": as_ if can_act else None,
+        },
+    }
+
+
+def orders(s: Session, code: str | None = None, status: str | None = None) -> list[dict[str, Any]]:
+    names = _names(s)
+    rows = s.execute(text(
+        "SELECT o.*, v.name AS vendor_name, p.name AS project_name, "
+        "(SELECT a.duty FROM approval_steps a WHERE a.doc_type = 'purchase_order' AND a.doc_id = o.id AND a.status = 'pending' "
+        " ORDER BY a.round DESC, a.seq LIMIT 1) AS waiting_duty "
+        "FROM purchase_orders o JOIN vendors v ON v.id = o.vendor_id JOIN projects p ON p.code = o.project_code "
+        "WHERE (CAST(:c AS text) IS NULL OR o.project_code = :c) AND (CAST(:st AS text) IS NULL OR o.status = :st) "
+        "ORDER BY o.created_at DESC"), {"c": code, "st": status}).all()
+    return [{"id": str(r.id), "number": r.number, "status": r.status, "status_label": STATUS_LABELS[r.status],
+             "waiting_for": ap.DUTIES[r.waiting_duty] if r.waiting_duty and r.status == "pending_approval" else None,
+             "project": r.project_code, "project_name": r.project_name, "vendor": r.vendor_name, "vendor_id": str(r.vendor_id),
+             "lines": len(r.lines), "summary": ", ".join(x["name"] for x in r.lines[:2]) + (f" and {len(r.lines) - 2} more" if len(r.lines) > 2 else ""),
+             "taxable": _money(r.taxable), "total": _money(r.total), "returned": bool(r.return_note) and r.status == "draft",
+             "delivery_date": r.delivery_date.isoformat() if r.delivery_date else None,
+             "created_by": names.get(r.created_by, r.created_by), "created_at": r.created_at.isoformat(),
+             "approved_at": r.approved_at.isoformat() if r.approved_at else None} for r in rows]
+
+
+# ---- per project ------------------------------------------------------------------------------------
+
+def _money_summary(s: Session, p: Any) -> dict[str, Any]:
+    agg = s.execute(text(
+        "SELECT coalesce(sum(taxable) FILTER (WHERE status = 'pending_approval'), 0) AS waiting, "
+        "coalesce(sum(taxable) FILTER (WHERE status = 'approved'), 0) AS ordered, "
+        "coalesce(sum(taxable) FILTER (WHERE status = 'draft'), 0) AS drafts FROM purchase_orders WHERE project_code = :c"),
+        {"c": p.code}).first()
+    assert agg is not None
+    billed = Decimal(s.execute(text(
+        "SELECT coalesce(sum(taxable), 0) FROM finance_documents WHERE doc_type = 'vendor_bill' AND project_code = :c"),
+        {"c": p.code}).scalar_one())
+    left = p.budget_cost - p.actual_cost - p.committed_cost - agg.waiting
+    return {"budget": _money(p.budget_cost), "spent": _money(p.actual_cost), "committed": _money(p.committed_cost),
+            "waiting": _money(agg.waiting), "drafts": _money(agg.drafts), "ordered_here": _money(agg.ordered),
+            "billed": _money(billed), "left": _money(left), "over": left < 0}
+
+
+def project(s: Session, code: str, viewer: str) -> dict[str, Any]:
+    p = _project(s, code)
+    ensure_materials(s, code, viewer)
+    mats = materials(s, code)
+    acting, who = _approver(s, viewer)
+    return {"code": p.code, "name": p.name, "customer": p.customer, "city": p.city, "stage": p.stage,
+            "capacity_kwp": str(p.capacity_kwp), "open": p.stage != "handed_over",
+            "money": _money_summary(s, p), "materials": mats,
+            "materials_budget": _money(sum((Decimal(m["budget"]) for m in mats), Decimal(0))),
+            "has_bom_source": p.quotation_id is not None,
+            "orders": orders(s, code), "requests": requests(s, code),
+            "request_approver": who, "can_decide_requests": bool(acting)}
+
+
+def projects(s: Session) -> list[dict[str, Any]]:
+    rows = s.execute(text(
+        "SELECT p.*, pa.name AS customer, (SELECT count(*) FROM project_materials m WHERE m.project_code = p.code) AS lines "
+        "FROM projects p JOIN parties pa ON pa.id = p.party_id ORDER BY p.code")).all()
+    return [{"code": r.code, "name": r.name, "customer": r.customer, "stage": r.stage, "materials": int(r.lines),
+             "money": _money_summary(s, r)} for r in rows]
+
+
+def waiting_for(s: Session, email: str) -> dict[str, list[dict[str, Any]]]:
+    """Orders and requests this person can decide today, for the Approvals inbox."""
+    holders = approval_store.holders(s)
+    today = _today()
+    out_orders = []
+    for o in orders(s, status="pending_approval"):
+        r = _get_order(s, o["id"])
+        steps = _steps(s, r.id)
+        cur = next((x for x in steps if x.status == "pending"), None)
+        if not cur or r.submitted_by == email or any(x.acted_by == email for x in steps if x.status == "approved"):
+            continue
+        as_ = ap.acting_as(cur.duty, holders, email, today)
+        if as_:
+            over = _budget_check(s, r)
+            out_orders.append({**o, "kind": "purchase_order", "duty": ap.DUTIES[cur.duty], "acting_as": as_,
+                               "submitted_at": r.submitted_at.isoformat() if r.submitted_at else None,
+                               "over_budget": bool(over["over_lines"]) or Decimal(over["project_over_by"]) > 0})
+    acting, _ = _approver(s, email)
+    reqs = [dict(x, kind="material_request", acting_as=acting) for x in requests(s, status="pending")
+            if acting and x["requested_email"] != email]
+    return {"orders": out_orders, "requests": reqs}

@@ -20,7 +20,7 @@ from . import tenant_config
 from .approvals import DUTIES, Holder
 from .auth import Principal
 
-AREAS = {"quotations": "Quotation policy", "approvers": "Approvers"}
+AREAS = {"quotations": "Quotation policy", "approvers": "Approvers", "procurement": "Purchase approvals"}
 
 
 def holders(s: Session) -> dict[str, Holder]:
