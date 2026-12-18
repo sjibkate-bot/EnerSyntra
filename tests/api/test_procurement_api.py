@@ -12,6 +12,16 @@ pytestmark = pytest.mark.skipif(not POSTGRES, reason="needs PostgreSQL")
 P = "/api/supply"
 
 
+PDF = b"%PDF-1.4\n1 0 obj << >> endobj\ntrailer << >>\n%%EOF\n"
+BANK = {"bank_account_name": "Vidarbha Solar Traders", "bank_name": "State Bank of India", "bank_account_number": "30219874561",
+        "bank_ifsc": "SBIN0001234", "bank_branch": "Sitabuldi, Nagpur"}
+
+
+def _upload(client, h, vid, category):
+    return client.post(f"/api/records/vendor/{vid}/attachments", headers=h, data={"category": category},
+                       files={"file": (f"{category}.pdf", PDF, "application/pdf")})
+
+
 def _vendor(client, h, name):
     return next(v for v in client.get(f"{P}/vendors", headers=h).json()["vendors"] if v["name"] == name)
 
@@ -25,14 +35,18 @@ def test_vendors_makes_and_approval(client):
     data = client.get(f"{P}/vendors", headers=rohan).json()
     assert data["approver"] == "Purchase head" and not data["can_approve"]
     assert client.get(f"{P}/vendors", headers=meera).json()["can_approve"]
-    new = {"name": "Vidarbha Solar Traders", "city": "Nagpur", "contact_name": "Ravi Kale", "phone": "98220 11111",
-           "supplies": [{"category": "module", "makes": ["Aditya Solar", "aditya solar", " Bharat PV "]}]}
+    new = {"name": "Vidarbha Solar Traders", "city": "Nagpur", "contact_name": "Ravi Kale", "phone": "98220 11111", "pan": "AAKFV1234Q",
+           "supplies": [{"category": "module", "makes": ["Aditya Solar", "aditya solar", " Bharat PV "]}], **BANK}
     r = client.post(f"{P}/vendors", headers=rohan, json=new)
     assert r.status_code == 201 and r.json()["supplies"][0]["makes"] == ["Aditya Solar", "Bharat PV"] and not r.json()["approved"]
     vid = r.json()["id"]
     assert client.post(f"{P}/vendors", headers=rohan, json=new).status_code == 409
     assert client.post(f"{P}/vendors", headers=rohan, json={**new, "name": "No supplies", "supplies": []}).status_code == 422
     assert client.post(f"{P}/vendors/{vid}/approve", headers=rohan).status_code == 403
+    r = client.post(f"{P}/vendors/{vid}/approve", headers=meera)
+    assert r.status_code == 422 and "PAN card" in r.text and "Cancelled cheque" in r.text
+    for cat in ("pan_card", "cancelled_cheque"):
+        assert _upload(client, rohan, vid, cat).status_code == 201
     assert client.post(f"{P}/vendors/{vid}/approve", headers=meera).json()["approved"]
     # Contact details can change freely; what the vendor is approved for cannot change without approval again.
     r = client.put(f"{P}/vendors/{vid}", headers=rohan, json={**new, "phone": "98220 22222"})
@@ -154,3 +168,66 @@ def test_access_isolation_and_policy(client):
     change = next(c for c in client.get("/api/approvals", headers=suresh).json()["changes"] if c["area"] == "procurement")
     assert client.post(f"/api/approvals/changes/{change['id']}/reject", headers=suresh, json={"note": "Keep all three for now."}).status_code == 200
     assert client.get(f"{P}/policy", headers=admin).json()["steps"] == ["purchase_head", "finance_head", "ceo"]
+
+
+def test_vendor_onboarding_details_documents_and_terms(client):
+    rohan, meera, arjun, amit = (login(client, e) for e in
+                                 ("purchase@iniksa.com", "projects@iniksa.com", "service@iniksa.com", "finance@iniksa.com"))
+    base = {"name": "Godavari Fasteners", "city": "Nanded", "supplies": [{"category": "structure", "makes": []}], "payment_days": 30, **BANK}
+    bad = [({"pan": "ABC"}, "PAN does not look right"), ({"gstin": "27AAKFV1234Q1Z5", "pan": "AAKFX1234Q"}, "does not match"),
+           ({"bank_ifsc": "SBIN1234"}, "IFSC"), ({"bank_account_number": "12AB"}, "digits"),
+           ({"udyam_number": "UDYAM-MH-26-0012345"}, "MSME category"),
+           ({"msme_category": "micro", "udyam_number": "UDYAM-MH-26-0012345", "payment_days": 60}, "within 45 days")]
+    for extra, text in bad:
+        r = client.post(f"{P}/vendors", headers=rohan, json={**base, **extra})
+        assert r.status_code == 422 and text in r.text, (extra, r.text)
+    # A trader registered as micro is not covered by the 45-day rule; a medium enterprise is not either.
+    assert client.post(f"{P}/vendors", headers=rohan, json={**base, "name": "Trader Co", "msme_category": "micro",
+                       "udyam_number": "UDYAM-MH-26-0012346", "msme_trader": True, "payment_days": 60}).status_code == 201
+    r = client.post(f"{P}/vendors", headers=rohan, json={**base, "gstin": "27AAKFG4410M1ZX", "msme_category": "small",
+                                                       "udyam_number": "UDYAM-MH-26-0099881",
+                                                       "payment_terms": "Full payment within 30 days of delivery."})
+    assert r.status_code == 201
+    v = r.json()
+    assert v["pan"] == "AAKFG4410M" and v["msme_protected"] and v["bank"]["account_number"] == "30219874561"
+    assert {d["category"] for d in v["documents"] if d["required"]} == {"gst_certificate", "pan_card", "cancelled_cheque", "msme_certificate"}
+    vid = v["id"]
+    # Vendor documents only on vendors; lead documents not on vendors.
+    assert _upload(client, rohan, vid, "electricity_bill").status_code == 422
+    lead = client.get("/api/crm/leads", headers=login(client, "sales@iniksa.com")).json()
+    lid = (lead["leads"] if isinstance(lead, dict) else lead)[0]["id"]
+    assert client.post(f"/api/records/lead/{lid}/attachments", headers=login(client, "sales@iniksa.com"), data={"category": "pan_card"},
+                       files={"file": ("p.pdf", PDF, "application/pdf")}).status_code == 422
+    assert _upload(client, arjun, vid, "pan_card").status_code == 403           # service: view only
+    for cat in ("gst_certificate", "pan_card", "cancelled_cheque"):
+        _upload(client, rohan, vid, cat)
+    r = client.post(f"{P}/vendors/{vid}/approve", headers=meera)
+    assert r.status_code == 422 and "Udyam" in r.text
+    _upload(client, rohan, vid, "msme_certificate")
+    assert client.post(f"{P}/vendors/{vid}/approve", headers=meera).json()["missing"] == []
+    # Bank account in full for Purchase and Finance; masked for others.
+    assert client.get(f"{P}/vendors/{vid}", headers=amit).json()["bank"]["account_number"] == "30219874561"
+    masked = client.get(f"{P}/vendors/{vid}", headers=arjun).json()["bank"]
+    assert masked["account_number"] == "•••• 4561" and masked["masked"]
+    # Saving with the masked number keeps the stored one and the approval; a new account needs approval again.
+    full = client.get(f"{P}/vendors/{vid}", headers=rohan).json()
+    keep = {**base, "gstin": "27AAKFG4410M1ZX", "msme_category": "small", "udyam_number": "UDYAM-MH-26-0099881",
+            "payment_terms": full["payment_terms"], "bank_account_number": "•••• 4561", "phone": "98000 00000"}
+    assert client.put(f"{P}/vendors/{vid}", headers=rohan, json=keep).json()["approved"]
+    r = client.put(f"{P}/vendors/{vid}", headers=rohan, json={**keep, "bank_account_number": "30219874999"}).json()
+    assert not r["approved"] and r["reset_because"] == ["bank account"]
+    client.post(f"{P}/vendors/{vid}/approve", headers=meera)
+
+    # The vendor's payment terms come onto a new order; a different vendor brings its own; MSME limit holds on the order.
+    mat = _material(client, rohan, "PRJ-002", "STR-MS")
+    r = client.post(f"{P}/projects/PRJ-002/orders", headers=rohan, json={"vendor_id": vid, "lines": [{"material_id": mat["id"], "qty": 10, "rate": "2100"}]})
+    o = r.json()
+    assert o["payment_terms"] == "Full payment within 30 days of delivery." and o["payment_days"] == 30
+    r = client.put(f"{P}/orders/{o['id']}", headers=rohan, json={"payment_days": 60})
+    assert r.status_code == 422 and "45 days" in r.text
+    shakti = _vendor(client, rohan, "Shakti Mounting Structures")
+    r = client.put(f"{P}/orders/{o['id']}", headers=rohan, json={"vendor_id": shakti["id"], "lines": [{"material_id": mat["id"], "qty": 10, "rate": "2100", "make": "Shakti"}]}).json()
+    assert r["payment_terms"].startswith("20% advance") and r["vendor"]["name"] == "Shakti Mounting Structures"
+    r = client.put(f"{P}/orders/{o['id']}", headers=rohan, json={"payment_terms": "Paid on delivery.", "payment_days": 0}).json()
+    assert r["payment_terms"] == "Paid on delivery." and r["payment_days"] == 0
+    client.post(f"{P}/orders/{o['id']}/cancel", headers=rohan)

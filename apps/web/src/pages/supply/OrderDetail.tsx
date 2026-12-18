@@ -118,6 +118,7 @@ function OrderLines({ o }: { o: Order }) {
           <dt>GST at {o.gst_rate}%</dt><dd>{inr2(o.gst)}</dd>
           <dt className="grand">Total</dt><dd className="grand">{inr2(o.total)}</dd>
         </dl>
+        <p className="fine">Payment: {o.payment_terms}{o.payment_days != null ? ` (${o.payment_days} days)` : ""}</p>
         {o.terms && <p className="fine">Terms: {o.terms}</p>}
       </div>
     </section>
@@ -129,7 +130,8 @@ function DraftEditor({ o, onSaved }: { o: Order; onSaved: (m: string) => void })
   const vendors = o.vendors ?? [];
   const [vendorId, setVendorId] = useState(o.vendor.id);
   const [lines, setLines] = useState<DraftLine[]>([]);
-  const [f, setF] = useState({ delivery_date: o.delivery_date ?? "", deliver_to: o.deliver_to, gst_rate: o.gst_rate, terms: o.terms, note: o.note });
+  const [f, setF] = useState({ delivery_date: o.delivery_date ?? "", deliver_to: o.deliver_to, gst_rate: o.gst_rate, terms: o.terms, note: o.note,
+    payment_terms: o.payment_terms, payment_days: String(o.payment_days ?? o.vendor.payment_days) });
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     setLines(o.lines.map((l) => ({ material_id: l.material_id, qty: l.qty, rate: l.rate, make: l.make, on: true })));
@@ -138,7 +140,14 @@ function DraftEditor({ o, onSaved }: { o: Order; onSaved: (m: string) => void })
   // Lines on this draft count as available to it again while editing.
   const materials = o.materials ?? [];
   const chosen = lines.filter((l) => l.on);
-  const body = () => JSON.stringify({ vendor_id: vendorId, lines: chosen, ...f, delivery_date: f.delivery_date || null });
+  const body = () => JSON.stringify({ vendor_id: vendorId, lines: chosen, ...f, delivery_date: f.delivery_date || null,
+    payment_days: f.payment_days === "" ? null : Number(f.payment_days) });
+  // Choosing another vendor brings that vendor's payment terms, which can then be changed for this order.
+  const pickVendor = (id: string) => {
+    setVendorId(id);
+    const nv = vendors.find((v) => v.id === id);
+    if (nv) setF((x) => ({ ...x, payment_terms: nv.payment_terms, payment_days: String(nv.payment_days) }));
+  };
   const save = useMutation({
     mutationFn: () => api<Order>(`/api/supply/orders/${o.id}`, { method: "PUT", body: body() }),
     onSuccess: () => { qc.invalidateQueries({ queryKey: ["supply"] }); setError(null); onSaved("Draft saved."); },
@@ -166,7 +175,7 @@ function DraftEditor({ o, onSaved }: { o: Order; onSaved: (m: string) => void })
       <div className="panel-body">
         <div className="form-grid">
           <label className="field"><span className="field-label">Vendor</span>
-            <select value={vendorId} onChange={(e) => setVendorId(e.target.value)}>
+            <select value={vendorId} onChange={(e) => pickVendor(e.target.value)}>
               {vendors.map((v) => <option key={v.id} value={v.id}>{v.name} ({v.supplies.map((s) => CATEGORY_LABEL[s.category]).join(", ")})</option>)}
             </select>
           </label>
@@ -182,6 +191,12 @@ function DraftEditor({ o, onSaved }: { o: Order; onSaved: (m: string) => void })
         <div style={{ marginTop: 18 }}><LineEditor materials={materials} vendor={vendor} lines={lines} setLines={setLines} /></div>
         <p className="muted">{chosen.length} {chosen.length === 1 ? "line" : "lines"} · {inr2(taxable)} before GST · {inr2(taxable * (1 + Number(f.gst_rate || 0) / 100))} with GST</p>
         <div className="form-grid">
+          <label className="field"><span className="field-label">Payment days</span>
+            <input inputMode="numeric" value={f.payment_days} onChange={(e) => setF({ ...f, payment_days: e.target.value })} />
+            <span className="field-hint">{vendor?.msme_protected ? "MSME (micro or small): 45 days at most." : "From the vendor; change for this order if agreed."}</span></label>
+          <label className="field"><span className="field-label">Payment terms</span>
+            <textarea rows={2} value={f.payment_terms} onChange={(e) => setF({ ...f, payment_terms: e.target.value })} />
+            <span className="field-hint">From {vendor?.name ?? "the vendor"}.</span></label>
           <label className="field field-wide"><span className="field-label">Terms printed on the order</span>
             <textarea rows={3} value={f.terms} onChange={(e) => setF({ ...f, terms: e.target.value })} /></label>
           <label className="field field-wide"><span className="field-label">Note for the approvers</span>

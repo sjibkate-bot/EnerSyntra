@@ -13,25 +13,60 @@ from enersynvra.supply import procurement as proc
 
 PURCHASE, PURCHASE_HEAD, FINANCE_HEAD, CEO = "purchase@iniksa.com", "projects@iniksa.com", "finance@iniksa.com", "owner@iniksa.com"
 
+def specimen_pdf(title: str, lines: list[str]) -> bytes:
+    """A one-page PDF marked SPECIMEN, standing in for a scanned document in the demo."""
+    def esc(t: str) -> str:
+        return t.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+    body = ["BT /F1 22 Tf 60 760 Td (" + esc(title) + ") Tj ET", "BT /F1 40 Tf 1 0 0 1 150 420 Tm 0.85 g (SPECIMEN) Tj ET"]
+    body += [f"BT /F1 12 Tf 60 {720 - 20 * i} Td ({esc(t)}) Tj ET" for i, t in enumerate(lines + ["Fictional demo document."])]
+    stream = "\n".join(body).encode("latin-1")
+    objs = [b"<< /Type /Catalog /Pages 2 0 R >>", b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
+            b"<< /Length " + str(len(stream)).encode() + b" >>\nstream\n" + stream + b"\nendstream",
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"]
+    out, offsets = bytearray(b"%PDF-1.4\n"), []
+    for i, o in enumerate(objs, 1):
+        offsets.append(len(out))
+        out += f"{i} 0 obj\n".encode() + o + b"\nendobj\n"
+    xref = len(out)
+    out += f"xref\n0 {len(objs) + 1}\n0000000000 65535 f \n".encode() + b"".join(f"{x:010d} 00000 n \n".encode() for x in offsets)
+    out += f"trailer\n<< /Size {len(objs) + 1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode()
+    return bytes(out)
+
+
 VENDORS: list[dict[str, Any]] = [
     {"name": "Suryadeep Modules Pvt Ltd", "contact_name": "Nikhil Shah", "phone": "98250 41188", "email": "sales@suryadeep.example",
      "address": "Plot 22, Sachin GIDC, Surat", "city": "Surat", "payment_days": 30,
-     "supplies": [{"category": "module", "makes": ["Aditya Solar", "Bharat PV"]}], "approve": True},
+     "supplies": [{"category": "module", "makes": ["Aditya Solar", "Bharat PV"]}], "approve": True,
+     "gstin": "24AAKCS6614R1Z8", "payment_terms": "10% advance with the order; balance within 30 days of delivery and inspection.",
+     "bank": ("Suryadeep Modules Pvt Ltd", "Kotak Mahindra Bank", "4511829930", "KKBK0002561", "Sachin, Surat")},
     {"name": "Konkan Cables and Wires", "contact_name": "Prakash Sawant", "phone": "98200 73314", "email": "orders@konkancables.example",
      "address": "Wagle Estate, Thane", "city": "Thane", "payment_days": 45,
-     "supplies": [{"category": "cable", "makes": []}], "approve": True},
+     "supplies": [{"category": "cable", "makes": []}], "approve": True, "gstin": "27AAFFK2287P1Z3",
+     "msme_category": "small", "udyam_number": "UDYAM-MH-33-0048812",
+     "payment_terms": "Full payment within 45 days of delivery (MSME: small enterprise).",
+     "bank": ("Konkan Cables and Wires", "Bank of Maharashtra", "60341127788", "MAHB0001187", "Wagle Estate, Thane")},
     {"name": "Shakti Mounting Structures", "contact_name": "Ganesh Pawar", "phone": "97650 22019", "email": "ganesh@shaktimounts.example",
      "address": "Ambad MIDC, Nashik", "city": "Nashik", "payment_days": 30,
-     "supplies": [{"category": "structure", "makes": ["Shakti"]}], "approve": True},
+     "supplies": [{"category": "structure", "makes": ["Shakti"]}], "approve": True, "gstin": "27AAQCS9931H1Z1",
+     "msme_category": "medium", "udyam_number": "UDYAM-MH-20-0103345",
+     "payment_terms": "20% advance with the order; balance within 30 days of each delivery.",
+     "bank": ("Shakti Mounting Structures Pvt Ltd", "HDFC Bank", "50200041237718", "HDFC0000913", "Ambad, Nashik")},
     {"name": "Patil Electricals", "contact_name": "Sachin Patil", "phone": "98220 64410", "email": "patil.electricals@example.com",
      "address": "Bhosari, Pune", "city": "Pune", "payment_days": 15,
-     "supplies": [{"category": "service", "makes": []}, {"category": "bos", "makes": []}], "approve": True},
+     "supplies": [{"category": "service", "makes": []}, {"category": "bos", "makes": []}], "approve": True, "gstin": "27ABCPP4410D1Z6",
+     "msme_category": "micro", "udyam_number": "UDYAM-MH-26-0071139",
+     "payment_terms": "Running bills monthly against measured work; paid within 15 days of a correct bill (MSME: micro enterprise).",
+     "bank": ("Patil Electricals", "Janata Sahakari Bank", "021120100004471", "JSBP0000021", "Bhosari, Pune")},
     {"name": "Deccan Power Electronics", "contact_name": "Farhan Qureshi", "phone": "99230 18877", "email": "farhan@deccanpe.example",
      "address": "Kharadi, Pune", "city": "Pune", "payment_days": 30,
-     "supplies": [{"category": "inverter", "makes": ["Volta Grid", "Sunline"]}, {"category": "bos", "makes": []}], "approve": True},
+     "supplies": [{"category": "inverter", "makes": ["Volta Grid", "Sunline"]}, {"category": "bos", "makes": []}], "approve": True,
+     "gstin": "27AAHCD5528K1ZQ", "payment_terms": "30% advance with the order; balance before dispatch.",
+     "bank": ("Deccan Power Electronics Pvt Ltd", "ICICI Bank", "039805004417", "ICIC0000398", "Kharadi, Pune")},
     {"name": "Nashik Earthing Solutions", "contact_name": "Amol Jadhav", "phone": "98903 55120", "email": "",
      "address": "Satpur, Nashik", "city": "Nashik", "payment_days": 30, "gstin": "27AAKFN7741L1Z9",
-     "supplies": [{"category": "bos", "makes": []}], "approve": False},
+     "supplies": [{"category": "bos", "makes": []}], "approve": False, "msme_category": "micro", "udyam_number": "UDYAM-MH-19-0220456",
+     "bank": ("Nashik Earthing Solutions", "Saraswat Bank", "", "", "")},
 ]
 
 # Bills of materials for two projects that were set up before quotations opened projects (so none came with one).
@@ -54,12 +89,22 @@ def _line(s: Session, code: str, item: str, qty: int, rate: str, make: str = "")
 
 
 def seed_procurement(s: Session) -> None:
-    existing = {r.name: r.id for r in s.execute(text("SELECT id, name FROM vendors"))}
     for v in VENDORS:
-        body = {k: v.get(k) for k in ("name", "contact_name", "phone", "email", "address", "city", "payment_days", "supplies", "gstin")}
-        if v["name"] in existing:
-            body["gstin"] = s.execute(text("SELECT gstin FROM vendors WHERE id = :i"), {"i": existing[v["name"]]}).scalar()
-        out = proc.save_vendor(s, existing.get(v["name"]), body, PURCHASE)
+        vid = s.execute(text("SELECT id FROM vendors WHERE name = :n"), {"n": v["name"]}).scalar()
+        body = {k: v.get(k) for k in ("name", "contact_name", "phone", "email", "address", "city", "payment_days", "supplies", "gstin",
+                                      "msme_category", "udyam_number", "payment_terms")}
+        name, bank, acc, ifsc, branch = v["bank"]
+        body.update({"bank_account_name": name, "bank_name": bank, "bank_account_number": acc, "bank_ifsc": ifsc, "bank_branch": branch})
+        out = proc.save_vendor(s, vid, body, PURCHASE)
+        docs = [("pan_card", "PAN card.pdf", ["Permanent Account Number", out["pan"] or ""])] if out["pan"] else []
+        if out["gstin"]:
+            docs.append(("gst_certificate", "GST registration certificate.pdf", ["Form GST REG-06", f"GSTIN {out['gstin']}", out["name"]]))
+        if acc:
+            docs.append(("cancelled_cheque", "Cancelled cheque.pdf", [bank, f"A/c {acc}  IFSC {ifsc}", "CANCELLED"]))
+        if out["udyam_number"] and v["approve"]:
+            docs.append(("msme_certificate", "Udyam registration certificate.pdf", [out["udyam_number"], f"Enterprise type: {out['msme_label']}"]))
+        for cat, fname, lines in docs:
+            proc.attach_document(s, out["id"], cat, fname, specimen_pdf(proc.DOC_LABELS[cat], lines), PURCHASE, "Rohan Desai")
         if v["approve"]:
             proc.approve_vendor(s, out["id"], PURCHASE_HEAD)
 

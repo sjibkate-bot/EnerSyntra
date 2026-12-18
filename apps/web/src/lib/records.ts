@@ -1,8 +1,8 @@
 // Comments, activity and attachments on leads and opportunities.
 import { api, session } from "./api";
 
-export type EntityType = "lead" | "opportunity" | "survey";
-export const ENTITY_MODULE = { lead: "acquisition", opportunity: "acquisition", survey: "engineering" } as const;
+export type EntityType = "lead" | "opportunity" | "survey" | "vendor";
+export const ENTITY_MODULE = { lead: "acquisition", opportunity: "acquisition", survey: "engineering", vendor: "supply" } as const;
 
 export type ActivityEntry = {
   id: string;
@@ -19,7 +19,7 @@ export type ActivityEntry = {
 
 export type Attachment = {
   id: string;
-  category: "electricity_bill" | "site_photo" | "site_video" | "other";
+  category: "electricity_bill" | "site_photo" | "site_video" | "other" | "gst_certificate" | "pan_card" | "cancelled_cheque" | "msme_certificate";
   category_label: string;
   filename: string;
   content_type: string;
@@ -29,7 +29,7 @@ export type Attachment = {
   from_lead: boolean;
 };
 
-export type FileCategory = { key: Attachment["category"]; label: string; types: string[]; max_mb: number };
+export type FileCategory = { key: Attachment["category"]; label: string; types: string[]; max_mb: number; for?: EntityType[] };
 
 /** A short-lived URL to show a file in the browser (img, video, or a PDF tab). */
 export async function fileLink(id: string, download = false): Promise<string> {

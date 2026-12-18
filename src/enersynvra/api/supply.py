@@ -51,10 +51,23 @@ def overview(user: Principal = Depends(VIEW), s: Session = Depends(tenant_db)) -
 
 # ---- vendors ------------------------------------------------------------------------------------------
 
+def _full_bank(ctx: UserContext) -> bool:
+    """Vendor bank account numbers in full for Purchase (who enter them) and Finance (who pay); masked for everyone else."""
+    return access.allows(ctx.levels, "supply", "edit") or access.allows(ctx.levels, "finance", "view")
+
+
 @router.get("/vendors")
-def list_vendors(user: Principal = Depends(VIEW), s: Session = Depends(tenant_db)) -> dict[str, Any]:
+def list_vendors(user: Principal = Depends(VIEW), ctx: UserContext = Depends(user_context), s: Session = Depends(tenant_db)) -> dict[str, Any]:
     acting, who = proc._approver(s, user.email)
-    return {"vendors": proc.vendors(s), "categories": proc.CATEGORIES, "approver": who, "can_approve": bool(acting)}
+    return {"vendors": proc.vendors(s, _full_bank(ctx)), "categories": proc.CATEGORIES, "approver": who, "can_approve": bool(acting),
+            "msme_max_days": proc.MSME_MAX_DAYS}
+
+
+@router.get("/vendors/{vid}")
+def get_vendor(vid: UUID, user: Principal = Depends(VIEW), ctx: UserContext = Depends(user_context), s: Session = Depends(tenant_db)) -> dict[str, Any]:
+    acting, who = proc._approver(s, user.email)
+    out = _run(lambda: proc.vendor(s, vid, _full_bank(ctx)))
+    return {**out, "approver": who, "can_approve": bool(acting), "orders_list": [o for o in proc.orders(s) if o["vendor_id"] == str(vid)]}
 
 
 @router.post("/vendors", status_code=201)

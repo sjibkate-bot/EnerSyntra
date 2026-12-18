@@ -12,7 +12,9 @@ type Pending = { name: string; pct: number; error?: string };
 export function RecordFiles({ entity, id, canEdit }: { entity: EntityType; id: string; canEdit: boolean }) {
   const qc = useQueryClient();
   const key = ["attachments", entity, id];
-  const cats = useQuery({ queryKey: ["file-categories"], queryFn: () => api<FileCategory[]>("/api/files/categories"), staleTime: Infinity });
+  const allCats = useQuery({ queryKey: ["file-categories"], queryFn: () => api<FileCategory[]>("/api/files/categories"), staleTime: Infinity });
+  // Only the kinds of file that belong on this record (vendor documents are not offered on a lead, and the other way round).
+  const cats = { data: allCats.data?.filter((c) => !c.for || c.for.includes(entity)) };
   const list = useQuery({ queryKey: key, queryFn: () => api<Attachment[]>(`/api/records/${entity}/${id}/attachments`) });
   const [category, setCategory] = useState(entity === "survey" ? "site_photo" : "electricity_bill");
   const [pending, setPending] = useState<Pending[]>([]);

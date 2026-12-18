@@ -26,7 +26,23 @@ CATEGORIES: dict[str, dict[str, object]] = {
     "site_photo": {"label": "Site photo", "types": ("image/png", "image/jpeg", "image/heic", "image/webp"), "max_bytes": 25 * MB},
     "site_video": {"label": "Site video", "types": ("video/mp4", "video/quicktime", "video/webm"), "max_bytes": 250 * MB},
     "other": {"label": "Other document", "types": ("application/pdf", "image/png", "image/jpeg"), "max_bytes": 15 * MB},
+    # Vendor onboarding documents.
+    "gst_certificate": {"label": "GST certificate", "types": ("application/pdf", "image/png", "image/jpeg"), "max_bytes": 15 * MB, "for": ("vendor",)},
+    "pan_card": {"label": "PAN card", "types": ("application/pdf", "image/png", "image/jpeg"), "max_bytes": 15 * MB, "for": ("vendor",)},
+    "cancelled_cheque": {"label": "Cancelled cheque or bank letter", "types": ("application/pdf", "image/png", "image/jpeg"), "max_bytes": 15 * MB, "for": ("vendor",)},
+    "msme_certificate": {"label": "Udyam (MSME) certificate", "types": ("application/pdf", "image/png", "image/jpeg"), "max_bytes": 15 * MB, "for": ("vendor",)},
 }
+# Categories without "for" apply to leads, opportunities and surveys.
+RECORD_ENTITIES = ("lead", "opportunity", "survey")
+
+
+def allowed_for(category: str, entity: str) -> bool:
+    rules = CATEGORIES.get(category)
+    if rules is None:
+        return False
+    if category == "other":
+        return True
+    return entity in rules.get("for", RECORD_ENTITIES)  # type: ignore[operator]
 
 EXTENSIONS = {
     "application/pdf": ".pdf", "image/png": ".png", "image/jpeg": ".jpg", "image/heic": ".heic", "image/webp": ".webp",

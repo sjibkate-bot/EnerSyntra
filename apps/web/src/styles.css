@@ -1465,3 +1465,18 @@ table.data td input:focus, table.data td select:focus { border-color: var(--cano
 .po-total dd { margin: 0; text-align: right; }
 .po-total .grand { font-weight: 700; font-size: var(--t-m); color: var(--ink); }
 .order-lines td:nth-child(2) { min-width: 190px; }
+.vd-section { font-size: var(--t-m); font-weight: 650; margin: 22px 0 10px; padding-top: 16px; border-top: 1px solid var(--line); }
+.vd-section:first-of-type { margin-top: 0; padding-top: 0; border-top: 0; }
+.tick-row { display: flex; align-items: flex-start; gap: 10px; cursor: pointer; }
+.tick-row input { margin-top: 4px; width: 18px; height: 18px; accent-color: var(--canopy); flex: 0 0 auto; }
+.doc-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 0; }
+.doc-list > li { display: grid; grid-template-columns: 28px minmax(0, 1fr) auto; gap: 12px; align-items: center; padding: 12px 0; border-top: 1px solid var(--line); }
+.doc-list > li:first-child { border-top: 0; }
+.doc-tick { width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; font-size: 13px; font-weight: 700; border: 1px solid var(--line-strong); color: var(--slate); }
+.doc-tick.ok { background: var(--canopy); border-color: var(--canopy); color: #fff; }
+.doc-tick.need { border-color: var(--warning); color: var(--warning); }
+.doc-files { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: var(--t-s); }
+.kv { display: grid; grid-template-columns: minmax(120px, auto) minmax(0, 1fr); gap: 8px 18px; margin: 0; }
+.kv dt { color: var(--slate); }
+.kv dd { margin: 0; overflow-wrap: anywhere; }
+.kv .sub, .tick-row .sub { display: block; }

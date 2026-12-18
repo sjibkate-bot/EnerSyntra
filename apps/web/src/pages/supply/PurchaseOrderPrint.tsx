@@ -66,7 +66,11 @@ export default function PurchaseOrderPrint() {
           </tfoot>
         </table>
       </section>
-      {o.terms && <section><p className="pp-small" style={{ marginTop: 10 }}><strong>Terms.</strong> {o.terms} Payment within {v.payment_days} days of a correct invoice.</p></section>}
+      <section>
+        <p className="pp-small" style={{ marginTop: 10 }}><strong>Payment.</strong> {o.payment_terms}</p>
+        {o.terms && <p className="pp-small"><strong>Terms.</strong> {o.terms}</p>}
+        {v.msme_protected && <p className="pp-small">Supplier registered as a {v.msme_label?.toLowerCase()} enterprise ({v.udyam_number}).</p>}
+      </section>
       {approvedBy.length > 0 && <p className="pp-small">Approved by {approvedBy.join(", ")}.</p>}
       <DocFooter brand={brand.data} counterparty={v.name} />
     </DocumentPage>

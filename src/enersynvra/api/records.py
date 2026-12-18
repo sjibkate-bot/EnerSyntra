@@ -24,10 +24,10 @@ from ..platform.access import MODULE_LABELS, allows
 from .deps import UserContext, require_access, signed_in, tenant_db, user_context
 
 router = APIRouter(prefix="/api", tags=["records"])
-Entity = Literal["lead", "opportunity", "survey"]
+Entity = Literal["lead", "opportunity", "survey", "vendor"]
 # Which module's access governs a record's comments and files.
-ENTITY_MODULE = {"lead": "acquisition", "opportunity": "acquisition", "survey": "engineering"}
-ENTITY_TABLE = {"lead": "leads", "opportunity": "opportunities", "survey": "site_surveys"}
+ENTITY_MODULE = {"lead": "acquisition", "opportunity": "acquisition", "survey": "engineering", "vendor": "supply"}
+ENTITY_TABLE = {"lead": "leads", "opportunity": "opportunities", "survey": "site_surveys", "vendor": "vendors"}
 
 
 def _check(ctx: UserContext, entity: str, minimum: str) -> Principal:
@@ -55,7 +55,7 @@ CONTACT_CHANNELS = {"call": "Phone call", "visit": "Site visit", "meeting": "Mee
 def _require_entity(s: Session, entity: str, entity_id: UUID) -> None:
     table = ENTITY_TABLE[entity]
     if not s.execute(text(f"SELECT 1 FROM {table} WHERE id = :i"), {"i": entity_id}).first():  # RLS hides other tenants
-        raise HTTPException(404, {"lead": "Lead", "opportunity": "Opportunity", "survey": "Site survey"}[entity] + " not found.")
+        raise HTTPException(404, {"lead": "Lead", "opportunity": "Opportunity", "survey": "Site survey", "vendor": "Vendor"}[entity] + " not found.")
 
 
 def _sources(s: Session, entity: str, entity_id: UUID) -> list[tuple[str, UUID]]:
@@ -117,7 +117,8 @@ def _attachment_json(r: Any, from_lead: bool) -> dict[str, Any]:
 
 @router.get("/files/categories")
 def categories(_: Principal = Depends(signed_in)) -> list[dict[str, Any]]:
-    return [{"key": k, "label": v["label"], "types": list(v["types"]), "max_mb": int(v["max_bytes"]) // files.MB}  # type: ignore[call-overload]
+    return [{"key": k, "label": v["label"], "types": list(v["types"]), "max_mb": int(v["max_bytes"]) // files.MB,  # type: ignore[call-overload]
+             "for": list(v.get("for", files.RECORD_ENTITIES)) if k != "other" else [*files.RECORD_ENTITIES, "vendor"]}  # type: ignore[call-overload]
             for k, v in files.CATEGORIES.items()]
 
 
@@ -138,6 +139,8 @@ def list_attachments(entity: Entity, entity_id: UUID, _: Principal = Depends(VIE
 def upload(entity: Entity, entity_id: UUID, category: str = Form(...), file: UploadFile = File(...),
            user: Principal = Depends(EDIT), s: Session = Depends(tenant_db)) -> dict[str, Any]:
     _require_entity(s, entity, entity_id)
+    if not files.allowed_for(category, entity):
+        raise HTTPException(422, "Choose what kind of file this is from the list.")
     name = (file.filename or "file").replace("/", "_").replace("\\", "_")[:200]
     try:
         stored = files.save(file.file, user.tenant_id, category)
@@ -149,7 +152,9 @@ def upload(entity: Entity, entity_id: UUID, category: str = Form(...), file: Upl
         "RETURNING id, category, filename, content_type, size_bytes, uploaded_by, uploaded_at"),
         {"e": entity, "i": entity_id, "c": category, "f": name, "ct": stored.content_type, "sz": stored.size_bytes,
          "h": stored.sha256, "k": stored.storage_key, "by": user.email}).one()
-    log_activity(s, entity, entity_id, "file", f"Attached {str(files.CATEGORIES[category]['label']).lower()}: {name}", user)
+    label = str(files.CATEGORIES[category]["label"])
+    label = label if label[:3].isupper() else label[0].lower() + label[1:]       # "GST certificate" keeps its capitals
+    log_activity(s, entity, entity_id, "file", f"Attached {label}: {name}", user)
     return _attachment_json(row, False)
 
 

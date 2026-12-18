@@ -52,7 +52,7 @@ export default function PurchaseApprovals() {
           <fieldset className="supplies" disabled={!!pending}>
             <legend className="field-label">Every purchase order is approved by, in this order</legend>
             {DUTIES.map(([d, label, what]) => (
-              <label key={d} className="check-row">
+              <label key={d} className="tick-row">
                 <input type="checkbox" checked={f.steps.includes(d)} onChange={() => toggle(d)} />
                 <span><strong>{label}</strong><span className="sub">{what}</span></span>
               </label>

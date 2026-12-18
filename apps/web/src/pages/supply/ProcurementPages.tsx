@@ -280,6 +280,7 @@ export function ProcurementRequests() {
 
 export function ProcurementVendors() {
   const q = useVendors();
+  const navigate = useNavigate();
   const me = useMe().data;
   const qc = useQueryClient();
   const [editing, setEditing] = useState<Vendor | "new" | null>(null);
@@ -304,14 +305,16 @@ export function ProcurementVendors() {
             <tbody>
               {q.data.vendors.map((v) => (
                 <tr key={v.id}>
-                  <td><strong>{v.name}</strong><span className="sub">{[v.contact_name, v.phone, v.city].filter(Boolean).join(" · ")}</span></td>
+                  <td><Link to={`/app/procurement/vendors/${v.id}`}><strong>{v.name}</strong></Link><span className="sub">{[v.contact_name, v.phone, v.city].filter(Boolean).join(" · ")}{v.msme_label ? ` · MSME ${v.msme_label.toLowerCase()}` : ""}</span></td>
                   <td>{v.supplies.length === 0 ? <span className="muted">Not set</span> : v.supplies.map((x) => (
                     <div key={x.category}>{CATEGORY_LABEL[x.category]}: <span className="muted">{x.makes.length ? x.makes.join(", ") : "any make"}</span></div>
                   ))}</td>
-                  <td>{v.approved ? <span className="pill pill-good" title={`By ${v.approved_by}`}>Approved</span> : <span className="pill pill-warning">Not approved</span>}</td>
+                  <td>{v.approved ? <span className="pill pill-good" title={`By ${v.approved_by}`}>Approved</span>
+                    : v.missing.length ? <><span className="pill pill-warning">Onboarding</span><span className="sub">{v.missing.length} to add</span></>
+                    : <span className="pill pill-warning">Ready to approve</span>}</td>
                   <td className="r num">{v.orders ? <>{v.orders}<span className="sub">{inrCompact(v.ordered)}</span></> : "–"}</td>
                   <td className="row-actions"><div className="row-actions-inner">
-                    {!v.approved && q.data.can_approve && v.supplies.length > 0 && <button className="btn btn-small btn-primary" disabled={approve.isPending} onClick={() => approve.mutate(v)}>Approve</button>}
+                    {!v.approved && q.data.can_approve && v.missing.length === 0 && <button className="btn btn-small btn-primary" disabled={approve.isPending} onClick={() => approve.mutate(v)}>Approve</button>}
                     {canEdit && <button className="btn btn-small btn-ghost" onClick={() => setEditing(v)}>Edit</button>}
                   </div></td>
                 </tr>
@@ -321,16 +324,21 @@ export function ProcurementVendors() {
         </div>
       </section>
       {editing && <VendorDialog vendor={editing === "new" ? null : editing} approver={q.data.approver} onClose={() => setEditing(null)}
-                                onDone={(v) => { setEditing(null); setNotice(v.approval_reset ? `${v.name} saved. What they supply changed, so the ${q.data.approver} needs to approve them again.` : `${v.name} saved.`); }} />}
+                                onDone={(v) => { setEditing(null); if (editing === "new") { navigate(`/app/procurement/vendors/${v.id}`); return; }
+                                  setNotice(v.approval_reset ? `${v.name} saved. The ${v.reset_because?.join(" and ")} changed, so the ${q.data.approver} needs to approve them again.` : `${v.name} saved.`); }} />}
     </Shell>
   );
 }
 
-function VendorDialog({ vendor, approver, onClose, onDone }: { vendor: Vendor | null; approver: string; onClose: () => void; onDone: (v: Vendor) => void }) {
+export function VendorDialog({ vendor, approver, onClose, onDone }: { vendor: Vendor | null; approver: string; onClose: () => void; onDone: (v: Vendor) => void }) {
   const qc = useQueryClient();
   const [f, setF] = useState({
-    name: vendor?.name ?? "", gstin: vendor?.gstin ?? "", city: vendor?.city ?? "", contact_name: vendor?.contact_name ?? "",
+    name: vendor?.name ?? "", gstin: vendor?.gstin ?? "", pan: vendor?.pan ?? "", city: vendor?.city ?? "", contact_name: vendor?.contact_name ?? "",
     phone: vendor?.phone ?? "", email: vendor?.email ?? "", address: vendor?.address ?? "", payment_days: String(vendor?.payment_days ?? 30),
+    payment_terms: vendor?.payment_terms ?? "", msme_category: vendor?.msme_category ?? "", udyam_number: vendor?.udyam_number ?? "",
+    msme_trader: vendor?.msme_trader ?? false,
+    bank_account_name: vendor?.bank.account_name ?? "", bank_name: vendor?.bank.bank_name ?? "", bank_account_number: vendor?.bank.account_number ?? "",
+    bank_ifsc: vendor?.bank.ifsc ?? "", bank_branch: vendor?.bank.branch ?? "",
   });
   const [supplies, setSupplies] = useState<{ category: Category; makes: string }[]>(
     (vendor?.supplies ?? []).map((x: Supply) => ({ category: x.category, makes: x.makes.join(", ") })));
@@ -338,29 +346,66 @@ function VendorDialog({ vendor, approver, onClose, onDone }: { vendor: Vendor | 
   const m = useMutation({
     mutationFn: () => api<Vendor>(vendor ? `/api/supply/vendors/${vendor.id}` : "/api/supply/vendors", {
       method: vendor ? "PUT" : "POST",
-      body: JSON.stringify({ ...f, payment_days: Number(f.payment_days), supplies: supplies.map((x) => ({ category: x.category, makes: x.makes.split(",").map((s) => s.trim()).filter(Boolean) })) }),
+      body: JSON.stringify({ ...f, payment_days: Number(f.payment_days), msme_category: f.msme_category || null,
+        udyam_number: f.msme_category ? f.udyam_number : null,
+        supplies: supplies.map((x) => ({ category: x.category, makes: x.makes.split(",").map((s) => s.trim()).filter(Boolean) })) }),
     }),
     onSuccess: (v) => { qc.invalidateQueries({ queryKey: ["supply"] }); qc.invalidateQueries({ queryKey: ["fin"] }); onDone(v); },
     onError: (e) => setError(errorText(e)),
   });
   const free = (Object.keys(CATEGORY_LABEL) as Category[]).filter((c) => !supplies.some((x) => x.category === c));
-  const set = (k: keyof typeof f) => (e: React.ChangeEvent<HTMLInputElement>) => setF({ ...f, [k]: e.target.value });
+  const set = (k: keyof typeof f) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>) => setF({ ...f, [k]: e.target.value });
+  const protectedMsme = (f.msme_category === "micro" || f.msme_category === "small") && !f.msme_trader;
+  const Field = ({ k, label, req, hint, ...rest }: { k: keyof typeof f; label: string; req?: boolean; hint?: string } & React.InputHTMLAttributes<HTMLInputElement>) => (
+    <label className="field"><span className="field-label">{label}{req && <span className="req" aria-label="required"> *</span>}</span>
+      <input value={String(f[k])} onChange={set(k)} {...rest} />{hint && <span className="field-hint">{hint}</span>}</label>
+  );
   return (
     <Dialog title={vendor ? `Edit ${vendor.name}` : "Add a vendor"} onClose={onClose} wide>
       <form onSubmit={(e) => { e.preventDefault(); setError(null); m.mutate(); }} noValidate>
+        <h3 className="vd-section">Company</h3>
         <div className="form-grid">
-          <label className="field"><span className="field-label">Name<span className="req" aria-label="required"> *</span></span><input value={f.name} onChange={set("name")} /></label>
-          <label className="field"><span className="field-label">GSTIN</span><input value={f.gstin} onChange={set("gstin")} maxLength={15} /></label>
-          <label className="field"><span className="field-label">Contact person</span><input value={f.contact_name} onChange={set("contact_name")} /></label>
-          <label className="field"><span className="field-label">Phone</span><input value={f.phone} onChange={set("phone")} inputMode="tel" /></label>
-          <label className="field"><span className="field-label">Email</span><input value={f.email} onChange={set("email")} type="email" /></label>
-          <label className="field"><span className="field-label">City</span><input value={f.city} onChange={set("city")} /></label>
+          {Field({ k: "name", label: "Name", req: true })}
+          {Field({ k: "city", label: "City" })}
+          {Field({ k: "gstin", label: "GSTIN", maxLength: 15, hint: "Leave empty if not registered for GST." })}
+          {Field({ k: "pan", label: "PAN", maxLength: 10, hint: "Taken from the GSTIN if left empty." })}
           <label className="field field-wide"><span className="field-label">Address</span><input value={f.address} onChange={set("address")} /></label>
-          <label className="field"><span className="field-label">Payment days</span><input value={f.payment_days} onChange={set("payment_days")} inputMode="numeric" /></label>
+          {Field({ k: "contact_name", label: "Contact person" })}
+          {Field({ k: "phone", label: "Phone", inputMode: "tel" })}
+          {Field({ k: "email", label: "Email", type: "email" })}
         </div>
+        <h3 className="vd-section">MSME</h3>
+        <div className="form-grid">
+          <label className="field"><span className="field-label">MSME category</span>
+            <select value={f.msme_category} onChange={set("msme_category")}>
+              <option value="">Not registered</option><option value="micro">Micro</option><option value="small">Small</option><option value="medium">Medium</option>
+            </select></label>
+          {f.msme_category && Field({ k: "udyam_number", label: "Udyam registration number", req: true, placeholder: "UDYAM-MH-26-0012345" })}
+          {f.msme_category && (
+            <label className="tick-row field-wide"><input type="checkbox" checked={f.msme_trader} onChange={(e) => setF({ ...f, msme_trader: e.target.checked })} />
+              <span>Registered as a trader<span className="sub">Traders are not covered by the 45-day payment rule.</span></span></label>
+          )}
+        </div>
+        <h3 className="vd-section">Payment terms</h3>
+        <p className="field-hint">These are the default on every new purchase order to this vendor; an order can change them.</p>
+        <div className="form-grid">
+          {Field({ k: "payment_days", label: "Payment days", inputMode: "numeric",
+                   hint: protectedMsme ? "Micro and small enterprises are paid within 45 days (MSMED Act section 15)." : "Days from a correct invoice." })}
+          <label className="field field-wide"><span className="field-label">Payment terms</span>
+            <textarea rows={2} value={f.payment_terms} onChange={set("payment_terms")} placeholder="For example: 10% advance with the order; balance within 30 days of delivery and inspection." /></label>
+        </div>
+        <h3 className="vd-section">Bank account</h3>
+        <div className="form-grid">
+          {Field({ k: "bank_account_name", label: "Account name", req: true })}
+          {Field({ k: "bank_name", label: "Bank" })}
+          {Field({ k: "bank_account_number", label: "Account number", req: true, inputMode: "numeric", autoComplete: "off" })}
+          {Field({ k: "bank_ifsc", label: "IFSC", req: true, maxLength: 11 })}
+          {Field({ k: "bank_branch", label: "Branch" })}
+        </div>
+        {vendor?.approved && <p className="field-hint">Changing the GSTIN, PAN, bank account or what they supply needs the {approver} to approve this vendor again.</p>}
         <fieldset className="supplies">
           <legend className="field-label">What they supply, and approved makes<span className="req" aria-label="required"> *</span></legend>
-          <p className="field-hint">Separate makes with commas. Leave makes empty to accept any make. Changing this on an approved vendor needs the {approver} to approve again.</p>
+          <p className="field-hint">Separate makes with commas. Leave makes empty to accept any make.</p>
           {supplies.map((x, i) => (
             <div className="supply-row" key={x.category}>
               <span>{CATEGORY_LABEL[x.category]}</span>
@@ -376,9 +421,10 @@ function VendorDialog({ vendor, approver, onClose, onDone }: { vendor: Vendor | 
             </select>
           )}
         </fieldset>
+        {!vendor && <p className="field-hint">Next you attach the GST certificate, PAN card, cancelled cheque and Udyam certificate on the vendor's page.</p>}
         {error && <div className="form-error" role="alert">{error}</div>}
         <div className="form-actions">
-          <button className="btn btn-primary" type="submit" disabled={m.isPending}>{vendor ? "Save vendor" : "Add vendor"}</button>
+          <button className="btn btn-primary" type="submit" disabled={m.isPending}>{vendor ? "Save vendor" : "Add vendor and attach documents"}</button>
           <button className="btn btn-ghost" type="button" onClick={onClose}>Cancel</button>
         </div>
       </form>

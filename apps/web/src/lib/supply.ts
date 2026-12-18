@@ -4,12 +4,20 @@ import { api } from "./api";
 
 export type Category = "module" | "inverter" | "structure" | "cable" | "bos" | "battery" | "service";
 export type Supply = { category: Category; makes: string[]; label?: string };
+export type MsmeCategory = "micro" | "small" | "medium";
+export type DocFile = { id: string; filename: string; uploaded_at: string };
+export type VendorDoc = { category: string; label: string; required: boolean; files: DocFile[] };
 export type Vendor = {
-  id: string; name: string; gstin: string | null; city: string; category: string; payment_days: number;
+  id: string; name: string; gstin: string | null; city: string; category: string; payment_days: number; payment_terms: string;
   contact_name: string; phone: string; email: string; address: string; supplies: Supply[];
+  pan: string | null; msme_category: MsmeCategory | null; msme_label: string | null; udyam_number: string | null; msme_trader: boolean;
+  msme_protected: boolean;
+  bank: { account_name: string; bank_name: string; account_number: string; ifsc: string; branch: string; masked: boolean };
+  documents: VendorDoc[]; missing: string[];
   approved: boolean; approved_by: string | null; approved_as: string | null; approved_at: string | null;
-  orders: number; ordered: string; approval_reset?: boolean;
+  orders: number; ordered: string; approval_reset?: boolean; reset_because?: string[];
 };
+export type VendorDetail = Vendor & { approver: string; can_approve: boolean; orders_list: OrderRow[] };
 export type Money = {
   budget: string; spent: string; committed: string; waiting: string; drafts: string; ordered_here: string;
   billed: string; left: string; over: boolean;
@@ -43,6 +51,7 @@ export type Order = {
   id: string; number: string; status: OrderStatus; status_label: string; project: string; project_name: string; customer: string;
   city: string; site_state: string | null; vendor: Vendor; lines: OrderLine[]; gst_rate: string; taxable: string; gst: string;
   total: string; delivery_date: string | null; deliver_to: "site" | "store"; terms: string; note: string; return_note: string | null;
+  payment_terms: string; payment_days: number | null;
   created_by: string; created_email: string; created_at: string; submitted_by: string | null; submitted_at: string | null;
   approved_at: string | null;
   budget: {
@@ -78,7 +87,8 @@ export const REQUEST_PILL: Record<MaterialRequest["status"], string> = {
 
 export const useOverview = () => useQuery({ queryKey: ["supply", "overview"], queryFn: () => api<Overview>("/api/supply/overview") });
 export const useVendors = () =>
-  useQuery({ queryKey: ["supply", "vendors"], queryFn: () => api<{ vendors: Vendor[]; categories: Record<Category, string>; approver: string; can_approve: boolean }>("/api/supply/vendors") });
+  useQuery({ queryKey: ["supply", "vendors"], queryFn: () => api<{ vendors: Vendor[]; categories: Record<Category, string>; approver: string; can_approve: boolean; msme_max_days: number }>("/api/supply/vendors") });
+export const useVendor = (id: string) => useQuery({ queryKey: ["supply", "vendor", id], queryFn: () => api<VendorDetail>(`/api/supply/vendors/${id}`) });
 export const useProjectProcurement = (code: string) =>
   useQuery({ queryKey: ["supply", "project", code], queryFn: () => api<ProjectProcurement>(`/api/supply/projects/${code}`) });
 export const useOrder = (id: string) => useQuery({ queryKey: ["supply", "order", id], queryFn: () => api<Order>(`/api/supply/orders/${id}`) });

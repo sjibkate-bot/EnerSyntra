@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import re
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Any
 
@@ -133,40 +134,122 @@ def _approver(s: Session, email: str) -> tuple[str | None, str]:
     return ap.acting_as(duty, holders, email, _today()), ap.DUTIES[duty]
 
 
-def vendors(s: Session) -> list[dict[str, Any]]:
+MSME_LABELS = {"micro": "Micro", "small": "Small", "medium": "Medium"}
+DOC_LABELS = {"gst_certificate": "GST certificate", "pan_card": "PAN card", "cancelled_cheque": "Cancelled cheque or bank letter",
+              "msme_certificate": "Udyam (MSME) certificate"}
+MSME_MAX_DAYS = 45
+
+
+def msme_protected(category: str | None, trader: bool) -> bool:
+    """Micro and small enterprises (not traders) must be paid within 45 days: MSMED Act section 15, Income Tax Act 43B(h)."""
+    return category in ("micro", "small") and not trader
+
+
+def _docs(s: Session, vid: Any) -> dict[str, list[dict[str, Any]]]:
+    out: dict[str, list[dict[str, Any]]] = {}
+    for r in s.execute(text("SELECT id, category, filename, uploaded_at FROM record_attachments WHERE entity_type = 'vendor' "
+                            "AND entity_id = :i AND deleted_at IS NULL ORDER BY uploaded_at DESC"), {"i": vid}):
+        out.setdefault(r.category, []).append({"id": str(r.id), "filename": r.filename, "uploaded_at": r.uploaded_at.isoformat()})
+    return out
+
+
+def _required(r: Any) -> list[str]:
+    need = ["pan_card", "cancelled_cheque"]
+    if r.gstin:
+        need.insert(0, "gst_certificate")
+    if r.msme_category:
+        need.append("msme_certificate")
+    return need
+
+
+def _missing(r: Any, docs: dict[str, list[dict[str, Any]]]) -> list[str]:
+    """What still stops the Purchase head approving this vendor, in plain words."""
+    gaps = []
+    if not r.supplies:
+        gaps.append("What they supply")
+    if not r.pan:
+        gaps.append("PAN")
+    if not (r.bank_account_number and r.bank_ifsc and r.bank_account_name):
+        gaps.append("Bank account name, number and IFSC")
+    gaps += [DOC_LABELS[d] for d in _required(r) if d not in docs]
+    return gaps
+
+
+def _mask(v: str) -> str:
+    return f"•••• {v[-4:]}" if len(v) > 4 else ("••••" if v else "")
+
+
+def vendors(s: Session, full_bank: bool = False) -> list[dict[str, Any]]:
     names = _names(s)
     rows = s.execute(text(
         "SELECT v.*, (SELECT count(*) FROM purchase_orders o WHERE o.vendor_id = v.id AND o.status = 'approved') AS orders, "
         "(SELECT coalesce(sum(o.taxable), 0) FROM purchase_orders o WHERE o.vendor_id = v.id AND o.status = 'approved') AS ordered "
         "FROM vendors v ORDER BY lower(v.name)")).all()
-    return [_vendor(r, names) for r in rows]
+    docs: dict[str, dict[str, list[dict[str, Any]]]] = {}
+    for d in s.execute(text("SELECT id, entity_id, category, filename, uploaded_at FROM record_attachments "
+                            "WHERE entity_type = 'vendor' AND deleted_at IS NULL")):
+        docs.setdefault(str(d.entity_id), {}).setdefault(d.category, []).append(
+            {"id": str(d.id), "filename": d.filename, "uploaded_at": d.uploaded_at.isoformat()})
+    return [_vendor(r, names, docs.get(str(r.id), {}), full_bank) for r in rows]
 
 
-def _vendor(r: Any, names: dict[str, str]) -> dict[str, Any]:
+def _vendor(r: Any, names: dict[str, str], docs: dict[str, list[dict[str, Any]]], full_bank: bool) -> dict[str, Any]:
     supplies = r.supplies or []
+    required = _required(r)
     return {"id": str(r.id), "name": r.name, "gstin": r.gstin, "city": r.city, "category": r.category,
-            "payment_days": r.payment_days, "contact_name": r.contact_name, "phone": r.phone, "email": r.email,
-            "address": r.address,
+            "payment_days": r.payment_days, "payment_terms": r.payment_terms or default_terms(r.payment_days),
+            "contact_name": r.contact_name, "phone": r.phone, "email": r.email, "address": r.address,
+            "pan": r.pan, "msme_category": r.msme_category, "msme_label": MSME_LABELS.get(r.msme_category or ""),
+            "udyam_number": r.udyam_number, "msme_trader": r.msme_trader,
+            "msme_protected": msme_protected(r.msme_category, r.msme_trader),
+            "bank": {"account_name": r.bank_account_name, "bank_name": r.bank_name, "ifsc": r.bank_ifsc, "branch": r.bank_branch,
+                     "account_number": r.bank_account_number if full_bank else _mask(r.bank_account_number), "masked": not full_bank},
             "supplies": [{**x, "label": CATEGORIES.get(x["category"], x["category"])} for x in supplies],
+            "documents": [{"category": c, "label": DOC_LABELS[c], "required": c in required, "files": docs.get(c, [])}
+                          for c in DOC_LABELS] + [{"category": "other", "label": "Other documents", "required": False,
+                                                   "files": docs.get("other", [])}],
+            "missing": _missing(r, docs),
             "approved": r.approved_at is not None, "approved_by": names.get(r.approved_by or "", r.approved_by),
             "approved_as": r.approved_as, "approved_at": r.approved_at.isoformat() if r.approved_at else None,
             "orders": int(getattr(r, "orders", 0) or 0), "ordered": _money(Decimal(getattr(r, "ordered", 0) or 0))}
 
 
-def vendor(s: Session, vid: Any) -> dict[str, Any]:
+def default_terms(days: int) -> str:
+    return "Advance as agreed on the order; balance within " + (f"{days} days of a correct invoice" if days else "on delivery") + \
+        ", after receipt and inspection."
+
+
+def vendor(s: Session, vid: Any, full_bank: bool = False) -> dict[str, Any]:
     r = s.execute(text("SELECT * FROM vendors WHERE id = :i"), {"i": vid}).first()
     if not r:
         raise ProcError("Vendor not found.", 404)
-    return _vendor(r, _names(s))
+    return _vendor(r, _names(s), _docs(s, vid), full_bank)
 
 
-def save_vendor(s: Session, vid: Any | None, body: dict[str, Any], email: str) -> dict[str, Any]:
-    name = " ".join(str(body.get("name", "")).split())
+PAN_RE = re.compile(r"^[A-Z]{5}[0-9]{4}[A-Z]$")
+GSTIN_RE = re.compile(r"^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$")
+IFSC_RE = re.compile(r"^[A-Z]{4}0[A-Z0-9]{6}$")
+UDYAM_RE = re.compile(r"^UDYAM-[A-Z]{2}-[0-9]{2}-[0-9]{7}$")
+
+
+def _text(body: dict[str, Any], key: str, limit: int) -> str:
+    return " ".join(str(body.get(key) or "").split())[:limit]
+
+
+def save_vendor(s: Session, vid: Any | None, body: dict[str, Any], email: str, full_bank: bool = True) -> dict[str, Any]:
+    name = _text(body, "name", 120)
     if len(name) < 2:
         raise ProcError("Enter the vendor's name.")
-    gstin = str(body.get("gstin") or "").strip().upper() or None
-    if gstin and len(gstin) != 15:
-        raise ProcError("A GSTIN has 15 characters.")
+    gstin = _text(body, "gstin", 20).upper().replace(" ", "") or None
+    if gstin and not GSTIN_RE.match(gstin):
+        raise ProcError("The GSTIN does not look right: 15 characters, like 27AAKFN7741L1Z9.")
+    pan = _text(body, "pan", 12).upper().replace(" ", "") or None
+    if pan and not PAN_RE.match(pan):
+        raise ProcError("The PAN does not look right: 10 characters, like AAKFN7741L.")
+    if gstin and pan and gstin[2:12] != pan:
+        raise ProcError(f"The PAN in the GSTIN is {gstin[2:12]}, which does not match the PAN entered ({pan}). Check both.")
+    if gstin and not pan:
+        pan = gstin[2:12]
     email_v = str(body.get("email") or "").strip()
     if email_v and "@" not in email_v:
         raise ProcError("Enter a valid email address, or leave it empty.")
@@ -176,35 +259,72 @@ def save_vendor(s: Session, vid: Any | None, body: dict[str, Any], email: str) -
         raise ProcError("Payment days: enter a whole number.") from None
     if not 0 <= days <= 365:
         raise ProcError("Payment days: 0 to 365.")
+    msme = body.get("msme_category") or None
+    if msme not in (None, "micro", "small", "medium"):
+        raise ProcError("Choose micro, small or medium, or leave the MSME category empty.")
+    udyam = _text(body, "udyam_number", 30).upper().replace(" ", "") or None
+    if msme and not udyam:
+        raise ProcError("Enter the Udyam registration number, like UDYAM-MH-26-0012345.")
+    if udyam and not msme:
+        raise ProcError("Choose the MSME category shown on the Udyam certificate.")
+    if udyam and not UDYAM_RE.match(udyam):
+        raise ProcError("The Udyam number does not look right: like UDYAM-MH-26-0012345.")
+    trader = bool(body.get("msme_trader")) and bool(msme)
+    if msme_protected(msme, trader) and days > MSME_MAX_DAYS:
+        raise ProcError(f"{name} is a {MSME_LABELS[msme or '']} enterprise, so payment is due within {MSME_MAX_DAYS} days "
+                        "(MSMED Act section 15; later payment is not deductible under Income Tax Act 43B(h)). "
+                        f"Set payment days to {MSME_MAX_DAYS} or less.")
+    acc = re.sub(r"\s", "", str(body.get("bank_account_number") or ""))[:20]
+    ifsc = _text(body, "bank_ifsc", 11).upper().replace(" ", "")
+    old = s.execute(text("SELECT * FROM vendors WHERE id = :i"), {"i": vid}).first() if vid else None
+    if vid and not old:
+        raise ProcError("Vendor not found.", 404)
+    if old is not None and acc.startswith("••••"):
+        acc = old.bank_account_number            # a masked number sent back unchanged keeps the stored one
+    if acc and not acc.isdigit():
+        raise ProcError("The bank account number should be digits only.")
+    if acc and not 6 <= len(acc) <= 18:
+        raise ProcError("The bank account number should be 6 to 18 digits.")
+    if ifsc and not IFSC_RE.match(ifsc):
+        raise ProcError("The IFSC does not look right: 11 characters, like HDFC0001234.")
     supplies = _clean_supplies(body.get("supplies"))
     if not supplies:
         raise ProcError("Choose at least one thing this vendor supplies.")
-    vals = {"n": name, "g": gstin, "c": " ".join(str(body.get("city", "")).split())[:80],
-            "cat": CATEGORIES[supplies[0]["category"]], "d": days,
-            "cn": " ".join(str(body.get("contact_name", "")).split())[:80],
-            "ph": " ".join(str(body.get("phone", "")).split())[:30], "em": email_v[:120],
-            "ad": " ".join(str(body.get("address", "")).split())[:300], "su": json.dumps(supplies)}
+    vals = {"n": name, "g": gstin, "c": _text(body, "city", 80), "cat": CATEGORIES[supplies[0]["category"]], "d": days,
+            "cn": _text(body, "contact_name", 80), "ph": _text(body, "phone", 30), "em": email_v[:120],
+            "ad": _text(body, "address", 300), "su": json.dumps(supplies), "pan": pan, "mc": msme, "ud": udyam, "tr": trader,
+            "pt": str(body.get("payment_terms") or "").strip()[:500], "ban": _text(body, "bank_account_name", 120),
+            "bn": _text(body, "bank_name", 80), "acc": acc, "ifsc": ifsc, "br": _text(body, "bank_branch", 80)}
     dup = s.execute(text("SELECT id FROM vendors WHERE lower(name) = lower(:n) AND (CAST(:i AS uuid) IS NULL OR id <> CAST(:i AS uuid))"),
                     {"n": name, "i": str(vid) if vid else None}).first()
     if dup:
         raise ProcError("A vendor with this name already exists.", 409)
-    if vid is None:
+    cols = ("name = :n, gstin = :g, city = :c, category = :cat, payment_days = :d, contact_name = :cn, phone = :ph, email = :em, "
+            "address = :ad, supplies = CAST(:su AS jsonb), pan = :pan, msme_category = :mc, udyam_number = :ud, msme_trader = :tr, "
+            "payment_terms = :pt, bank_account_name = :ban, bank_name = :bn, bank_account_number = :acc, bank_ifsc = :ifsc, "
+            "bank_branch = :br, updated_at = now()")
+    if old is None:
         new_id: Any = s.execute(text(
-            "INSERT INTO vendors (tenant_id, name, gstin, city, category, payment_days, contact_name, phone, email, address, supplies) "
-            "VALUES (current_setting('app.tenant_id')::uuid, :n, :g, :c, :cat, :d, :cn, :ph, :em, :ad, CAST(:su AS jsonb)) RETURNING id"),
-            vals).scalar_one()
-        return vendor(s, new_id)
-    old = s.execute(text("SELECT supplies, approved_at FROM vendors WHERE id = :i"), {"i": vid}).first()
-    if not old:
-        raise ProcError("Vendor not found.", 404)
-    # What a vendor is approved for is what the Purchase head looked at: changing it needs approval again.
-    reset = old.approved_at is not None and _supply_key(old.supplies) != _supply_key(supplies)
-    s.execute(text(
-        "UPDATE vendors SET name = :n, gstin = :g, city = :c, category = :cat, payment_days = :d, contact_name = :cn, phone = :ph, "
-        "email = :em, address = :ad, supplies = CAST(:su AS jsonb), updated_at = now()"
-        + (", approved_by = NULL, approved_as = NULL, approved_at = NULL" if reset else "") + " WHERE id = :i"), {**vals, "i": vid})
-    out = vendor(s, vid)
+            "INSERT INTO vendors (tenant_id, name, gstin, city, category, payment_days, contact_name, phone, email, address, supplies, "
+            "pan, msme_category, udyam_number, msme_trader, payment_terms, bank_account_name, bank_name, bank_account_number, bank_ifsc, "
+            "bank_branch) VALUES (current_setting('app.tenant_id')::uuid, :n, :g, :c, :cat, :d, :cn, :ph, :em, :ad, CAST(:su AS jsonb), "
+            ":pan, :mc, :ud, :tr, :pt, :ban, :bn, :acc, :ifsc, :br) RETURNING id"), vals).scalar_one()
+        return vendor(s, new_id, full_bank)
+    # What the Purchase head approved: what they supply, tax identity and where we pay them. Changing any of it needs approval
+    # again; a changed bank account is how payment-diversion fraud works.
+    changed = []
+    if _supply_key(old.supplies) != _supply_key(supplies):
+        changed.append("what they supply")
+    if (old.gstin, old.pan) != (gstin, pan):
+        changed.append("GSTIN or PAN")
+    if (old.bank_account_number, old.bank_ifsc) != (acc, ifsc):
+        changed.append("bank account")
+    reset = old.approved_at is not None and bool(changed)
+    s.execute(text("UPDATE vendors SET " + cols + (", approved_by = NULL, approved_as = NULL, approved_at = NULL" if reset else "")
+                   + " WHERE id = :i"), {**vals, "i": vid})
+    out = vendor(s, vid, full_bank)
     out["approval_reset"] = reset
+    out["reset_because"] = changed if reset else []
     return out
 
 
@@ -212,20 +332,39 @@ def _supply_key(supplies: list[dict[str, Any]]) -> set[tuple[str, str]]:
     return {(x["category"], m.lower()) for x in supplies for m in (x.get("makes") or ["*"])}
 
 
+def attach_document(s: Session, vid: Any, category: str, filename: str, data: bytes, by: str, by_name: str) -> None:
+    """Store a vendor document (used by demo data and imports; people upload through the records API)."""
+    import io
+    from uuid import UUID
+
+    from ..platform import files
+    tid = UUID(str(s.execute(text("SELECT current_setting('app.tenant_id')")).scalar_one()))
+    stored = files.save(io.BytesIO(data), tid, category)
+    s.execute(text(
+        "INSERT INTO record_attachments (tenant_id, entity_type, entity_id, category, filename, content_type, size_bytes, sha256, "
+        "storage_key, uploaded_by) VALUES (current_setting('app.tenant_id')::uuid, 'vendor', :i, :c, :f, :ct, :sz, :h, :k, :by)"),
+        {"i": vid, "c": category, "f": filename, "ct": stored.content_type, "sz": stored.size_bytes, "h": stored.sha256,
+         "k": stored.storage_key, "by": by})
+    s.execute(text("INSERT INTO record_comments (tenant_id, entity_type, entity_id, kind, body, author, author_name) VALUES "
+                   "(current_setting('app.tenant_id')::uuid, 'vendor', :i, 'file', :b, :a, :n)"),
+              {"i": vid, "b": f"Attached {DOC_LABELS.get(category, 'document')}: {filename}", "a": by, "n": by_name})
+
+
 def approve_vendor(s: Session, vid: Any, email: str) -> dict[str, Any]:
     acting, who = _approver(s, email)
     if not acting:
         raise ProcError(f"Vendors are approved by the {who}.", 403)
-    r = s.execute(text("SELECT approved_at, supplies FROM vendors WHERE id = :i"), {"i": vid}).first()
+    r = s.execute(text("SELECT * FROM vendors WHERE id = :i"), {"i": vid}).first()
     if not r:
         raise ProcError("Vendor not found.", 404)
     if r.approved_at:
         raise ProcError("This vendor is already approved.", 409)
-    if not r.supplies:
-        raise ProcError("Add what this vendor supplies, and the makes, before approving.")
+    gaps = _missing(r, _docs(s, vid))
+    if gaps:
+        raise ProcError("Before approving, add: " + ", ".join(gaps) + ".")
     s.execute(text("UPDATE vendors SET approved_by = :e, approved_as = :a, approved_at = now() WHERE id = :i"),
               {"e": email, "a": acting, "i": vid})
-    return vendor(s, vid)
+    return vendor(s, vid, True)
 
 
 # ---- materials --------------------------------------------------------------------------------------
@@ -444,11 +583,30 @@ def _order_fields(s: Session, body: dict[str, Any]) -> dict[str, Any]:
         delivery = dt.date.fromisoformat(when) if when else None
     except ValueError:
         raise ProcError("Delivery date: choose a date.") from None
+    days = body.get("payment_days")
+    try:
+        pdays = int(days) if days not in (None, "") else None
+    except (TypeError, ValueError):
+        raise ProcError("Payment days: enter a whole number.") from None
+    if pdays is not None and not 0 <= pdays <= 365:
+        raise ProcError("Payment days: 0 to 365.")
     to = body.get("deliver_to") or "site"
     if to not in ("site", "store"):
         raise ProcError("Deliver to the site or the store.")
     terms = str(body.get("terms") if body.get("terms") is not None else pol["terms"]).strip()[:2000]
-    return {"gr": rate, "dd": delivery, "to": to, "tm": terms, "nt": " ".join(str(body.get("note", "")).split())[:1000]}
+    return {"gr": rate, "dd": delivery, "to": to, "tm": terms, "nt": " ".join(str(body.get("note", "")).split())[:1000],
+            "pt": str(body.get("payment_terms") or "").strip()[:500], "pd": pdays}
+
+
+def _payment(v: Any, f: dict[str, Any]) -> None:
+    """The vendor's payment terms unless the order says otherwise; never beyond 45 days for a micro or small enterprise."""
+    if not f["pt"]:
+        f["pt"] = v.payment_terms or default_terms(v.payment_days)
+    if f["pd"] is None:
+        f["pd"] = v.payment_days
+    if msme_protected(v.msme_category, v.msme_trader) and f["pd"] > MSME_MAX_DAYS:
+        raise ProcError(f"{v.name} is a {MSME_LABELS[v.msme_category]} enterprise: payment is due within {MSME_MAX_DAYS} days "
+                        "(MSMED Act section 15). Set payment days to 45 or less.")
 
 
 def create_order(s: Session, code: str, body: dict[str, Any], email: str) -> dict[str, Any]:
@@ -457,12 +615,13 @@ def create_order(s: Session, code: str, body: dict[str, Any], email: str) -> dic
         raise ProcError("This project is handed over: material for it is no longer bought here.")
     v, lines = _check_lines(s, code, body.get("vendor_id"), body.get("lines") or [])
     f = _order_fields(s, body)
+    _payment(v, f)
     taxable, gst, total = _totals(lines, f["gr"])
     number = next_number(s, "PO")
     oid: Any = s.execute(text(
         "INSERT INTO purchase_orders (tenant_id, number, project_code, vendor_id, lines, gst_rate, taxable, gst, total, delivery_date, "
-        "deliver_to, terms, note, created_by) VALUES (current_setting('app.tenant_id')::uuid, :n, :c, :v, CAST(:l AS jsonb), :gr, :t, :g, "
-        ":tot, :dd, :to, :tm, :nt, :e) RETURNING id"),
+        "deliver_to, terms, note, payment_terms, payment_days, created_by) VALUES (current_setting('app.tenant_id')::uuid, :n, :c, :v, "
+        "CAST(:l AS jsonb), :gr, :t, :g, :tot, :dd, :to, :tm, :nt, :pt, :pd, :e) RETURNING id"),
         {"n": number, "c": code, "v": v.id, "l": json.dumps(lines), "t": taxable, "g": gst, "tot": total, "e": email, **f}).scalar_one()
     return order(s, oid, email)
 
@@ -472,12 +631,17 @@ def update_order(s: Session, oid: Any, body: dict[str, Any], email: str) -> dict
     if r.status != "draft":
         raise ProcError("Only a draft can be edited. Ask an approver to send it back if it needs to change.", 409)
     v, lines = _check_lines(s, r.project_code, body.get("vendor_id", str(r.vendor_id)), body.get("lines") or r.lines, exclude_order=r.id)
+    same_vendor = str(v.id) == str(r.vendor_id)
+    # A different vendor brings its own payment terms unless the edit sets them.
+    keep = {"payment_terms": r.payment_terms, "payment_days": r.payment_days} if same_vendor else {}
     f = _order_fields(s, {"gst_rate": r.gst_rate, "delivery_date": r.delivery_date.isoformat() if r.delivery_date else None,
-                          "deliver_to": r.deliver_to, "terms": r.terms, "note": r.note, **body})
+                          "deliver_to": r.deliver_to, "terms": r.terms, "note": r.note, **keep, **body})
+    _payment(v, f)
     taxable, gst, total = _totals(lines, f["gr"])
     s.execute(text(
         "UPDATE purchase_orders SET vendor_id = :v, lines = CAST(:l AS jsonb), gst_rate = :gr, taxable = :t, gst = :g, total = :tot, "
-        "delivery_date = :dd, deliver_to = :to, terms = :tm, note = :nt, updated_at = now() WHERE id = :i"),
+        "delivery_date = :dd, deliver_to = :to, terms = :tm, note = :nt, payment_terms = :pt, payment_days = :pd, updated_at = now() "
+        "WHERE id = :i"),
         {"i": r.id, "v": v.id, "l": json.dumps(lines), "t": taxable, "g": gst, "tot": total, **f})
     return order(s, oid, email)
 
@@ -603,6 +767,7 @@ def order(s: Session, oid: Any, viewer: str) -> dict[str, Any]:
         "gst_rate": f"{r.gst_rate.normalize():f}", "taxable": _money(r.taxable), "gst": _money(r.gst), "total": _money(r.total),
         "delivery_date": r.delivery_date.isoformat() if r.delivery_date else None, "deliver_to": r.deliver_to,
         "terms": r.terms, "note": r.note, "return_note": r.return_note,
+        "payment_terms": r.payment_terms, "payment_days": r.payment_days,
         "created_by": names.get(r.created_by, r.created_by), "created_email": r.created_by, "created_at": r.created_at.isoformat(),
         "submitted_by": names.get(r.submitted_by or "", r.submitted_by), "submitted_at": r.submitted_at.isoformat() if r.submitted_at else None,
         "approved_at": r.approved_at.isoformat() if r.approved_at else None,
