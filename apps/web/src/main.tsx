@@ -11,6 +11,7 @@ import ProjectPlan from "./pages/projects/ProjectPlan";
 import { ProcurementOrders, ProcurementProjects, ProcurementRequests, ProcurementVendors, ProjectProcurementPage } from "./pages/supply/ProcurementPages";
 import OrderDetail from "./pages/supply/OrderDetail";
 import VendorDetail from "./pages/supply/VendorDetail";
+import { ProcurementBills, ProcurementStock } from "./pages/supply/Receiving";
 import PurchaseOrderPrint from "./pages/supply/PurchaseOrderPrint";
 import PurchaseApprovals from "./pages/settings/PurchaseApprovals";
 import { QuoteList } from "./pages/commercial/CommercialPages";
@@ -79,6 +80,8 @@ createRoot(document.getElementById("root")!).render(
             <Route path="procurement/projects" element={<RequireModule module="supply"><ProcurementProjects /></RequireModule>} />
             <Route path="procurement/requests" element={<RequireModule module="supply"><ProcurementRequests /></RequireModule>} />
             <Route path="procurement/vendors" element={<RequireModule module="supply"><ProcurementVendors /></RequireModule>} />
+            <Route path="procurement/stock" element={<RequireModule module="supply"><ProcurementStock /></RequireModule>} />
+            <Route path="procurement/bills" element={<RequireModule module="supply"><ProcurementBills /></RequireModule>} />
             <Route path="procurement/vendors/:id" element={<RequireModule module="supply"><VendorDetail /></RequireModule>} />
             <Route path="procurement/projects/:code" element={<RequireModule module="supply"><ProjectProcurementPage /></RequireModule>} />
             <Route path="procurement/orders/:id" element={<RequireModule module="supply"><OrderDetail /></RequireModule>} />

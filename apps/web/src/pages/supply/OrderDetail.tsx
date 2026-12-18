@@ -8,6 +8,7 @@ import { ago, date, inr, inr2 } from "../../lib/format";
 import { CATEGORY_LABEL, Order, useOrder } from "../../lib/supply";
 import { LoadError, Loading } from "../Dashboard";
 import { DraftLine, LineEditor, Notice, OrderStatusPill, errorText } from "./ProcurementPages";
+import { ReceivingPanel } from "./Receiving";
 
 export default function OrderDetail() {
   const { id = "" } = useParams();
@@ -86,6 +87,7 @@ export default function OrderDetail() {
         </section>
       </div>
 
+      {o.status === "approved" && <ReceivingPanel order={o} />}
       {canEdit ? <DraftEditor o={o} onSaved={setNotice} /> : <OrderLines o={o} />}
       {deciding !== null && <Decision o={o} approve={deciding} onClose={() => setDeciding(null)}
                                       onDone={(m) => { setDeciding(null); setNotice(m); }} />}

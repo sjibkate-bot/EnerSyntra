@@ -16,7 +16,7 @@ export function RecordFiles({ entity, id, canEdit }: { entity: EntityType; id: s
   // Only the kinds of file that belong on this record (vendor documents are not offered on a lead, and the other way round).
   const cats = { data: allCats.data?.filter((c) => !c.for || c.for.includes(entity)) };
   const list = useQuery({ queryKey: key, queryFn: () => api<Attachment[]>(`/api/records/${entity}/${id}/attachments`) });
-  const [category, setCategory] = useState(entity === "survey" ? "site_photo" : "electricity_bill");
+  const [category, setCategory] = useState(entity === "survey" || entity === "goods_receipt" ? "site_photo" : entity === "vendor" ? "other" : "electricity_bill");
   const [pending, setPending] = useState<Pending[]>([]);
   const [over, setOver] = useState(false);
   const [viewing, setViewing] = useState<Attachment | null>(null);
@@ -93,7 +93,10 @@ export function RecordFiles({ entity, id, canEdit }: { entity: EntityType; id: s
         ))}
 
         {list.data?.length === 0 && pending.length === 0 && (
-          <p className="muted" style={{ marginTop: canEdit ? 12 : 0 }}>{entity === "survey" ? "No photos yet. Add at least one roof photo before submitting." : "No files yet. Attach the latest electricity bill and site photos."}</p>
+          <p className="muted" style={{ marginTop: canEdit ? 12 : 0 }}>{entity === "survey" ? "No photos yet. Add at least one roof photo before submitting."
+            : entity === "goods_receipt" ? "No files yet. Attach the signed delivery challan and photos of the material as unloaded."
+            : entity === "vendor" ? "No files yet."
+            : "No files yet. Attach the latest electricity bill and site photos."}</p>
         )}
 
         {groups.map(({ cat, items }) => (

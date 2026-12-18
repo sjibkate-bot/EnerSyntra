@@ -25,13 +25,14 @@ export type Money = {
 export type Material = {
   id: string; seq: number; item_code: string | null; name: string; category: Category; category_label: string; unit: string;
   qty: string; budget_rate: string; budget: string; source: "bom" | "request"; request_number: string | null;
-  ordered: string; in_progress: string; left: string; ordered_value: string;
+  ordered: string; in_progress: string; left: string; ordered_value: string; received: string;
 };
 export type OrderStatus = "draft" | "pending_approval" | "approved" | "cancelled";
 export type OrderRow = {
   id: string; number: string; status: OrderStatus; status_label: string; waiting_for: string | null; project: string;
   project_name: string; vendor: string; vendor_id: string; lines: number; summary: string; taxable: string; total: string;
   returned: boolean; delivery_date: string | null; created_by: string; created_at: string; approved_at: string | null;
+  receipt?: "none" | "partial" | "full" | null;
 };
 export type RequestLine = { item_code: string; name: string; category: Category; unit: string; qty: string; budget_rate: string };
 export type MaterialRequest = {
@@ -93,3 +94,42 @@ export const useProjectProcurement = (code: string) =>
   useQuery({ queryKey: ["supply", "project", code], queryFn: () => api<ProjectProcurement>(`/api/supply/projects/${code}`) });
 export const useOrder = (id: string) => useQuery({ queryKey: ["supply", "order", id], queryFn: () => api<Order>(`/api/supply/orders/${id}`) });
 export const useItems = () => useQuery({ queryKey: ["supply", "items"], queryFn: () => api<Item[]>("/api/supply/items"), staleTime: 5 * 60_000 });
+
+// ---- goods received, stock and issues, three-way match ----
+export type ReceiptLine = {
+  material_id: string; item_code: string | null; name: string; category: Category; category_label: string; unit: string; rate: string;
+  received: string; accepted: string; rejected: string; reject_reason: string; serials: string[];
+};
+export type Receipt = {
+  id: string; number: string; order_id: string; order_number: string | null; project: string; vendor: string | null;
+  location: "site" | "store"; received_on: string; challan_no: string; vehicle_no: string; lines: ReceiptLine[]; value: string;
+  note: string; posted: boolean; rejected: boolean; created_by: string; created_at: string;
+};
+export type MatchLine = { material_id: string; name: string; unit: string; qty: string; rate: string; order_rate: string; receivable: string; amount: string; problems: string[] };
+export type BillMatch = {
+  id: string; order_id: string; order_number: string | null; project: string | null; vendor: string | null; reference: string;
+  bill_date: string; lines: MatchLine[]; gst_rate: string; taxable: string; gst: string; total: string; problems: string[];
+  status: "matched" | "held" | "released" | "cancelled"; status_label: string; bill_number: string | null; created_by: string;
+  created_email: string; created_at: string; decided_by: string | null; decided_as: string | null; decision_note: string | null;
+  can_release: boolean;
+};
+export type ReceivingLine = {
+  material_id: string; name: string; unit: string; category: Category; serials_required: boolean; serials_allowed: boolean; rate: string;
+  ordered: string; accepted: string; rejected: string; to_receive: string; billed: string; to_bill: string;
+};
+export type Receiving = { status: "none" | "partial" | "full"; lines: ReceivingLine[]; receipts: Receipt[]; bills: BillMatch[]; releaser: string; can_release: boolean };
+export type StockLine = { item_code: string; name: string; category: Category; category_label: string; unit: string; qty: string; value: string; rate: string; bought_for: string };
+export type Issue = { id: string; number: string; project: string; issued_on: string; lines: { item_code: string; name: string; unit: string; qty: string; value: string }[]; value: string; note: string; created_by: string };
+export type SiteLine = { item_code: string | null; name: string; category_label: string; unit: string; qty: string; value: string; delivered: string; issued: string };
+
+export const MATCH_PILL: Record<BillMatch["status"], string> = { matched: "pill pill-good", held: "pill pill-critical", released: "pill pill-warning", cancelled: "pill" };
+export const RECEIPT_LABEL = { none: "Nothing received yet", partial: "Partly received", full: "Fully received" } as const;
+
+export const useReceiving = (id: string, enabled = true) =>
+  useQuery({ queryKey: ["supply", "receiving", id], queryFn: () => api<Receiving>(`/api/supply/orders/${id}/receiving`), enabled });
+export const useStock = () =>
+  useQuery({ queryKey: ["supply", "stock"], queryFn: () => api<{ store: StockLine[]; issues: Issue[]; receipts: Receipt[]; projects: { code: string; name: string }[] }>("/api/supply/stock") });
+export const useBills = () =>
+  useQuery({ queryKey: ["supply", "bills"], queryFn: () => api<{ bills: BillMatch[]; releaser: string; can_release: boolean }>("/api/supply/bills") });
+export const useSite = (code: string) =>
+  useQuery({ queryKey: ["supply", "site", code], queryFn: () => api<{ at_site: SiteLine[]; receipts: Receipt[]; issues: Issue[] }>(`/api/supply/projects/${code}/site`) });

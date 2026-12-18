@@ -18,6 +18,7 @@ export default function Approvals() {
   const plans = q.data.plans ?? [];
   const orders = q.data.orders ?? [];
   const requests = q.data.requests ?? [];
+  const heldBills = q.data.held_bills ?? [];
   const roleLine = duties.length
     ? `You approve as ${duties.map((d) => d.label + (d.acting_as === "delegate" ? " (standing in)" : "")).join(" and ")}.`
     : "You do not hold an approval duty. An administrator assigns them in Settings.";
@@ -68,6 +69,29 @@ export default function Approvals() {
                   <div className="inbox-act">
                     <span className="pill pill-warning">Your step: {x.duty}{x.acting_as === "delegate" ? " (standing in)" : ""}</span>
                     <Link className="btn btn-small btn-primary" to={`/app/procurement/orders/${x.id}`}>Review</Link>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </div>
+        </section>
+      )}
+
+      {heldBills.length > 0 && (
+        <section className="panel" aria-labelledby="ap-b">
+          <div className="panel-head"><h2 id="ap-b">Supplier bills held: they do not match the order</h2><span className="aside">{heldBills.length}</span></div>
+          <div className="panel-body">
+            <ul className="inbox">
+              {heldBills.map((b) => (
+                <li key={b.id}>
+                  <div>
+                    <Link to={`/app/procurement/orders/${b.order_id}`}><strong>{b.vendor}: invoice {b.reference}</strong></Link> on {b.order_number} for {b.project}
+                    <div className="muted">{inrCompact(b.taxable)} before GST · entered by {b.created_by}, {ago(b.created_at)}</div>
+                    <ul className="change-list">{b.problems.map((p) => <li key={p} className="bad-text">{p}</li>)}</ul>
+                  </div>
+                  <div className="inbox-act">
+                    <span className="pill pill-warning">Your step: release or leave held</span>
+                    <Link className="btn btn-small btn-primary" to={`/app/procurement/orders/${b.order_id}`}>Review</Link>
                   </div>
                 </li>
               ))}

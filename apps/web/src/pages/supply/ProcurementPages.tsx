@@ -8,7 +8,7 @@ import { allows, useMe } from "../../lib/access";
 import { ago, date, inr, inr2, inrCompact, stageLabel } from "../../lib/format";
 import {
   CATEGORY_LABEL, Category, Material, MaterialRequest, Money, Order, OrderRow, REQUEST_PILL, STATUS_PILL, Supply, Vendor,
-  useItems, useOverview, useProjectProcurement, useVendors,
+  useItems, useOverview, useProjectProcurement, useSite, useVendors,
 } from "../../lib/supply";
 import { LoadError, Loading } from "../Dashboard";
 
@@ -16,6 +16,8 @@ const TABS = [
   { to: "/app/procurement", label: "Purchase orders" },
   { to: "/app/procurement/projects", label: "Projects" },
   { to: "/app/procurement/requests", label: "Requests" },
+  { to: "/app/procurement/stock", label: "Stock" },
+  { to: "/app/procurement/bills", label: "Bills" },
   { to: "/app/procurement/vendors", label: "Vendors" },
 ];
 
@@ -64,7 +66,7 @@ function OrdersTable({ rows, showProject = true }: { rows: OrderRow[]; showProje
               <td className="nowrap"><Link to={`/app/procurement/orders/${o.id}`}><strong>{o.number}</strong></Link><span className="sub">{ago(o.created_at)}</span></td>
               {showProject && <td><Link to={`/app/procurement/projects/${o.project}`}>{o.project}</Link><span className="sub">{o.project_name}</span></td>}
               <td>{o.vendor}<span className="sub">{o.summary}</span></td>
-              <td><OrderStatusPill o={o} /></td>
+              <td><OrderStatusPill o={o} />{o.receipt && <span className="sub">{o.receipt === "full" ? "Fully received" : o.receipt === "partial" ? "Partly received" : "Not received yet"}</span>}</td>
               <td className="r num">{inr(o.taxable)}</td>
             </tr>
           ))}
@@ -478,13 +480,14 @@ export function ProjectProcurementPage() {
           ) : (
             <div className="table-wrap">
               <table className="data">
-                <thead><tr><th>Item</th><th className="r">Needed</th><th className="r">Ordered</th><th className="r">In draft or approval</th><th className="r">Left to order</th><th className="r">Budget rate</th><th className="r">Budget</th></tr></thead>
+                <thead><tr><th>Item</th><th className="r">Needed</th><th className="r">Ordered</th><th className="r">Received</th><th className="r">In draft or approval</th><th className="r">Left to order</th><th className="r">Budget rate</th><th className="r">Budget</th></tr></thead>
                 <tbody>
                   {p.materials.map((m) => (
                     <tr key={m.id}>
                       <td>{m.name}<span className="sub">{m.category_label}{m.source === "request" ? ` · added by ${m.request_number}` : ""}</span></td>
                       <td className="r num nowrap">{m.qty} {m.unit}</td>
                       <td className="r num">{Number(m.ordered) ? m.ordered : "–"}</td>
+                      <td className="r num">{Number(m.received) ? m.received : "–"}</td>
                       <td className="r num">{Number(m.in_progress) ? m.in_progress : "–"}</td>
                       <td className={`r num${Number(m.left) === 0 ? " muted" : ""}`}><strong>{m.left}</strong></td>
                       <td className="r num">{inr(m.budget_rate)}</td>
@@ -497,6 +500,8 @@ export function ProjectProcurementPage() {
           )}
         </div>
       </section>
+
+      <AtSite code={p.code} />
 
       <section className="panel" aria-labelledby="ord-h">
         <div className="panel-head"><h2 id="ord-h">Purchase orders</h2></div>
@@ -515,6 +520,25 @@ export function ProjectProcurementPage() {
       {modal === "request" && <RequestDialog code={p.code} approver={p.request_approver} onClose={() => setModal(null)} onDone={(m) => { setModal(null); setNotice(m); }} />}
       {modal && typeof modal === "object" && <RequestDecision {...modal} onClose={() => setModal(null)} onDone={(m) => { setModal(null); setNotice(m); }} />}
     </div>
+  );
+}
+
+function AtSite({ code }: { code: string }) {
+  const q = useSite(code);
+  if (!q.data || q.data.at_site.length === 0) return null;
+  return (
+    <section className="panel" aria-labelledby="site-h">
+      <div className="panel-head"><h2 id="site-h">At site</h2><span className="aside">Delivered to site or issued from the store, charged to the project</span></div>
+      <div className="panel-body table-wrap">
+        <table className="data">
+          <thead><tr><th>Item</th><th className="r">Delivered to site</th><th className="r">Issued from store</th><th className="r">Total</th><th className="r">Value</th></tr></thead>
+          <tbody>{q.data.at_site.map((x) => (
+            <tr key={x.name}><td>{x.name}<span className="sub">{x.category_label}</span></td><td className="r num">{Number(x.delivered) ? x.delivered : "–"}</td>
+              <td className="r num">{Number(x.issued) ? x.issued : "–"}</td><td className="r num nowrap"><strong>{x.qty}</strong> {x.unit}</td><td className="r num">{inr(x.value)}</td></tr>
+          ))}</tbody>
+        </table>
+      </div>
+    </section>
   );
 }
 
