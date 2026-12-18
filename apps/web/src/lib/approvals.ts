@@ -1,6 +1,10 @@
 // Approvals inbox and pending business-rule changes.
 import { useQuery } from "@tanstack/react-query";
 import { api } from "./api";
+import type { MaterialRequest, OrderRow } from "./supply";
+
+export type InboxOrder = OrderRow & { kind: "purchase_order"; duty: string; acting_as: "holder" | "delegate"; submitted_at: string | null; over_budget: boolean };
+export type InboxRequest = MaterialRequest & { kind: "material_request"; acting_as: "holder" | "delegate" };
 
 export type InboxQuote = {
   id: string; kind: "quotation"; title: string; duty: string; acting_as: "holder" | "delegate"; price: string; margin_pct: string;
@@ -10,7 +14,7 @@ export type PendingChange = { id: string; area: string; area_label: string; summ
 export type InboxPlan = { project: string; title: string; submitted_by: string; submitted_at: string; finish: string | null; acting_as: string; kind?: "plan" | "revision" };
 export type Inbox = {
   duties: { duty: string; label: string; acting_as: "holder" | "delegate" }[];
-  quotes: InboxQuote[]; changes: PendingChange[]; plans?: InboxPlan[]; count: number;
+  quotes: InboxQuote[]; changes: PendingChange[]; plans?: InboxPlan[]; orders?: InboxOrder[]; requests?: InboxRequest[]; count: number;
 };
 
 export const useInbox = (enabled = true) =>

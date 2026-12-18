@@ -15,7 +15,7 @@ const MODULES: NavItem[] = [
   { key: "acquisition", no: "01", label: "Customer acquisition", to: "/app/crm" },
   { key: "engineering", no: "02", label: "Survey & engineering", to: "/app/engineering" },
   { key: "commercial", no: "03", label: "Commercial", to: "/app/commercial" },
-  { key: "supply", no: "04", label: "Procurement & supply", to: "/app/module/supply", tag: "Planned" },
+  { key: "supply", no: "04", label: "Procurement & supply", to: "/app/procurement" },
   { key: "projects", no: "05", label: "Project execution", to: "/app/projects" },
   { key: "energy", no: "06", label: "Energy intelligence", to: "/app/energy", tag: "Preview" },
   { key: "assets", no: "07", label: "Asset lifecycle", to: "/app/module/assets", tag: "R2" },

@@ -16,6 +16,8 @@ export default function Approvals() {
   if (q.error || !q.data) return <LoadError message={(q.error as Error)?.message ?? ""} />;
   const { duties, quotes, changes } = q.data;
   const plans = q.data.plans ?? [];
+  const orders = q.data.orders ?? [];
+  const requests = q.data.requests ?? [];
   const roleLine = duties.length
     ? `You approve as ${duties.map((d) => d.label + (d.acting_as === "delegate" ? " (standing in)" : "")).join(" and ")}.`
     : "You do not hold an approval duty. An administrator assigns them in Settings.";
@@ -50,6 +52,52 @@ export default function Approvals() {
           )}
         </div>
       </section>
+
+      {orders.length > 0 && (
+        <section className="panel" aria-labelledby="ap-o">
+          <div className="panel-head"><h2 id="ap-o">Purchase orders waiting for you</h2><span className="aside">{orders.length}</span></div>
+          <div className="panel-body">
+            <ul className="inbox">
+              {orders.map((x) => (
+                <li key={x.id}>
+                  <div>
+                    <Link to={`/app/procurement/orders/${x.id}`}><strong>{x.number}: {x.vendor}</strong></Link> for {x.project} {x.project_name}
+                    <div className="muted">{inrCompact(x.taxable)} before GST · {x.summary} · from {x.created_by}{x.submitted_at && <>, {ago(x.submitted_at)}</>}</div>
+                    {x.over_budget && <p className="bad-text">Above budget: check the rates before approving.</p>}
+                  </div>
+                  <div className="inbox-act">
+                    <span className="pill pill-warning">Your step: {x.duty}{x.acting_as === "delegate" ? " (standing in)" : ""}</span>
+                    <Link className="btn btn-small btn-primary" to={`/app/procurement/orders/${x.id}`}>Review</Link>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </div>
+        </section>
+      )}
+
+      {requests.length > 0 && (
+        <section className="panel" aria-labelledby="ap-r">
+          <div className="panel-head"><h2 id="ap-r">Requests for more material</h2><span className="aside">{requests.length}</span></div>
+          <div className="panel-body">
+            <ul className="inbox">
+              {requests.map((x) => (
+                <li key={x.id}>
+                  <div>
+                    <Link to={`/app/procurement/projects/${x.project}`}><strong>{x.number} for {x.project} {x.project_name}</strong></Link>
+                    <div className="muted">{x.lines.map((l) => `${l.name}: ${l.qty} ${l.unit}`).join("; ")} · from {x.requested_by}, {ago(x.requested_at)}</div>
+                    <p className="inbox-reason">“{x.reason}”</p>
+                  </div>
+                  <div className="inbox-act">
+                    <span className="pill pill-warning">Your step: Purchase head{x.acting_as === "delegate" ? " (standing in)" : ""}</span>
+                    <Link className="btn btn-small btn-primary" to={`/app/procurement/projects/${x.project}`}>Review</Link>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </div>
+        </section>
+      )}
 
       {plans.length > 0 && (
         <section className="panel" aria-labelledby="ap-p">

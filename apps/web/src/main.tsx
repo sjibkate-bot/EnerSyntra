@@ -8,6 +8,10 @@ import WorkingCalendar from "./pages/settings/WorkingCalendar";
 import FeedbackList from "./pages/settings/FeedbackList";
 import ProjectTemplates from "./pages/settings/ProjectTemplates";
 import ProjectPlan from "./pages/projects/ProjectPlan";
+import { ProcurementOrders, ProcurementProjects, ProcurementRequests, ProcurementVendors, ProjectProcurementPage } from "./pages/supply/ProcurementPages";
+import OrderDetail from "./pages/supply/OrderDetail";
+import PurchaseOrderPrint from "./pages/supply/PurchaseOrderPrint";
+import PurchaseApprovals from "./pages/settings/PurchaseApprovals";
 import { QuoteList } from "./pages/commercial/CommercialPages";
 import QuoteDetail from "./pages/commercial/QuoteDetail";
 import TaxInvoice from "./pages/finance/TaxInvoice";
@@ -59,6 +63,7 @@ createRoot(document.getElementById("root")!).render(
           <Route path="/proposal/:id" element={<Proposal />} />
           <Route path="/tax-invoice/:id" element={<TaxInvoice />} />
           <Route path="/proforma/:id" element={<ProformaPrint />} />
+          <Route path="/purchase-order/:id" element={<PurchaseOrderPrint />} />
           <Route path="/app" element={<AppShell />}>
             <Route index element={<Dashboard />} />
             <Route path="crm" element={<RequireModule module="acquisition"><Pipeline /></RequireModule>} />
@@ -69,6 +74,12 @@ createRoot(document.getElementById("root")!).render(
             <Route path="crm/segments" element={<RequireModule module="acquisition"><Segments /></RequireModule>} />
             <Route path="projects" element={<RequireModule module="projects"><Projects /></RequireModule>} />
             <Route path="projects/:code" element={<RequireModule module="projects"><ProjectPlan /></RequireModule>} />
+            <Route path="procurement" element={<RequireModule module="supply"><ProcurementOrders /></RequireModule>} />
+            <Route path="procurement/projects" element={<RequireModule module="supply"><ProcurementProjects /></RequireModule>} />
+            <Route path="procurement/requests" element={<RequireModule module="supply"><ProcurementRequests /></RequireModule>} />
+            <Route path="procurement/vendors" element={<RequireModule module="supply"><ProcurementVendors /></RequireModule>} />
+            <Route path="procurement/projects/:code" element={<RequireModule module="supply"><ProjectProcurementPage /></RequireModule>} />
+            <Route path="procurement/orders/:id" element={<RequireModule module="supply"><OrderDetail /></RequireModule>} />
             <Route path="finance" element={<RequireModule module="finance"><FinanceOverview /></RequireModule>} />
             <Route path="finance/receivables" element={<RequireModule module="finance"><FinanceReceivables /></RequireModule>} />
             <Route path="finance/payables" element={<RequireModule module="finance"><FinancePayables /></RequireModule>} />
@@ -88,6 +99,7 @@ createRoot(document.getElementById("root")!).render(
             <Route path="settings/branding" element={<RequireAdmin><Branding /></RequireAdmin>} />
             <Route path="settings/checklist" element={<RequireAdmin><SurveyChecklist /></RequireAdmin>} />
             <Route path="settings/approvers" element={<RequireAdmin><Approvers /></RequireAdmin>} />
+            <Route path="settings/purchase-approvals" element={<RequireAdmin><PurchaseApprovals /></RequireAdmin>} />
             <Route path="settings/working-calendar" element={<RequireAdmin><WorkingCalendar /></RequireAdmin>} />
             <Route path="settings/feedback" element={<RequireAdmin><FeedbackList /></RequireAdmin>} />
             <Route path="settings/project-templates" element={<RequireAdmin><ProjectTemplates /></RequireAdmin>} />

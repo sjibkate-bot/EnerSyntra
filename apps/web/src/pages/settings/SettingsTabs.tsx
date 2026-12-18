@@ -10,6 +10,7 @@ const TABS = [
   { to: "/app/settings/checklist", label: "Survey checklist" },
   { to: "/app/settings/quotations", label: "Quotations" },
   { to: "/app/settings/approvers", label: "Approvers" },
+  { to: "/app/settings/purchase-approvals", label: "Purchase approvals" },
   { to: "/app/settings/project-templates", label: "Project templates" },
   { to: "/app/settings/working-calendar", label: "Working calendar" },
   { to: "/app/settings/feedback", label: "Feedback" },

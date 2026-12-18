@@ -1,0 +1,594 @@
+import { ReactNode, useState } from "react";
+import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { CheckIcon } from "../../components/Brand";
+import { Dialog } from "../../components/Dialog";
+import { ApiError, api } from "../../lib/api";
+import { allows, useMe } from "../../lib/access";
+import { ago, date, inr, inr2, inrCompact, stageLabel } from "../../lib/format";
+import {
+  CATEGORY_LABEL, Category, Material, MaterialRequest, Money, Order, OrderRow, REQUEST_PILL, STATUS_PILL, Supply, Vendor,
+  useItems, useOverview, useProjectProcurement, useVendors,
+} from "../../lib/supply";
+import { LoadError, Loading } from "../Dashboard";
+
+const TABS = [
+  { to: "/app/procurement", label: "Purchase orders" },
+  { to: "/app/procurement/projects", label: "Projects" },
+  { to: "/app/procurement/requests", label: "Requests" },
+  { to: "/app/procurement/vendors", label: "Vendors" },
+];
+
+function Shell({ title, summary, action, children }: { title: string; summary: string; action?: ReactNode; children: ReactNode }) {
+  const path = useLocation().pathname;
+  const current = TABS.slice(1).find((t) => path.startsWith(t.to))?.to ?? "/app/procurement";
+  return (
+    <div className="page">
+      <div className="page-head">
+        <div><h1>{title}</h1><p>{summary}</p></div>
+        {action && <div className="head-actions">{action}</div>}
+      </div>
+      <nav className="tabs" aria-label="Procurement sections">
+        {TABS.map((t) => (
+          <Link key={t.to} to={t.to} className={t.to === current ? "active" : undefined} aria-current={t.to === current ? "page" : undefined}>{t.label}</Link>
+        ))}
+      </nav>
+      {children}
+    </div>
+  );
+}
+
+function Notice({ text, onClose }: { text: string | null; onClose: () => void }) {
+  if (!text) return null;
+  return <div className="notice" role="status"><CheckIcon />{text}<button className="link-btn" onClick={onClose}>Dismiss</button></div>;
+}
+
+function errorText(e: unknown) {
+  return e instanceof ApiError ? e.message : "That did not work. Try again.";
+}
+
+export function OrderStatusPill({ o }: { o: Pick<OrderRow, "status" | "status_label" | "waiting_for" | "returned"> }) {
+  if (o.status === "draft" && o.returned) return <span className="pill pill-critical">Sent back</span>;
+  return <span className={STATUS_PILL[o.status]}>{o.status === "pending_approval" && o.waiting_for ? `Waiting for ${o.waiting_for}` : o.status_label}</span>;
+}
+
+function OrdersTable({ rows, showProject = true }: { rows: OrderRow[]; showProject?: boolean }) {
+  if (rows.length === 0) return <p className="empty">No purchase orders yet.</p>;
+  return (
+    <div className="table-wrap">
+      <table className="data">
+        <thead><tr><th>Order</th>{showProject && <th>Project</th>}<th>Vendor and lines</th><th>Status</th><th className="r">Before GST</th></tr></thead>
+        <tbody>
+          {rows.map((o) => (
+            <tr key={o.id}>
+              <td className="nowrap"><Link to={`/app/procurement/orders/${o.id}`}><strong>{o.number}</strong></Link><span className="sub">{ago(o.created_at)}</span></td>
+              {showProject && <td><Link to={`/app/procurement/projects/${o.project}`}>{o.project}</Link><span className="sub">{o.project_name}</span></td>}
+              <td>{o.vendor}<span className="sub">{o.summary}</span></td>
+              <td><OrderStatusPill o={o} /></td>
+              <td className="r num">{inr(o.taxable)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+// ---- Purchase orders ---------------------------------------------------------------------------
+
+export function ProcurementOrders() {
+  const q = useOverview();
+  const [filter, setFilter] = useState<"open" | "all">("open");
+  if (q.isLoading) return <Loading />;
+  if (q.error || !q.data) return <LoadError message={(q.error as Error)?.message ?? ""} />;
+  const { orders, requests, policy } = q.data;
+  const waiting = orders.filter((o) => o.status === "pending_approval");
+  const drafts = orders.filter((o) => o.status === "draft");
+  const approved = orders.filter((o) => o.status === "approved");
+  const shown = filter === "open" ? orders.filter((o) => o.status === "draft" || o.status === "pending_approval") : orders;
+  const sum = (rows: OrderRow[]) => rows.reduce((t, o) => t + Number(o.taxable), 0);
+  return (
+    <Shell title="Procurement" summary={`Orders are raised from each project's materials list. ${policy.describe}.`}
+           action={<Link className="btn btn-primary" to="/app/procurement/projects">New order from a project</Link>}>
+      <section className="panel kpis" aria-label="Key figures">
+        <Kpi label="Waiting for approval" value={inrCompact(sum(waiting))} sub={`${waiting.length} orders`} />
+        <Kpi label="Drafts" value={inrCompact(sum(drafts))} sub={`${drafts.length} orders, ${drafts.filter((d) => d.returned).length} sent back`} />
+        <Kpi label="Approved" value={inrCompact(sum(approved))} sub={`${approved.length} orders, counted as committed`} />
+        <Kpi label="Requests waiting" value={String(requests.filter((r) => r.status === "pending").length)} sub="For material beyond the list" />
+      </section>
+      <section className="panel" aria-labelledby="po-h">
+        <div className="panel-head">
+          <h2 id="po-h">Purchase orders</h2>
+          <div className="segmented seg-small" role="radiogroup" aria-label="Show">
+            {(["open", "all"] as const).map((v) => (
+              <label key={v} className={filter === v ? "on" : ""}>
+                <input type="radio" name="po-filter" value={v} checked={filter === v} onChange={() => setFilter(v)} />
+                {v === "open" ? "Open" : "All"}
+              </label>
+            ))}
+          </div>
+        </div>
+        <div className="panel-body"><OrdersTable rows={shown} /></div>
+      </section>
+    </Shell>
+  );
+}
+
+function Kpi({ label, value, sub, tone }: { label: string; value: string; sub?: ReactNode; tone?: "bad" }) {
+  return (
+    <div className="kpi">
+      <div className="kpi-label">{label}</div>
+      <div className={`kpi-value${tone === "bad" ? " kpi-bad" : ""}`}>{value}</div>
+      {sub && <div className="kpi-sub">{sub}</div>}
+    </div>
+  );
+}
+
+// ---- Projects: budget against what is committed ---------------------------------------------------
+
+function BudgetBar({ m }: { m: Money }) {
+  const b = Math.max(Number(m.budget), 1);
+  const parts = [
+    { k: "spent", v: Number(m.spent), cls: "bb-spent", label: "Spent" },
+    { k: "committed", v: Number(m.committed), cls: "bb-committed", label: "Committed" },
+    { k: "waiting", v: Number(m.waiting), cls: "bb-waiting", label: "Waiting for approval" },
+  ];
+  const total = parts.reduce((t, p) => t + p.v, 0);
+  const scale = Math.max(b, total);
+  return (
+    <div className="budget-bar" role="img" aria-label={`Budget ${inr(m.budget)}: spent ${inr(m.spent)}, committed ${inr(m.committed)}, waiting ${inr(m.waiting)}, left ${inr(m.left)}`}>
+      <div className="bb-track">
+        {parts.map((p) => p.v > 0 && <span key={p.k} className={p.cls} style={{ width: `${(p.v / scale) * 100}%` }} title={`${p.label}: ${inr(p.v)}`} />)}
+        {total > b && <i className="bb-line" style={{ left: `${(b / scale) * 100}%` }} title="Budget" />}
+      </div>
+    </div>
+  );
+}
+
+const LEGEND = (
+  <p className="bb-legend"><span><i className="bb-spent" />Spent</span><span><i className="bb-committed" />Committed</span>
+    <span><i className="bb-waiting" />Waiting for approval</span><span><i className="bb-left" />Left</span></p>
+);
+
+export function ProcurementProjects() {
+  const q = useOverview();
+  if (q.isLoading) return <Loading />;
+  if (q.error || !q.data) return <LoadError message={(q.error as Error)?.message ?? ""} />;
+  return (
+    <Shell title="Procurement" summary="Each project's budget against what is spent, committed on approved orders, and waiting for approval.">
+      <section className="panel" aria-labelledby="pp-h">
+        <div className="panel-head"><h2 id="pp-h">Budget against committed</h2></div>
+        <div className="panel-body">
+          {LEGEND}
+          <div className="table-wrap">
+            <table className="data">
+              <thead><tr><th>Project</th><th className="bb-col">Budget used</th><th className="r">Budget</th><th className="r">Committed</th><th className="r">Waiting</th><th className="r">Left</th></tr></thead>
+              <tbody>
+                {q.data.projects.map((p) => (
+                  <tr key={p.code}>
+                    <td><Link to={`/app/procurement/projects/${p.code}`}><strong>{p.code}</strong></Link><span className="sub">{p.customer} · {stageLabel[p.stage] ?? p.stage}{p.materials === 0 ? " · no materials list" : ""}</span></td>
+                    <td className="bb-col"><BudgetBar m={p.money} /></td>
+                    <td className="r num">{inrCompact(p.money.budget)}</td>
+                    <td className="r num">{inrCompact(p.money.committed)}</td>
+                    <td className="r num">{Number(p.money.waiting) ? inrCompact(p.money.waiting) : "–"}</td>
+                    <td className={`r num${p.money.over ? " bad-text" : ""}`}>{inrCompact(p.money.left)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <p className="fine">Left is the budget less spent, committed and waiting for approval. An approved order moves its value from the estimate to complete into committed.</p>
+        </div>
+      </section>
+    </Shell>
+  );
+}
+
+// ---- Requests ------------------------------------------------------------------------------------
+
+function RequestList({ rows, canDecide, me, onDecide, onWithdraw }: {
+  rows: MaterialRequest[]; canDecide: boolean; me: string; onDecide: (r: MaterialRequest, approve: boolean) => void; onWithdraw: (r: MaterialRequest) => void;
+}) {
+  if (rows.length === 0) return <p className="empty">No requests.</p>;
+  return (
+    <ul className="inbox">
+      {rows.map((r) => (
+        <li key={r.id}>
+          <div>
+            <strong>{r.number}</strong> · <Link to={`/app/procurement/projects/${r.project}`}>{r.project}</Link> {r.project_name}
+            <div className="muted">{r.lines.map((l) => `${l.name}: ${l.qty} ${l.unit}`).join("; ")} · about {inr(r.value)} at standard cost</div>
+            <p className="inbox-reason">“{r.reason}”</p>
+            <div className="muted">Raised by {r.requested_by}, {ago(r.requested_at)}
+              {r.decided_by && <> · {r.status_label} by {r.decided_by}{r.decided_as === "delegate" ? " (standing in)" : ""}{r.decision_note ? `: ${r.decision_note}` : ""}</>}</div>
+          </div>
+          <div className="inbox-act">
+            <span className={REQUEST_PILL[r.status]}>{r.status_label}</span>
+            {r.status === "pending" && canDecide && r.requested_email !== me && <>
+              <button className="btn btn-small btn-ghost" onClick={() => onDecide(r, false)}>Return</button>
+              <button className="btn btn-small btn-primary" onClick={() => onDecide(r, true)}>Approve</button>
+            </>}
+            {r.status === "pending" && r.requested_email === me && <button className="btn btn-small btn-ghost" onClick={() => onWithdraw(r)}>Withdraw</button>}
+          </div>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function RequestDecision({ req, approve, onClose, onDone }: { req: MaterialRequest; approve: boolean; onClose: () => void; onDone: (m: string) => void }) {
+  const qc = useQueryClient();
+  const [note, setNote] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const m = useMutation({
+    mutationFn: () => api(`/api/supply/requests/${req.id}/decision`, { method: "POST", body: JSON.stringify({ approve, note }) }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["supply"] }); qc.invalidateQueries({ queryKey: ["approvals"] });
+      onDone(approve ? `${req.number} approved: its lines are now on the ${req.project} materials list.` : `${req.number} returned.`);
+    },
+    onError: (e) => setError(errorText(e)),
+  });
+  return (
+    <Dialog title={`${approve ? "Approve" : "Return"} request ${req.number}`} onClose={onClose}>
+      <form onSubmit={(e) => { e.preventDefault(); m.mutate(); }} noValidate>
+        <p>{req.lines.map((l) => `${l.name}: ${l.qty} ${l.unit}`).join("; ")} for {req.project}. About {inr(req.value)} at standard cost.</p>
+        <p className="inbox-reason">“{req.reason}”</p>
+        <label className="field"><span className="field-label">{approve ? "Note (optional)" : "Why it is returned"}{!approve && <span className="req" aria-label="required"> *</span>}</span>
+          <textarea className="full" rows={3} value={note} onChange={(e) => setNote(e.target.value)} />
+        </label>
+        {error && <div className="form-error" role="alert">{error}</div>}
+        <div className="form-actions">
+          <button className="btn btn-primary" type="submit" disabled={m.isPending}>{approve ? "Approve request" : "Return request"}</button>
+          <button className="btn btn-ghost" type="button" onClick={onClose}>Cancel</button>
+        </div>
+      </form>
+    </Dialog>
+  );
+}
+
+function useWithdraw(onDone: (m: string) => void) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (r: MaterialRequest) => api(`/api/supply/requests/${r.id}/withdraw`, { method: "POST" }).then(() => r),
+    onSuccess: (r) => { qc.invalidateQueries({ queryKey: ["supply"] }); qc.invalidateQueries({ queryKey: ["approvals"] }); onDone(`${r.number} withdrawn.`); },
+  });
+}
+
+export function ProcurementRequests() {
+  const q = useOverview();
+  const me = useMe().data;
+  const [deciding, setDeciding] = useState<{ req: MaterialRequest; approve: boolean } | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const withdraw = useWithdraw(setNotice);
+  if (q.isLoading || !me) return <Loading />;
+  if (q.error || !q.data) return <LoadError message={(q.error as Error)?.message ?? ""} />;
+  return (
+    <Shell title="Procurement" summary={`Material beyond a project's bill of materials is asked for here. The ${q.data.vendor_approver} approves; approved lines join the project's list.`}>
+      <Notice text={notice} onClose={() => setNotice(null)} />
+      <section className="panel" aria-labelledby="rq-h">
+        <div className="panel-head"><h2 id="rq-h">Requests for more material</h2><span className="aside">Raise one from a project's page</span></div>
+        <div className="panel-body">
+          <RequestList rows={q.data.requests} canDecide={q.data.can_approve_vendors} me={me.email}
+                       onDecide={(req, approve) => setDeciding({ req, approve })} onWithdraw={(r) => withdraw.mutate(r)} />
+        </div>
+      </section>
+      {deciding && <RequestDecision {...deciding} onClose={() => setDeciding(null)} onDone={(m) => { setDeciding(null); setNotice(m); }} />}
+    </Shell>
+  );
+}
+
+// ---- Vendors -------------------------------------------------------------------------------------
+
+export function ProcurementVendors() {
+  const q = useVendors();
+  const me = useMe().data;
+  const qc = useQueryClient();
+  const [editing, setEditing] = useState<Vendor | "new" | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const approve = useMutation({
+    mutationFn: (v: Vendor) => api<Vendor>(`/api/supply/vendors/${v.id}/approve`, { method: "POST" }),
+    onSuccess: (v) => { qc.invalidateQueries({ queryKey: ["supply"] }); setNotice(`${v.name} is approved. Purchase can now order from them.`); },
+    onError: (e) => setNotice(errorText(e)),
+  });
+  if (q.isLoading || !me) return <Loading />;
+  if (q.error || !q.data) return <LoadError message={(q.error as Error)?.message ?? ""} />;
+  const canEdit = allows(me, "supply", "edit");
+  return (
+    <Shell title="Procurement" summary={`Orders go only to approved vendors, for the makes they are approved for. The ${q.data.approver} approves vendors.`}
+           action={canEdit ? <button className="btn btn-primary" onClick={() => setEditing("new")}>Add vendor</button> : undefined}>
+      <Notice text={notice} onClose={() => setNotice(null)} />
+      <section className="panel" aria-labelledby="vd-h">
+        <div className="panel-head"><h2 id="vd-h">Vendors</h2><span className="aside">{q.data.vendors.filter((v) => v.approved).length} of {q.data.vendors.length} approved</span></div>
+        <div className="panel-body table-wrap">
+          <table className="data">
+            <thead><tr><th>Vendor</th><th>Supplies and approved makes</th><th>Status</th><th className="r">Approved orders</th><th className="row-actions"><span className="sr-only">Actions</span></th></tr></thead>
+            <tbody>
+              {q.data.vendors.map((v) => (
+                <tr key={v.id}>
+                  <td><strong>{v.name}</strong><span className="sub">{[v.contact_name, v.phone, v.city].filter(Boolean).join(" · ")}</span></td>
+                  <td>{v.supplies.length === 0 ? <span className="muted">Not set</span> : v.supplies.map((x) => (
+                    <div key={x.category}>{CATEGORY_LABEL[x.category]}: <span className="muted">{x.makes.length ? x.makes.join(", ") : "any make"}</span></div>
+                  ))}</td>
+                  <td>{v.approved ? <span className="pill pill-good" title={`By ${v.approved_by}`}>Approved</span> : <span className="pill pill-warning">Not approved</span>}</td>
+                  <td className="r num">{v.orders ? <>{v.orders}<span className="sub">{inrCompact(v.ordered)}</span></> : "–"}</td>
+                  <td className="row-actions"><div className="row-actions-inner">
+                    {!v.approved && q.data.can_approve && v.supplies.length > 0 && <button className="btn btn-small btn-primary" disabled={approve.isPending} onClick={() => approve.mutate(v)}>Approve</button>}
+                    {canEdit && <button className="btn btn-small btn-ghost" onClick={() => setEditing(v)}>Edit</button>}
+                  </div></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
+      {editing && <VendorDialog vendor={editing === "new" ? null : editing} approver={q.data.approver} onClose={() => setEditing(null)}
+                                onDone={(v) => { setEditing(null); setNotice(v.approval_reset ? `${v.name} saved. What they supply changed, so the ${q.data.approver} needs to approve them again.` : `${v.name} saved.`); }} />}
+    </Shell>
+  );
+}
+
+function VendorDialog({ vendor, approver, onClose, onDone }: { vendor: Vendor | null; approver: string; onClose: () => void; onDone: (v: Vendor) => void }) {
+  const qc = useQueryClient();
+  const [f, setF] = useState({
+    name: vendor?.name ?? "", gstin: vendor?.gstin ?? "", city: vendor?.city ?? "", contact_name: vendor?.contact_name ?? "",
+    phone: vendor?.phone ?? "", email: vendor?.email ?? "", address: vendor?.address ?? "", payment_days: String(vendor?.payment_days ?? 30),
+  });
+  const [supplies, setSupplies] = useState<{ category: Category; makes: string }[]>(
+    (vendor?.supplies ?? []).map((x: Supply) => ({ category: x.category, makes: x.makes.join(", ") })));
+  const [error, setError] = useState<string | null>(null);
+  const m = useMutation({
+    mutationFn: () => api<Vendor>(vendor ? `/api/supply/vendors/${vendor.id}` : "/api/supply/vendors", {
+      method: vendor ? "PUT" : "POST",
+      body: JSON.stringify({ ...f, payment_days: Number(f.payment_days), supplies: supplies.map((x) => ({ category: x.category, makes: x.makes.split(",").map((s) => s.trim()).filter(Boolean) })) }),
+    }),
+    onSuccess: (v) => { qc.invalidateQueries({ queryKey: ["supply"] }); qc.invalidateQueries({ queryKey: ["fin"] }); onDone(v); },
+    onError: (e) => setError(errorText(e)),
+  });
+  const free = (Object.keys(CATEGORY_LABEL) as Category[]).filter((c) => !supplies.some((x) => x.category === c));
+  const set = (k: keyof typeof f) => (e: React.ChangeEvent<HTMLInputElement>) => setF({ ...f, [k]: e.target.value });
+  return (
+    <Dialog title={vendor ? `Edit ${vendor.name}` : "Add a vendor"} onClose={onClose} wide>
+      <form onSubmit={(e) => { e.preventDefault(); setError(null); m.mutate(); }} noValidate>
+        <div className="form-grid">
+          <label className="field"><span className="field-label">Name<span className="req" aria-label="required"> *</span></span><input value={f.name} onChange={set("name")} /></label>
+          <label className="field"><span className="field-label">GSTIN</span><input value={f.gstin} onChange={set("gstin")} maxLength={15} /></label>
+          <label className="field"><span className="field-label">Contact person</span><input value={f.contact_name} onChange={set("contact_name")} /></label>
+          <label className="field"><span className="field-label">Phone</span><input value={f.phone} onChange={set("phone")} inputMode="tel" /></label>
+          <label className="field"><span className="field-label">Email</span><input value={f.email} onChange={set("email")} type="email" /></label>
+          <label className="field"><span className="field-label">City</span><input value={f.city} onChange={set("city")} /></label>
+          <label className="field field-wide"><span className="field-label">Address</span><input value={f.address} onChange={set("address")} /></label>
+          <label className="field"><span className="field-label">Payment days</span><input value={f.payment_days} onChange={set("payment_days")} inputMode="numeric" /></label>
+        </div>
+        <fieldset className="supplies">
+          <legend className="field-label">What they supply, and approved makes<span className="req" aria-label="required"> *</span></legend>
+          <p className="field-hint">Separate makes with commas. Leave makes empty to accept any make. Changing this on an approved vendor needs the {approver} to approve again.</p>
+          {supplies.map((x, i) => (
+            <div className="supply-row" key={x.category}>
+              <span>{CATEGORY_LABEL[x.category]}</span>
+              <input aria-label={`Approved makes for ${CATEGORY_LABEL[x.category]}`} placeholder="Any make" value={x.makes}
+                     onChange={(e) => setSupplies(supplies.map((y, j) => (j === i ? { ...y, makes: e.target.value } : y)))} />
+              <button type="button" className="link-btn" onClick={() => setSupplies(supplies.filter((_, j) => j !== i))}>Remove</button>
+            </div>
+          ))}
+          {free.length > 0 && (
+            <select aria-label="Add what they supply" value="" onChange={(e) => e.target.value && setSupplies([...supplies, { category: e.target.value as Category, makes: "" }])}>
+              <option value="">Add what they supply…</option>
+              {free.map((c) => <option key={c} value={c}>{CATEGORY_LABEL[c]}</option>)}
+            </select>
+          )}
+        </fieldset>
+        {error && <div className="form-error" role="alert">{error}</div>}
+        <div className="form-actions">
+          <button className="btn btn-primary" type="submit" disabled={m.isPending}>{vendor ? "Save vendor" : "Add vendor"}</button>
+          <button className="btn btn-ghost" type="button" onClick={onClose}>Cancel</button>
+        </div>
+      </form>
+    </Dialog>
+  );
+}
+
+// ---- One project: materials, orders and requests --------------------------------------------------
+
+export function ProjectProcurementPage() {
+  const { code = "" } = useParams();
+  const q = useProjectProcurement(code);
+  const me = useMe().data;
+  const [modal, setModal] = useState<"order" | "request" | { req: MaterialRequest; approve: boolean } | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const withdraw = useWithdraw(setNotice);
+  if (q.isLoading || !me) return <Loading />;
+  if (q.error || !q.data) return <LoadError message={(q.error as Error)?.message ?? ""} />;
+  const p = q.data;
+  const canOrder = allows(me, "supply", "edit") && p.open;
+  const canRequest = (allows(me, "supply", "edit") || allows(me, "projects", "edit")) && p.open;
+  const orderable = p.materials.some((m) => Number(m.left) > 0);
+  return (
+    <div className="page">
+      <div className="page-head">
+        <div>
+          <p className="crumbs"><Link to="/app/procurement/projects">Procurement</Link> / {p.code}</p>
+          <h1>{p.name}</h1>
+          <p>{p.customer} · {p.city} · {stageLabel[p.stage] ?? p.stage} · <Link to={`/app/projects/${p.code}`}>Project plan</Link></p>
+        </div>
+        <div className="head-actions">
+          {canRequest && <button className="btn btn-ghost" onClick={() => setModal("request")}>Request more material</button>}
+          {canOrder && <button className="btn btn-primary" disabled={!orderable} title={orderable ? undefined : "Everything on the list is ordered"} onClick={() => setModal("order")}>New purchase order</button>}
+        </div>
+      </div>
+      <Notice text={notice} onClose={() => setNotice(null)} />
+
+      <section className="panel kpis" aria-label="Budget">
+        <Kpi label="Budget" value={inrCompact(p.money.budget)} sub={`Materials list ${inrCompact(p.materials_budget)} at budget rates`} />
+        <Kpi label="Spent and committed" value={inrCompact(Number(p.money.spent) + Number(p.money.committed))} sub={`Spent ${inrCompact(p.money.spent)}, committed ${inrCompact(p.money.committed)}`} />
+        <Kpi label="Waiting for approval" value={inrCompact(p.money.waiting)} sub={Number(p.money.drafts) ? `Plus ${inrCompact(p.money.drafts)} in drafts` : "No drafts"} />
+        <Kpi label="Left" value={inrCompact(p.money.left)} tone={p.money.over ? "bad" : undefined} sub={p.money.over ? "Over budget" : "After all of the above"} />
+      </section>
+      <section className="panel"><div className="panel-body"><BudgetBar m={p.money} />{LEGEND}</div></section>
+
+      <section className="panel" aria-labelledby="mat-h">
+        <div className="panel-head"><h2 id="mat-h">Materials list</h2><span className="aside">{p.materials.length} lines</span></div>
+        <div className="panel-body">
+          {p.materials.length === 0 ? (
+            <p className="empty">{p.has_bom_source ? "The bill of materials will appear here." : "This project was set up without a bill of materials. Request the material it needs; approved lines appear here and can be ordered."}</p>
+          ) : (
+            <div className="table-wrap">
+              <table className="data">
+                <thead><tr><th>Item</th><th className="r">Needed</th><th className="r">Ordered</th><th className="r">In draft or approval</th><th className="r">Left to order</th><th className="r">Budget rate</th><th className="r">Budget</th></tr></thead>
+                <tbody>
+                  {p.materials.map((m) => (
+                    <tr key={m.id}>
+                      <td>{m.name}<span className="sub">{m.category_label}{m.source === "request" ? ` · added by ${m.request_number}` : ""}</span></td>
+                      <td className="r num nowrap">{m.qty} {m.unit}</td>
+                      <td className="r num">{Number(m.ordered) ? m.ordered : "–"}</td>
+                      <td className="r num">{Number(m.in_progress) ? m.in_progress : "–"}</td>
+                      <td className={`r num${Number(m.left) === 0 ? " muted" : ""}`}><strong>{m.left}</strong></td>
+                      <td className="r num">{inr(m.budget_rate)}</td>
+                      <td className="r num">{inr(m.budget)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      </section>
+
+      <section className="panel" aria-labelledby="ord-h">
+        <div className="panel-head"><h2 id="ord-h">Purchase orders</h2></div>
+        <div className="panel-body"><OrdersTable rows={p.orders} showProject={false} /></div>
+      </section>
+
+      <section className="panel" aria-labelledby="req-h">
+        <div className="panel-head"><h2 id="req-h">Requests for more material</h2><span className="aside">Approved by the {p.request_approver}</span></div>
+        <div className="panel-body">
+          <RequestList rows={p.requests} canDecide={p.can_decide_requests} me={me.email}
+                       onDecide={(req, approve) => setModal({ req, approve })} onWithdraw={(r) => withdraw.mutate(r)} />
+        </div>
+      </section>
+
+      {modal === "order" && <NewOrderDialog code={p.code} materials={p.materials} onClose={() => setModal(null)} />}
+      {modal === "request" && <RequestDialog code={p.code} approver={p.request_approver} onClose={() => setModal(null)} onDone={(m) => { setModal(null); setNotice(m); }} />}
+      {modal && typeof modal === "object" && <RequestDecision {...modal} onClose={() => setModal(null)} onDone={(m) => { setModal(null); setNotice(m); }} />}
+    </div>
+  );
+}
+
+type DraftLine = { material_id: string; qty: string; rate: string; make: string; on: boolean };
+
+export function LineEditor({ materials, vendor, lines, setLines }: {
+  materials: Material[]; vendor: Vendor | undefined; lines: DraftLine[]; setLines: (l: DraftLine[]) => void;
+}) {
+  if (!vendor) return <p className="muted">Choose a vendor to see the lines they can supply.</p>;
+  const makes = Object.fromEntries(vendor.supplies.map((x) => [x.category, x.makes]));
+  const rows = materials.filter((m) => m.category in makes && (Number(m.left) > 0 || lines.some((l) => l.material_id === m.id && l.on)));
+  if (rows.length === 0) return <p className="muted">Nothing left on this project's list that {vendor.name} is approved to supply.</p>;
+  const get = (m: Material) => lines.find((l) => l.material_id === m.id) ?? { material_id: m.id, qty: m.left, rate: m.budget_rate, make: makes[m.category]?.length === 1 ? makes[m.category][0] : "", on: false };
+  const put = (n: DraftLine) => setLines([...lines.filter((l) => l.material_id !== n.material_id), n]);
+  return (
+    <div className="table-wrap">
+      <table className="data order-lines">
+        <thead><tr><th><span className="sr-only">Include</span></th><th>Item</th><th>Make</th><th className="r">Quantity</th><th className="r">Rate before GST</th><th className="r">Amount</th></tr></thead>
+        <tbody>
+          {rows.map((m) => {
+            const l = get(m);
+            const list = makes[m.category] as string[];
+            const over = l.on && Number(l.rate) > Number(m.budget_rate);
+            return (
+              <tr key={m.id} className={l.on ? undefined : "row-off"}>
+                <td><input type="checkbox" aria-label={`Order ${m.name}`} checked={l.on} onChange={(e) => put({ ...l, on: e.target.checked })} /></td>
+                <td>{m.name}<span className="sub">{m.left} {m.unit} left · budget {inr(m.budget_rate)}</span></td>
+                <td>{list.length ? (
+                  <select aria-label={`Make for ${m.name}`} value={l.make} disabled={!l.on} onChange={(e) => put({ ...l, make: e.target.value })}>
+                    <option value="">Choose…</option>{list.map((x) => <option key={x}>{x}</option>)}
+                  </select>
+                ) : <input aria-label={`Make for ${m.name}`} placeholder="Any make" value={l.make} disabled={!l.on} onChange={(e) => put({ ...l, make: e.target.value })} />}</td>
+                <td className="r"><input className="num-in" aria-label={`Quantity of ${m.name}`} inputMode="decimal" value={l.qty} disabled={!l.on} onChange={(e) => put({ ...l, qty: e.target.value })} /></td>
+                <td className="r"><input className={`num-in${over ? " warn-in" : ""}`} aria-label={`Rate for ${m.name}`} inputMode="decimal" value={l.rate} disabled={!l.on} onChange={(e) => put({ ...l, rate: e.target.value })} />
+                  {over && <span className="sub bad-text">Above budget</span>}</td>
+                <td className="r num">{l.on ? inr(Number(l.qty || 0) * Number(l.rate || 0)) : ""}</td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function NewOrderDialog({ code, materials, onClose }: { code: string; materials: Material[]; onClose: () => void }) {
+  const v = useVendors();
+  const qc = useQueryClient();
+  const navigate = useNavigate();
+  const [vendorId, setVendorId] = useState("");
+  const [lines, setLines] = useState<DraftLine[]>([]);
+  const [error, setError] = useState<string | null>(null);
+  const vendors = (v.data?.vendors ?? []).filter((x) => x.approved);
+  const vendor = vendors.find((x) => x.id === vendorId);
+  const chosen = lines.filter((l) => l.on);
+  const m = useMutation({
+    mutationFn: () => api<Order>(`/api/supply/projects/${code}/orders`, { method: "POST", body: JSON.stringify({ vendor_id: vendorId, lines: chosen }) }),
+    onSuccess: (o) => { qc.invalidateQueries({ queryKey: ["supply"] }); navigate(`/app/procurement/orders/${o.id}`); },
+    onError: (e) => setError(errorText(e)),
+  });
+  return (
+    <Dialog title={`New purchase order for ${code}`} onClose={onClose} wide>
+      <form onSubmit={(e) => { e.preventDefault(); setError(null); m.mutate(); }} noValidate>
+        <label className="field"><span className="field-label">Vendor</span>
+          <select value={vendorId} onChange={(e) => { setVendorId(e.target.value); setLines([]); }}>
+            <option value="">Choose an approved vendor…</option>
+            {vendors.map((x) => <option key={x.id} value={x.id}>{x.name} ({x.supplies.map((s) => CATEGORY_LABEL[s.category]).join(", ")})</option>)}
+          </select>
+          <span className="field-hint">Only approved vendors are listed. <Link to="/app/procurement/vendors">Vendors</Link></span>
+        </label>
+        <div style={{ marginTop: 16 }}><LineEditor materials={materials} vendor={vendor} lines={lines} setLines={setLines} /></div>
+        {error && <div className="form-error" role="alert">{error}</div>}
+        <div className="form-actions">
+          <button className="btn btn-primary" type="submit" disabled={m.isPending || !vendor || chosen.length === 0}>Create draft</button>
+          <button className="btn btn-ghost" type="button" onClick={onClose}>Cancel</button>
+          {chosen.length > 0 && <span className="muted">{chosen.length} {chosen.length === 1 ? "line" : "lines"} · {inr2(chosen.reduce((t, l) => t + Number(l.qty || 0) * Number(l.rate || 0), 0))} before GST</span>}
+        </div>
+      </form>
+    </Dialog>
+  );
+}
+
+function RequestDialog({ code, approver, onClose, onDone }: { code: string; approver: string; onClose: () => void; onDone: (m: string) => void }) {
+  const items = useItems();
+  const qc = useQueryClient();
+  const [lines, setLines] = useState([{ item_code: "", qty: "" }]);
+  const [reason, setReason] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const m = useMutation({
+    mutationFn: () => api(`/api/supply/projects/${code}/requests`, { method: "POST", body: JSON.stringify({ reason, lines: lines.filter((l) => l.item_code) }) }),
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ["supply"] }); qc.invalidateQueries({ queryKey: ["approvals"] }); onDone(`Request sent to the ${approver}.`); },
+    onError: (e) => setError(errorText(e)),
+  });
+  return (
+    <Dialog title={`Request more material for ${code}`} onClose={onClose}>
+      <form onSubmit={(e) => { e.preventDefault(); setError(null); m.mutate(); }} noValidate>
+        <p className="muted">For anything beyond the bill of materials. Once the {approver} approves, the lines join the project's list and Purchase can order them.</p>
+        {lines.map((l, i) => (
+          <div className="request-row" key={i}>
+            <select aria-label={`Item ${i + 1}`} value={l.item_code} onChange={(e) => setLines(lines.map((x, j) => (j === i ? { ...x, item_code: e.target.value } : x)))}>
+              <option value="">Choose an item…</option>
+              {(items.data ?? []).map((it) => <option key={it.code} value={it.code}>{it.name} ({it.unit})</option>)}
+            </select>
+            <input aria-label={`Quantity ${i + 1}`} className="num-in" inputMode="decimal" placeholder="Qty" value={l.qty} onChange={(e) => setLines(lines.map((x, j) => (j === i ? { ...x, qty: e.target.value } : x)))} />
+            {lines.length > 1 && <button type="button" className="link-btn" onClick={() => setLines(lines.filter((_, j) => j !== i))}>Remove</button>}
+          </div>
+        ))}
+        <button type="button" className="link-btn" onClick={() => setLines([...lines, { item_code: "", qty: "" }])}>Add another item</button>
+        <label className="field"><span className="field-label">Why it is needed<span className="req" aria-label="required"> *</span></span>
+          <textarea className="full" rows={3} value={reason} onChange={(e) => setReason(e.target.value)} placeholder="For example: strings on the east block run longer than the layout assumed." />
+        </label>
+        {error && <div className="form-error" role="alert">{error}</div>}
+        <div className="form-actions">
+          <button className="btn btn-primary" type="submit" disabled={m.isPending}>Send request</button>
+          <button className="btn btn-ghost" type="button" onClick={onClose}>Cancel</button>
+        </div>
+      </form>
+    </Dialog>
+  );
+}
+
+export type { DraftLine };
+export { Shell as ProcurementShell, errorText, Notice, date as fmtDate };

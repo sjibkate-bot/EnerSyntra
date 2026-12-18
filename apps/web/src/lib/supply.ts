@@ -1,0 +1,85 @@
+// Procurement & supply: vendors and makes, project materials lists, requests for more, purchase orders.
+import { useQuery } from "@tanstack/react-query";
+import { api } from "./api";
+
+export type Category = "module" | "inverter" | "structure" | "cable" | "bos" | "battery" | "service";
+export type Supply = { category: Category; makes: string[]; label?: string };
+export type Vendor = {
+  id: string; name: string; gstin: string | null; city: string; category: string; payment_days: number;
+  contact_name: string; phone: string; email: string; address: string; supplies: Supply[];
+  approved: boolean; approved_by: string | null; approved_as: string | null; approved_at: string | null;
+  orders: number; ordered: string; approval_reset?: boolean;
+};
+export type Money = {
+  budget: string; spent: string; committed: string; waiting: string; drafts: string; ordered_here: string;
+  billed: string; left: string; over: boolean;
+};
+export type Material = {
+  id: string; seq: number; item_code: string | null; name: string; category: Category; category_label: string; unit: string;
+  qty: string; budget_rate: string; budget: string; source: "bom" | "request"; request_number: string | null;
+  ordered: string; in_progress: string; left: string; ordered_value: string;
+};
+export type OrderStatus = "draft" | "pending_approval" | "approved" | "cancelled";
+export type OrderRow = {
+  id: string; number: string; status: OrderStatus; status_label: string; waiting_for: string | null; project: string;
+  project_name: string; vendor: string; vendor_id: string; lines: number; summary: string; taxable: string; total: string;
+  returned: boolean; delivery_date: string | null; created_by: string; created_at: string; approved_at: string | null;
+};
+export type RequestLine = { item_code: string; name: string; category: Category; unit: string; qty: string; budget_rate: string };
+export type MaterialRequest = {
+  id: string; number: string; project: string; project_name: string; lines: RequestLine[]; value: string; reason: string;
+  status: "pending" | "approved" | "rejected" | "withdrawn"; status_label: string; requested_by: string; requested_email: string;
+  requested_at: string; decided_by: string | null; decided_as: string | null; decided_at: string | null; decision_note: string | null;
+};
+export type OrderLine = {
+  material_id: string; item_code: string | null; name: string; category: Category; category_label: string; unit: string;
+  make: string; qty: string; rate: string; budget_rate: string; amount: string;
+};
+export type Step = {
+  seq: number; duty: string; label: string; status: "pending" | "approved" | "returned" | "cancelled"; holder: string | null;
+  acted_by: string | null; acted_as: string | null; note: string | null; acted_at: string | null;
+};
+export type Order = {
+  id: string; number: string; status: OrderStatus; status_label: string; project: string; project_name: string; customer: string;
+  city: string; site_state: string | null; vendor: Vendor; lines: OrderLine[]; gst_rate: string; taxable: string; gst: string;
+  total: string; delivery_date: string | null; deliver_to: "site" | "store"; terms: string; note: string; return_note: string | null;
+  created_by: string; created_email: string; created_at: string; submitted_by: string | null; submitted_at: string | null;
+  approved_at: string | null;
+  budget: {
+    budget_for_lines: string; order_value: string; difference: string;
+    over_lines: { name: string; rate: string; budget_rate: string; over_by: string }[];
+    project_budget: string; project_after: string; project_over_by: string;
+  };
+  approval: { policy: string; steps: Step[]; current: string | null; current_label: string | null; can_act: boolean; acting_as: string | null };
+  materials?: Material[]; vendors?: Vendor[];
+};
+export type ProjectProcurement = {
+  code: string; name: string; customer: string; city: string; stage: string; capacity_kwp: string; open: boolean; money: Money;
+  materials: Material[]; materials_budget: string; has_bom_source: boolean; orders: OrderRow[]; requests: MaterialRequest[];
+  request_approver: string; can_decide_requests: boolean;
+};
+export type Overview = {
+  projects: { code: string; name: string; customer: string; stage: string; materials: number; money: Money }[];
+  orders: OrderRow[]; requests: MaterialRequest[]; policy: { steps: string[]; gst_rate: string; terms: string; describe: string };
+  categories: Record<Category, string>; vendor_approver: string; can_approve_vendors: boolean;
+};
+export type Item = { code: string; name: string; category: Category; unit: string; unit_cost: string };
+
+export const CATEGORY_LABEL: Record<Category, string> = {
+  module: "Modules", inverter: "Inverters", structure: "Mounting structures", cable: "Cables",
+  bos: "Balance of system", battery: "Batteries", service: "Services and installation",
+};
+export const STATUS_PILL: Record<OrderStatus, string> = {
+  draft: "pill", pending_approval: "pill pill-warning", approved: "pill pill-good", cancelled: "pill",
+};
+export const REQUEST_PILL: Record<MaterialRequest["status"], string> = {
+  pending: "pill pill-warning", approved: "pill pill-good", rejected: "pill pill-critical", withdrawn: "pill",
+};
+
+export const useOverview = () => useQuery({ queryKey: ["supply", "overview"], queryFn: () => api<Overview>("/api/supply/overview") });
+export const useVendors = () =>
+  useQuery({ queryKey: ["supply", "vendors"], queryFn: () => api<{ vendors: Vendor[]; categories: Record<Category, string>; approver: string; can_approve: boolean }>("/api/supply/vendors") });
+export const useProjectProcurement = (code: string) =>
+  useQuery({ queryKey: ["supply", "project", code], queryFn: () => api<ProjectProcurement>(`/api/supply/projects/${code}`) });
+export const useOrder = (id: string) => useQuery({ queryKey: ["supply", "order", id], queryFn: () => api<Order>(`/api/supply/orders/${id}`) });
+export const useItems = () => useQuery({ queryKey: ["supply", "items"], queryFn: () => api<Item[]>("/api/supply/items"), staleTime: 5 * 60_000 });

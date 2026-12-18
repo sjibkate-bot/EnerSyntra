@@ -32,6 +32,7 @@ export default function ProjectPlan() {
   const { code = "" } = useParams();
   const q = usePlan(code);
   const canEdit = useCan("projects", "edit");
+  const canSeeSupply = useCan("supply", "view");
   const [view, setView] = useRememberedView();
   const [open, setOpen] = useState<PlanTask | null>(null);
   const [approving, setApproving] = useState(false);
@@ -60,7 +61,8 @@ export default function ProjectPlan() {
       <div className="page-head">
         <div>
           <h1>{p.project_name}</h1>
-          <p>{code} · {p.customer} · {p.capacity_kwp && kwp(p.capacity_kwp)} · plan from the {p.plan.template_name} template</p>
+          <p>{code} · {p.customer} · {p.capacity_kwp && kwp(p.capacity_kwp)} · plan from the {p.plan.template_name} template
+            {canSeeSupply && <> · <Link to={`/app/procurement/projects/${code}`}>Materials and orders</Link></>}</p>
         </div>
       </div>
       {notice && <div className="notice" role="status"><CheckIcon />{notice}<button className="link-btn" onClick={() => setNotice(null)}>Dismiss</button></div>}

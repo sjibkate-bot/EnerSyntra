@@ -1,0 +1,231 @@
+import { useEffect, useState } from "react";
+import { Link, useParams } from "react-router-dom";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { Dialog } from "../../components/Dialog";
+import { api } from "../../lib/api";
+import { allows, useMe } from "../../lib/access";
+import { ago, date, inr, inr2 } from "../../lib/format";
+import { CATEGORY_LABEL, Order, useOrder } from "../../lib/supply";
+import { LoadError, Loading } from "../Dashboard";
+import { DraftLine, LineEditor, Notice, OrderStatusPill, errorText } from "./ProcurementPages";
+
+export default function OrderDetail() {
+  const { id = "" } = useParams();
+  const q = useOrder(id);
+  const me = useMe().data;
+  const [notice, setNotice] = useState<string | null>(null);
+  const [deciding, setDeciding] = useState<boolean | null>(null);
+  if (q.isLoading || !me) return <Loading />;
+  if (q.error || !q.data) return <LoadError message={(q.error as Error)?.message ?? ""} />;
+  const o = q.data;
+  const canEdit = allows(me, "supply", "edit") && o.status === "draft";
+  const b = o.budget;
+  return (
+    <div className="page">
+      <div className="page-head">
+        <div>
+          <p className="crumbs"><Link to="/app/procurement">Procurement</Link> / <Link to={`/app/procurement/projects/${o.project}`}>{o.project}</Link> / {o.number}</p>
+          <h1>Purchase order {o.number}</h1>
+          <p>{o.vendor.name} · for {o.project} {o.project_name} ({o.customer}) · raised by {o.created_by}, {ago(o.created_at)}</p>
+        </div>
+        <div className="head-actions">
+          <OrderStatusPill o={{ ...o, waiting_for: o.approval.current_label, returned: !!o.return_note }} />
+          {o.status === "approved" && <Link className="btn btn-primary" to={`/purchase-order/${o.id}`}>Print or save as PDF</Link>}
+          {o.approval.can_act && <>
+            <button className="btn btn-ghost" onClick={() => setDeciding(false)}>Send back</button>
+            <button className="btn btn-primary" onClick={() => setDeciding(true)}>Approve as {o.approval.current_label}{o.approval.acting_as === "delegate" ? " (standing in)" : ""}</button>
+          </>}
+        </div>
+      </div>
+      <Notice text={notice} onClose={() => setNotice(null)} />
+      {o.status === "draft" && o.return_note && <div className="notice notice-warn" role="status">Sent back. {o.return_note}</div>}
+
+      <div className="grid-2 po-grid">
+        <section className="panel" aria-labelledby="bud-h">
+          <div className="panel-head"><h2 id="bud-h">Against the budget</h2></div>
+          <div className="panel-body">
+            <dl className="po-total">
+              <dt>Budget for these lines</dt><dd>{inr2(b.budget_for_lines)}</dd>
+              <dt>This order, before GST</dt><dd>{inr2(b.order_value)}</dd>
+              <dt>Difference</dt><dd className={Number(b.difference) > 0 ? "bad-text" : "good-text"}>{Number(b.difference) > 0 ? "+" : Number(b.difference) < 0 ? "−" : ""}{inr2(Math.abs(Number(b.difference)))}</dd>
+            </dl>
+            {b.over_lines.length > 0 && (
+              <ul className="change-list">{b.over_lines.map((l) => <li key={l.name}><span className="bad-text">{l.name}</span>: {inr(l.rate)} against a budget rate of {inr(l.budget_rate)}, {inr(l.over_by)} over</li>)}</ul>
+            )}
+            <p className={`fine${Number(b.project_over_by) > 0 ? " bad-text" : ""}`}>
+              {Number(b.project_over_by) > 0
+                ? `With this order and others waiting, ${o.project} would be ${inr(b.project_over_by)} over its budget of ${inr(b.project_budget)}.`
+                : `${o.project} stays within its budget of ${inr(b.project_budget)}: ${inr(b.project_after)} spent, committed and waiting${o.status === "approved" ? "" : " including this order"}.`}
+            </p>
+            {o.note && <p className="inbox-reason">Note for approvers: “{o.note}”</p>}
+          </div>
+        </section>
+        <section className="panel" aria-labelledby="ap-h">
+          <div className="panel-head"><h2 id="ap-h">Approval</h2></div>
+          <div className="panel-body">
+            <p className="muted">{o.approval.policy}, each by a different person other than whoever sent it.</p>
+            {o.approval.steps.length === 0 ? <p className="muted">Not sent for approval yet.</p> : (
+              <ol className="steps-chain">
+                {o.approval.steps.map((s) => (
+                  <li key={s.seq}>
+                    <span className={`dot${s.status === "approved" ? " done" : s.status === "returned" ? " back" : s.duty === o.approval.current ? " now" : ""}`} aria-hidden="true">{s.seq}</span>
+                    <div>
+                      <strong>{s.label}</strong> <span className="muted">{s.holder ?? ""}</span>
+                      <div className="muted">
+                        {s.status === "approved" && <>Approved by {s.acted_by}{s.acted_as === "delegate" ? " (standing in)" : ""}{s.acted_at ? `, ${ago(s.acted_at)}` : ""}{s.note ? `: “${s.note}”` : ""}</>}
+                        {s.status === "returned" && <>Sent back by {s.acted_by}: “{s.note}”</>}
+                        {s.status === "pending" && (s.duty === o.approval.current ? "Waiting now" : "Next")}
+                        {s.status === "cancelled" && "Not reached"}
+                      </div>
+                    </div>
+                  </li>
+                ))}
+              </ol>
+            )}
+          </div>
+        </section>
+      </div>
+
+      {canEdit ? <DraftEditor o={o} onSaved={setNotice} /> : <OrderLines o={o} />}
+      {deciding !== null && <Decision o={o} approve={deciding} onClose={() => setDeciding(null)}
+                                      onDone={(m) => { setDeciding(null); setNotice(m); }} />}
+    </div>
+  );
+}
+
+function OrderLines({ o }: { o: Order }) {
+  return (
+    <section className="panel" aria-labelledby="ln-h">
+      <div className="panel-head"><h2 id="ln-h">Lines</h2>
+        <span className="aside">Deliver to the {o.deliver_to}{o.delivery_date ? ` by ${date(o.delivery_date)}` : ""}</span></div>
+      <div className="panel-body table-wrap">
+        <table className="data">
+          <thead><tr><th>Item</th><th>Make</th><th className="r">Quantity</th><th className="r">Rate</th><th className="r">Amount</th></tr></thead>
+          <tbody>
+            {o.lines.map((l) => (
+              <tr key={l.material_id}>
+                <td>{l.name}<span className="sub">{l.category_label}</span></td>
+                <td>{l.make || <span className="muted">Any</span>}</td>
+                <td className="r num nowrap">{l.qty} {l.unit}</td>
+                <td className={`r num${Number(l.rate) > Number(l.budget_rate) ? " bad-text" : ""}`}>{inr2(l.rate)}<span className="sub">budget {inr(l.budget_rate)}</span></td>
+                <td className="r num">{inr2(l.amount)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        <dl className="po-total">
+          <dt>Before GST</dt><dd>{inr2(o.taxable)}</dd>
+          <dt>GST at {o.gst_rate}%</dt><dd>{inr2(o.gst)}</dd>
+          <dt className="grand">Total</dt><dd className="grand">{inr2(o.total)}</dd>
+        </dl>
+        {o.terms && <p className="fine">Terms: {o.terms}</p>}
+      </div>
+    </section>
+  );
+}
+
+function DraftEditor({ o, onSaved }: { o: Order; onSaved: (m: string) => void }) {
+  const qc = useQueryClient();
+  const vendors = o.vendors ?? [];
+  const [vendorId, setVendorId] = useState(o.vendor.id);
+  const [lines, setLines] = useState<DraftLine[]>([]);
+  const [f, setF] = useState({ delivery_date: o.delivery_date ?? "", deliver_to: o.deliver_to, gst_rate: o.gst_rate, terms: o.terms, note: o.note });
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    setLines(o.lines.map((l) => ({ material_id: l.material_id, qty: l.qty, rate: l.rate, make: l.make, on: true })));
+  }, [o.id, o.lines]);
+  const vendor = vendors.find((v) => v.id === vendorId) ?? (vendorId === o.vendor.id ? o.vendor : undefined);
+  // Lines on this draft count as available to it again while editing.
+  const materials = o.materials ?? [];
+  const chosen = lines.filter((l) => l.on);
+  const body = () => JSON.stringify({ vendor_id: vendorId, lines: chosen, ...f, delivery_date: f.delivery_date || null });
+  const save = useMutation({
+    mutationFn: () => api<Order>(`/api/supply/orders/${o.id}`, { method: "PUT", body: body() }),
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ["supply"] }); setError(null); onSaved("Draft saved."); },
+    onError: (e) => setError(errorText(e)),
+  });
+  const submit = useMutation({
+    mutationFn: async () => {
+      await api<Order>(`/api/supply/orders/${o.id}`, { method: "PUT", body: body() });
+      return api<Order>(`/api/supply/orders/${o.id}/submit`, { method: "POST" });
+    },
+    onSuccess: (r) => { qc.invalidateQueries({ queryKey: ["supply"] }); qc.invalidateQueries({ queryKey: ["approvals"] }); setError(null);
+      onSaved(`Sent for approval. ${r.approval.current_label} first.`); },
+    onError: (e) => { qc.invalidateQueries({ queryKey: ["supply"] }); setError(errorText(e)); },
+  });
+  const cancel = useMutation({
+    mutationFn: () => api<Order>(`/api/supply/orders/${o.id}/cancel`, { method: "POST" }),
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ["supply"] }); onSaved(`${o.number} cancelled. Its quantities are free to order again.`); },
+    onError: (e) => setError(errorText(e)),
+  });
+  const taxable = chosen.reduce((t, l) => t + Number(l.qty || 0) * Number(l.rate || 0), 0);
+  const busy = save.isPending || submit.isPending || cancel.isPending;
+  return (
+    <section className="panel" aria-labelledby="ed-h">
+      <div className="panel-head"><h2 id="ed-h">Draft</h2><span className="aside">Edit freely until it is sent for approval</span></div>
+      <div className="panel-body">
+        <div className="form-grid">
+          <label className="field"><span className="field-label">Vendor</span>
+            <select value={vendorId} onChange={(e) => setVendorId(e.target.value)}>
+              {vendors.map((v) => <option key={v.id} value={v.id}>{v.name} ({v.supplies.map((s) => CATEGORY_LABEL[s.category]).join(", ")})</option>)}
+            </select>
+          </label>
+          <label className="field"><span className="field-label">Deliver by</span>
+            <input type="date" value={f.delivery_date} onChange={(e) => setF({ ...f, delivery_date: e.target.value })} /></label>
+          <label className="field"><span className="field-label">Deliver to</span>
+            <select value={f.deliver_to} onChange={(e) => setF({ ...f, deliver_to: e.target.value as "site" | "store" })}>
+              <option value="site">Project site</option><option value="store">Our store</option>
+            </select></label>
+          <label className="field"><span className="field-label">GST rate (%)</span>
+            <input inputMode="decimal" value={f.gst_rate} onChange={(e) => setF({ ...f, gst_rate: e.target.value })} /></label>
+        </div>
+        <div style={{ marginTop: 18 }}><LineEditor materials={materials} vendor={vendor} lines={lines} setLines={setLines} /></div>
+        <p className="muted">{chosen.length} {chosen.length === 1 ? "line" : "lines"} · {inr2(taxable)} before GST · {inr2(taxable * (1 + Number(f.gst_rate || 0) / 100))} with GST</p>
+        <div className="form-grid">
+          <label className="field field-wide"><span className="field-label">Terms printed on the order</span>
+            <textarea rows={3} value={f.terms} onChange={(e) => setF({ ...f, terms: e.target.value })} /></label>
+          <label className="field field-wide"><span className="field-label">Note for the approvers</span>
+            <span className="field-hint">Not printed. Say why this vendor or rate, especially if a rate is above budget.</span>
+            <textarea rows={2} value={f.note} onChange={(e) => setF({ ...f, note: e.target.value })} /></label>
+        </div>
+        {error && <div className="form-error" role="alert">{error}</div>}
+        <div className="form-actions">
+          <button className="btn btn-primary" disabled={busy || chosen.length === 0} onClick={() => submit.mutate()}>Send for approval</button>
+          <button className="btn btn-ghost" disabled={busy || chosen.length === 0} onClick={() => save.mutate()}>Save draft</button>
+          <button className="btn btn-ghost" disabled={busy} onClick={() => cancel.mutate()}>Cancel order</button>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function Decision({ o, approve, onClose, onDone }: { o: Order; approve: boolean; onClose: () => void; onDone: (m: string) => void }) {
+  const qc = useQueryClient();
+  const [note, setNote] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const m = useMutation({
+    mutationFn: () => api<Order>(`/api/supply/orders/${o.id}/decision`, { method: "POST", body: JSON.stringify({ approve, note }) }),
+    onSuccess: (r) => {
+      qc.invalidateQueries({ queryKey: ["supply"] }); qc.invalidateQueries({ queryKey: ["approvals"] });
+      onDone(!approve ? `${o.number} sent back to Purchase.` : r.status === "approved" ? `${o.number} approved. It is now committed on ${o.project} and can be printed.` : `Approved. Waiting for the ${r.approval.current_label} next.`);
+    },
+    onError: (e) => setError(errorText(e)),
+  });
+  const over = o.budget.over_lines.length > 0 || Number(o.budget.project_over_by) > 0;
+  return (
+    <Dialog title={`${approve ? "Approve" : "Send back"} ${o.number}`} onClose={onClose}>
+      <form onSubmit={(e) => { e.preventDefault(); m.mutate(); }} noValidate>
+        <p>{o.vendor.name}: {inr2(o.taxable)} before GST, {inr2(o.total)} with GST, for {o.project}.</p>
+        {over && approve && <p className="bad-text">Some rates are above budget{Number(o.budget.project_over_by) > 0 ? " and the project would go over its budget" : ""}.</p>}
+        <label className="field"><span className="field-label">{approve ? "Note (optional)" : "What should change"}{!approve && <span className="req" aria-label="required"> *</span>}</span>
+          <textarea className="full" rows={3} value={note} onChange={(e) => setNote(e.target.value)} />
+        </label>
+        {error && <div className="form-error" role="alert">{error}</div>}
+        <div className="form-actions">
+          <button className="btn btn-primary" type="submit" disabled={m.isPending}>{approve ? `Approve as ${o.approval.current_label}` : "Send back to Purchase"}</button>
+          <button className="btn btn-ghost" type="button" onClick={onClose}>Cancel</button>
+        </div>
+      </form>
+    </Dialog>
+  );
+}
