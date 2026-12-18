@@ -1190,7 +1190,7 @@ table.data td input:focus, table.data td select:focus { border-color: var(--cano
 .tpl-edit .mini-link { display: grid; grid-template-columns: minmax(0, 1fr) 64px 52px 28px; gap: 4px; }
 .tpl-edit .phase-row td { background: var(--mist); }
 .hol-row { display: grid; grid-template-columns: 150px minmax(0, 1fr) 180px 32px; gap: 8px; align-items: center; }
-@media (max-width: 600px) { .hol-row { grid-template-columns: 1fr 1fr; } }
+@media (max-width: 600px) { .hol-row { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } .hol-row > * { min-width: 0; max-width: 100%; } }
 .weekday-picks { display: flex; flex-wrap: wrap; gap: 6px; }
 .weekday-picks label { display: flex; gap: 6px; align-items: center; padding: 6px 10px; border: 1px solid var(--line-strong); border-radius: var(--radius-s); font-size: var(--t-s); cursor: pointer; }
 .weekday-picks label.on { background: var(--canopy-wash); border-color: var(--canopy); color: var(--canopy-deep); font-weight: 600; }
