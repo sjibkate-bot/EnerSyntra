@@ -482,3 +482,34 @@ def test_charges_landed_cost_and_lead_time(client):
     r = client.post(f"{P}/orders/{o['id']}/bills", headers=admin, json=bill).json()
     assert r["status"] == "matched" and r["price_difference"] == "0.00" and r["charges"][0]["amount"] == "4000.00"
     assert _balance(client, amit, GRNI) == grni0                     # receipt (goods + freight) cleared exactly by the bill
+
+
+def test_registers_ledger_and_monthly_checks(client):
+    rohan, amit, arjun = login(client, "purchase@iniksa.com"), login(client, "finance@iniksa.com"), login(client, "service@iniksa.com")
+    reg = client.get(f"{P}/receipt-register", headers=rohan).json()
+    assert reg["receipts"] and {"vendors", "projects"} <= set(reg)
+    store_only = client.get(f"{P}/receipt-register?location=store", headers=rohan).json()["receipts"]
+    assert store_only and all(g["location"] == "store" for g in store_only)
+    unbilled = client.get(f"{P}/receipt-register?unbilled=true", headers=rohan).json()["receipts"]
+    assert all(g["bill_state"] != "billed" for g in unbilled)
+    rejected = client.get(f"{P}/receipt-register?rejected=true", headers=rohan).json()["receipts"]
+    assert rejected and all(g["rejected"] for g in rejected)
+    g = reg["receipts"][0]
+    d = client.get(f"{P}/receipts/{g['id']}/detail", headers=rohan).json()
+    assert d["journals"] and d["customer"]
+    # Serial lookup finds what an earlier test received.
+    hits = client.get(f"{P}/serials?q=sx-100", headers=arjun).json()
+    assert hits and hits[0]["serial"].startswith("SX-100") and hits[0]["order"].startswith("PO-")
+    assert client.get(f"{P}/serials?q=ab", headers=arjun).status_code == 422
+    # Stock card: running balance ends at what the store holds.
+    store = {x["item_code"]: x for x in client.get(f"{P}/stock", headers=rohan).json()["store"]}
+    card = client.get(f"{P}/stock-card?item=CBL-DC4", headers=rohan).json()
+    assert Decimal(card["closing"]["qty"]) == Decimal(store["CBL-DC4"]["qty"]) and card["rows"][-1]["balance"] == card["closing"]["qty"]
+    summary = client.get(f"{P}/stock-summary?location=STORE", headers=rohan).json()["rows"]
+    row = next(r for r in summary if r["item_code"] == "CBL-DC4")
+    assert Decimal(row["closing"]) == Decimal(store["CBL-DC4"]["qty"])
+    # Monthly checks: Finance only; the store and receipts not billed agree with the books.
+    assert client.get(f"{P}/checks", headers=arjun).status_code == 403
+    c = client.get(f"{P}/checks", headers=amit).json()
+    assert c["stock"]["ok"] and c["stock"]["difference"] == "0.00"
+    assert c["grni"]["ok"], c["grni"]

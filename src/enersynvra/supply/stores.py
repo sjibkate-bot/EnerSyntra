@@ -618,3 +618,216 @@ def waiting_for(s: Session, email: str) -> list[dict[str, Any]]:
     if not _releaser(s, email)[0]:
         return []
     return [m for m in matches(s, email, status="held") if m["created_email"] != email]
+
+
+# ---- registers and ledgers ------------------------------------------------------------------------------------
+
+def _billed_by_receipt(s: Session, order_ids: list[Any]) -> dict[tuple[str, str], Decimal]:
+    """Quantity billed per (receipt, line), allocating each order line's billed quantity to its receipts oldest first."""
+    if not order_ids:
+        return {}
+    billed: dict[tuple[str, str], Decimal] = {}
+    for m in s.execute(text("SELECT order_id, lines FROM bill_matches WHERE order_id = ANY(:o) AND status IN ('matched', 'released')"),
+                       {"o": order_ids}):
+        for x in m.lines:
+            key = (str(m.order_id), x["material_id"])
+            billed[key] = billed.get(key, Decimal(0)) + Decimal(x.get("covered", x["qty"]))
+    out: dict[tuple[str, str], Decimal] = {}
+    for g in s.execute(text("SELECT id, order_id, lines FROM goods_receipts WHERE order_id = ANY(:o) ORDER BY received_on, number"),
+                       {"o": order_ids}):
+        for x in g.lines:
+            key = (str(g.order_id), x["material_id"])
+            take = min(Decimal(x["accepted"]), billed.get(key, Decimal(0)))
+            billed[key] = billed.get(key, Decimal(0)) - take
+            out[(str(g.id), x["material_id"])] = take
+    return out
+
+
+def receipt_register(s: Session, f: dict[str, Any]) -> list[dict[str, Any]]:
+    names = _names(s)
+    rows = s.execute(text(
+        "SELECT g.*, o.number AS order_number, v.name AS vendor_name, p.name AS project_name FROM goods_receipts g "
+        "JOIN purchase_orders o ON o.id = g.order_id JOIN vendors v ON v.id = g.vendor_id JOIN projects p ON p.code = g.project_code "
+        "WHERE (CAST(:fr AS date) IS NULL OR g.received_on >= CAST(:fr AS date)) AND (CAST(:to AS date) IS NULL OR g.received_on <= CAST(:to AS date)) "
+        "AND (CAST(:v AS uuid) IS NULL OR g.vendor_id = CAST(:v AS uuid)) AND (CAST(:p AS text) IS NULL OR g.project_code = :p) "
+        "AND (CAST(:loc AS text) IS NULL OR g.location = :loc) ORDER BY g.received_on DESC, g.number DESC"),
+        {"fr": f.get("from") or None, "to": f.get("to") or None, "v": f.get("vendor") or None, "p": f.get("project") or None,
+         "loc": f.get("location") or None}).all()
+    billed = _billed_by_receipt(s, list({r.order_id for r in rows}))
+    labels = cat_labels(s)
+    out = []
+    for r in rows:
+        row = _receipt_row(r, names, labels)
+        unbilled = Decimal(0)
+        for x in row["lines"]:
+            b = billed.get((str(r.id), x["material_id"]), Decimal(0))
+            x["billed"] = _qty(b)
+            x["unbilled"] = _qty(Decimal(x["accepted"]) - b)
+            unbilled += (Decimal(x["accepted"]) - b) * Decimal(x.get("landed_rate") or x["rate"])
+        row.update({"project_name": r.project_name, "unbilled_value": _money(unbilled.quantize(CENT, ROUND_HALF_UP)),
+                    "bill_state": "billed" if unbilled <= 0 else ("none" if unbilled >= r.value else "partly"),
+                    "accepted_qty": _qty(sum((Decimal(x["accepted"]) for x in row["lines"]), Decimal(0))),
+                    "rejected_qty": _qty(sum((Decimal(x["rejected"]) for x in row["lines"]), Decimal(0)))})
+        if f.get("rejected") and not row["rejected"]:
+            continue
+        if f.get("unbilled") and row["bill_state"] == "billed":
+            continue
+        out.append(row)
+    return out
+
+
+def receipt_detail(s: Session, gid: Any) -> dict[str, Any]:
+    g = receipt(s, gid)
+    r = s.execute(text("SELECT journal_id, issue_journal_id, order_id FROM goods_receipts WHERE id = :i"), {"i": gid}).one()
+    row = next((x for x in receipt_register(s, {}) if x["id"] == g["id"]), g)
+    journals = [j for j in (r.journal_id or "").split(",") + (r.issue_journal_id or "").split(",") if j]
+    p = s.execute(text("SELECT p.name, pa.name AS customer, p.city FROM projects p JOIN parties pa ON pa.id = p.party_id WHERE p.code = :c"),
+                  {"c": g["project"]}).one()
+    return {**row, "journals": journals, "project_name": p.name, "customer": p.customer, "city": p.city}
+
+
+def serial_lookup(s: Session, q: str) -> list[dict[str, Any]]:
+    q = q.strip().upper()
+    if len(q) < 3:
+        raise ProcError("Enter at least 3 characters of the serial number.")
+    rows = s.execute(text(
+        "SELECT sn, m.ref_number, m.ref_id, m.name, m.location, m.created_at, g.received_on, g.order_id, g.project_code, o.number AS order_number, "
+        "v.name AS vendor FROM stock_moves m, jsonb_array_elements_text(m.serials) sn, goods_receipts g, purchase_orders o, vendors v "
+        "WHERE m.kind = 'receipt' AND g.id = m.ref_id AND o.id = g.order_id AND v.id = g.vendor_id AND sn LIKE :q ORDER BY sn LIMIT 50"),
+        {"q": f"%{q}%"})
+    return [{"serial": r.sn, "item": r.name, "receipt": r.ref_number, "receipt_id": str(r.ref_id), "received_on": r.received_on.isoformat(),
+             "order": r.order_number, "order_id": str(r.order_id), "vendor": r.vendor, "project": r.project_code,
+             "location": "store" if r.location == STORE else "site"} for r in rows]
+
+
+_MOVE_SQL = (
+    "SELECT m.*, coalesce(g.received_on, i.issued_on, m.created_at::date) AS on_date FROM stock_moves m "
+    "LEFT JOIN goods_receipts g ON m.ref_type = 'goods_receipt' AND g.id = m.ref_id "
+    "LEFT JOIN material_issues i ON m.ref_type = 'issue' AND i.id = m.ref_id ")
+KIND_LABELS = {"receipt": "Received", "issue_out": "Issued to site", "issue_in": "Issued from store"}
+
+
+def stock_card(s: Session, item_code: str, location: str, frm: str | None, to: str | None) -> dict[str, Any]:
+    """Every movement of one item at one location (the store, or a project's site), with running balances."""
+    rows = s.execute(text(_MOVE_SQL + "WHERE m.item_code = :ic AND m.location = :loc ORDER BY on_date, m.created_at"),
+                     {"ic": item_code, "loc": location}).all()
+    if not rows and not s.execute(text("SELECT 1 FROM items WHERE code = :c"), {"c": item_code}).first():
+        raise ProcError("Item not found.", 404)
+    f = dt.date.fromisoformat(frm) if frm else None
+    t = dt.date.fromisoformat(to) if to else None
+    oq, ov = Decimal(0), Decimal(0)
+    out: list[dict[str, Any]] = []
+    q, v = Decimal(0), Decimal(0)
+    for r in rows:
+        if f and r.on_date < f:
+            oq += r.qty
+            ov += r.value
+            continue
+        if t and r.on_date > t:
+            break
+        if not out:
+            q, v = oq, ov
+        q += r.qty
+        v += r.value
+        out.append({"date": r.on_date.isoformat(), "kind": r.kind, "kind_label": KIND_LABELS[r.kind], "document": r.ref_number,
+                    "ref_type": r.ref_type, "ref_id": str(r.ref_id), "project": r.for_project,
+                    "in": _qty(r.qty) if r.qty > 0 else "", "out": _qty(-r.qty) if r.qty < 0 else "",
+                    "rate": _money(abs(r.value / r.qty)), "value_in": _money(r.value) if r.value > 0 else "",
+                    "value_out": _money(-r.value) if r.value < 0 else "", "balance": _qty(q), "balance_value": _money(v)})
+    if not out:
+        q, v = oq, ov
+    name = s.execute(text("SELECT name, unit FROM items WHERE code = :c"), {"c": item_code}).first()
+    return {"item_code": item_code, "name": name.name if name else item_code, "unit": name.unit if name else "", "location": location,
+            "opening": {"qty": _qty(oq), "value": _money(ov)}, "rows": out, "closing": {"qty": _qty(q), "value": _money(v)}}
+
+
+def stock_summary(s: Session, frm: str | None, to: str | None, location: str | None) -> list[dict[str, Any]]:
+    """Per item and location: opening, in, out and closing, in quantity and value, for the period."""
+    rows = s.execute(text(_MOVE_SQL + "WHERE (CAST(:loc AS text) IS NULL OR m.location = :loc)"), {"loc": location or None}).all()
+    f = dt.date.fromisoformat(frm) if frm else None
+    t = dt.date.fromisoformat(to) if to else None
+    agg: dict[tuple[str, str], dict[str, Any]] = {}
+    for r in rows:
+        if t and r.on_date > t:
+            continue
+        a = agg.setdefault((r.item_code, r.location), {"item_code": r.item_code, "name": r.name, "unit": r.unit, "location": r.location,
+                                                       "oq": Decimal(0), "ov": Decimal(0), "iq": Decimal(0), "iv": Decimal(0),
+                                                       "xq": Decimal(0), "xv": Decimal(0)})
+        if f and r.on_date < f:
+            a["oq"] += r.qty
+            a["ov"] += r.value
+        elif r.qty > 0:
+            a["iq"] += r.qty
+            a["iv"] += r.value
+        else:
+            a["xq"] -= r.qty
+            a["xv"] -= r.value
+    out = []
+    for a in sorted(agg.values(), key=lambda a: (a["location"] != STORE, a["location"], a["name"])):
+        cq, cv = a["oq"] + a["iq"] - a["xq"], a["ov"] + a["iv"] - a["xv"]
+        out.append({"item_code": a["item_code"], "name": a["name"], "unit": a["unit"], "location": a["location"],
+                    "location_label": "Store" if a["location"] == STORE else f"{a['location']} site",
+                    "opening": _qty(a["oq"]), "opening_value": _money(a["ov"]), "in": _qty(a["iq"]), "in_value": _money(a["iv"]),
+                    "out": _qty(a["xq"]), "out_value": _money(a["xv"]), "closing": _qty(cq), "closing_value": _money(cv)})
+    return out
+
+
+# ---- monthly checks for Finance ---------------------------------------------------------------------------------
+
+def _gl(s: Session, accounts: list[str], by_warehouse: bool = True) -> dict[str, Decimal]:
+    out: dict[str, Decimal] = {}
+    for r in s.execute(text(
+            "SELECT coalesce(l.dimensions->>'warehouse', '') AS wh, sum(CASE WHEN l.side = 'debit' THEN l.amount ELSE -l.amount END) AS bal "
+            "FROM journal_lines l WHERE l.account = ANY(:a) GROUP BY 1"), {"a": accounts}):
+        out[r.wh if by_warehouse else ""] = out.get(r.wh if by_warehouse else "", Decimal(0)) + r.bal
+    return out
+
+
+def stock_check(s: Session) -> dict[str, Any]:
+    """Store stock (the stock ledger) against the stock accounts in the books, for the store. Stock in the books under
+    other warehouses came from before store tracking, and is shown separately rather than as a difference."""
+    from ..finance import setup as fs
+    m = fs.mapping(s).accounts
+    accounts = [m["inventory_panels"], m["inventory_other"]]
+    gl = _gl(s, accounts)
+    ledger = Decimal(s.execute(text("SELECT coalesce(sum(value), 0) FROM stock_moves WHERE location = 'STORE'")).scalar_one())
+    sites = {k: v for k, v in gl.items() if k.startswith("SITE-")}
+    other = {k: v for k, v in gl.items() if k != STORE and not k.startswith("SITE-") and v != 0}
+    books_store = gl.get(STORE, Decimal(0))
+    site_left = sum(sites.values(), Decimal(0))
+    diff = books_store - ledger
+    return {"accounts": accounts, "ledger_store": _money(ledger), "books_store": _money(books_store), "difference": _money(diff),
+            "site_in_books": _money(site_left), "ok": diff == 0 and site_left == 0,
+            "earlier": [{"warehouse": k, "value": _money(v)} for k, v in sorted(other.items())],
+            "earlier_total": _money(sum(other.values(), Decimal(0)))}
+
+
+def grni_ageing(s: Session, as_of: str | None = None) -> dict[str, Any]:
+    """Goods received and not yet billed, by order, aged from the oldest unbilled receipt, against the books."""
+    from ..finance import setup as fs
+    day = dt.date.fromisoformat(as_of) if as_of else _today()
+    regs = receipt_register(s, {"to": day.isoformat()})
+    by_order: dict[str, dict[str, Any]] = {}
+    for g in regs:
+        if Decimal(g["unbilled_value"]) <= 0:
+            continue
+        o = by_order.setdefault(g["order_id"], {"order_id": g["order_id"], "order": g["order_number"], "vendor": g["vendor"],
+                                               "project": g["project"], "value": Decimal(0), "oldest": g["received_on"], "receipts": []})
+        o["value"] += Decimal(g["unbilled_value"])
+        o["oldest"] = min(o["oldest"], g["received_on"])
+        o["receipts"].append(g["number"])
+    # Bills above the order value already cleared part of what is listed; held bills are shown as waiting.
+    held = {str(r.order_id): r.amt for r in s.execute(text(
+        "SELECT order_id, sum(taxable) AS amt FROM bill_matches WHERE status = 'held' GROUP BY order_id"))}
+    buckets = {"0-30": Decimal(0), "31-60": Decimal(0), "61-90": Decimal(0), "over 90": Decimal(0)}
+    rows = []
+    for o in sorted(by_order.values(), key=lambda o: o["oldest"]):
+        age = (day - dt.date.fromisoformat(o["oldest"])).days
+        b = "0-30" if age <= 30 else "31-60" if age <= 60 else "61-90" if age <= 90 else "over 90"
+        buckets[b] += o["value"]
+        rows.append({**o, "value": _money(o["value"]), "age_days": age, "bucket": b,
+                     "held_bill": _money(held[o["order_id"]]) if o["order_id"] in held else None})
+    total = sum(buckets.values(), Decimal(0))
+    books = -sum(_gl(s, [fs.mapping(s).accounts["grni"]], by_warehouse=False).values(), Decimal(0))
+    return {"as_of": day.isoformat(), "rows": rows, "buckets": {k: _money(v) for k, v in buckets.items()}, "total": _money(total),
+            "books": _money(books), "difference": _money(books - total), "ok": books == total}

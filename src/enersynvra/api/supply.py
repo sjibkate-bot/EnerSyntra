@@ -349,3 +349,46 @@ def cancel_bill(mid: UUID, body: NoteIn, user: Principal = Depends(signed_in), c
     if not (access.allows(ctx.levels, "supply", "edit") or access.allows(ctx.levels, "finance", "edit")):
         raise HTTPException(403, "Cancelling a held bill needs Edit access to Procurement & supply or Finance.")
     return _run(lambda: stores.cancel(s, mid, user.email, body.note))
+
+
+# ---- registers, ledgers and monthly checks ----------------------------------------------------------------------
+
+FIN_VIEW = require_access("finance", "view")
+
+
+@router.get("/receipt-register")
+def receipt_register(date_from: str | None = None, date_to: str | None = None, vendor: str | None = None, project: str | None = None,
+                     location: str | None = None, rejected: bool = False, unbilled: bool = False,
+                     _: Principal = Depends(VIEW), s: Session = Depends(tenant_db)) -> dict[str, Any]:
+    rows = stores.receipt_register(s, {"from": date_from, "to": date_to, "vendor": vendor, "project": project, "location": location,
+                                       "rejected": rejected, "unbilled": unbilled})
+    return {"receipts": rows, "vendors": [{"id": str(r.id), "name": r.name} for r in s.execute(text("SELECT id, name FROM vendors ORDER BY name"))],
+            "projects": [{"code": r.code, "name": r.name} for r in s.execute(text("SELECT code, name FROM projects ORDER BY code"))]}
+
+
+@router.get("/receipts/{gid}/detail")
+def receipt_detail(gid: UUID, _: Principal = Depends(VIEW), s: Session = Depends(tenant_db)) -> dict[str, Any]:
+    return _run(lambda: stores.receipt_detail(s, gid))
+
+
+@router.get("/serials")
+def serials(q: str, _: Principal = Depends(VIEW), s: Session = Depends(tenant_db)) -> list[dict[str, Any]]:
+    return _run(lambda: stores.serial_lookup(s, q))
+
+
+@router.get("/stock-card")
+def stock_card(item: str, location: str = "STORE", date_from: str | None = None, date_to: str | None = None,
+               _: Principal = Depends(VIEW), s: Session = Depends(tenant_db)) -> dict[str, Any]:
+    return _run(lambda: stores.stock_card(s, item, location, date_from, date_to))
+
+
+@router.get("/stock-summary")
+def stock_summary(date_from: str | None = None, date_to: str | None = None, location: str | None = None,
+                  _: Principal = Depends(VIEW), s: Session = Depends(tenant_db)) -> dict[str, Any]:
+    return {"rows": stores.stock_summary(s, date_from, date_to, location),
+            "locations": ["STORE"] + [r.location for r in s.execute(text("SELECT DISTINCT location FROM stock_moves WHERE location <> 'STORE' ORDER BY 1"))]}
+
+
+@router.get("/checks")
+def checks(as_of: str | None = None, _: Principal = Depends(FIN_VIEW), s: Session = Depends(tenant_db)) -> dict[str, Any]:
+    return {"stock": stores.stock_check(s), "grni": stores.grni_ageing(s, as_of)}
