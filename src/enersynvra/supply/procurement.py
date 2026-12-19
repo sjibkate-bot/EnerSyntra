@@ -41,7 +41,8 @@ DEFAULT_TERMS = ("Prices are firm until delivery. Deliver with a tax invoice, de
                  "Serial numbers of modules and inverters to be listed on the challan. Payment as per agreed terms after "
                  "receipt and inspection.")
 DEFAULT_POLICY: dict[str, Any] = {"steps": list(ap.ORDER), "gst_rate": "18", "terms": DEFAULT_TERMS}
-STATUS_LABELS = {"draft": "Draft", "pending_approval": "Waiting for approval", "approved": "Approved", "cancelled": "Cancelled"}
+STATUS_LABELS = {"draft": "Draft", "pending_approval": "Waiting for approval", "approved": "Approved", "closed": "Closed",
+                 "cancelled": "Cancelled"}
 REQUEST_LABELS = {"pending": "Waiting for the Purchase head", "approved": "Approved", "rejected": "Returned", "withdrawn": "Withdrawn"}
 CENT = Decimal("0.01")
 MILLI = Decimal("0.001")
@@ -232,8 +233,9 @@ def _mask(v: str) -> str:
 def vendors(s: Session, full_bank: bool = False) -> list[dict[str, Any]]:
     names = _names(s)
     rows = s.execute(text(
-        "SELECT v.*, (SELECT count(*) FROM purchase_orders o WHERE o.vendor_id = v.id AND o.status = 'approved') AS orders, "
-        "(SELECT coalesce(sum(o.taxable), 0) FROM purchase_orders o WHERE o.vendor_id = v.id AND o.status = 'approved') AS ordered "
+        "SELECT v.*, (SELECT count(*) FROM purchase_orders o WHERE o.vendor_id = v.id AND o.status IN ('approved', 'closed')) AS orders, "
+        "(SELECT coalesce(sum(o.taxable - coalesce(o.released_value, 0)), 0) FROM purchase_orders o "
+        "WHERE o.vendor_id = v.id AND o.status IN ('approved', 'closed')) AS ordered "
         "FROM vendors v ORDER BY lower(v.name)")).all()
     docs: dict[str, dict[str, list[dict[str, Any]]]] = {}
     for d in s.execute(text("SELECT id, entity_id, category, filename, uploaded_at FROM record_attachments "
@@ -462,13 +464,15 @@ def ensure_materials(s: Session, code: str, by: str) -> None:
 def _used(s: Session, code: str, exclude_order: Any = None) -> dict[str, dict[str, Decimal]]:
     """Per material line: quantity on approved orders, and on drafts or orders waiting for approval."""
     rows = s.execute(text(
-        "SELECT o.status, l->>'material_id' AS mid, (l->>'qty')::numeric AS qty, (l->>'rate')::numeric AS rate "
+        "SELECT o.status, l->>'material_id' AS mid, (l->>'rate')::numeric AS rate, "
+        "CASE WHEN o.status = 'closed' THEN coalesce((SELECT (c->>'received')::numeric FROM jsonb_array_elements(o.closed_lines) c "
+        "  WHERE c->>'material_id' = l->>'material_id'), 0) ELSE (l->>'qty')::numeric END AS qty "
         "FROM purchase_orders o, jsonb_array_elements(o.lines) l WHERE o.project_code = :c AND o.status <> 'cancelled' "
         "AND (CAST(:x AS uuid) IS NULL OR o.id <> CAST(:x AS uuid))"), {"c": code, "x": str(exclude_order) if exclude_order else None})
     out: dict[str, dict[str, Decimal]] = {}
     for r in rows:
         d = out.setdefault(r.mid, {"ordered": Decimal(0), "in_progress": Decimal(0), "ordered_value": Decimal(0)})
-        if r.status == "approved":
+        if r.status in ("approved", "closed"):
             d["ordered"] += r.qty
             d["ordered_value"] += r.qty * r.rate
         else:
@@ -493,6 +497,7 @@ def materials(s: Session, code: str, exclude_order: Any = None) -> list[dict[str
         out.append({"id": str(r.id), "seq": r.seq, "item_code": r.item_code, "name": r.name, "category": r.category,
                     "category_label": labels.get(r.category, r.category), "unit": r.unit, "qty": _qty(r.qty), "budget_rate": _money(r.budget_rate),
                     "budget": _money(r.qty * r.budget_rate), "source": r.source, "request_number": r.request_number,
+                    "request_id": str(r.request_id) if r.request_id else None,
                     "ordered": _qty(u["ordered"]), "in_progress": _qty(u["in_progress"]), "left": _qty(max(left, Decimal(0))),
                     "ordered_value": _money(u["ordered_value"]), "received": _qty(received.get(str(r.id), Decimal(0)))})
     return out
@@ -578,6 +583,32 @@ def requests(s: Session, code: str | None = None, status: str | None = None) -> 
              "requested_at": r.requested_at.isoformat(), "decided_by": names.get(r.decided_by or "", r.decided_by),
              "decided_as": r.decided_as, "decided_at": r.decided_at.isoformat() if r.decided_at else None,
              "decision_note": r.decision_note} for r in rows]
+
+
+def request_detail(s: Session, rid: Any, viewer: str) -> dict[str, Any]:
+    """One request, what it added to the materials list, and the orders that have used those lines since."""
+    row = s.execute(text("SELECT project_code FROM material_requests WHERE id = :i"), {"i": rid}).first()
+    if not row:
+        raise ProcError("Request not found.", 404)
+    r = next(x for x in requests(s, row.project_code) if x["id"] == str(rid))
+    mats = s.execute(text("SELECT id, name, qty, unit FROM project_materials WHERE request_id = :i ORDER BY created_at"),
+                     {"i": rid}).all()
+    ids = [str(m.id) for m in mats]
+    orders_using = []
+    if ids:
+        for o in s.execute(text(
+                "SELECT id, number, status, vendor_id, lines FROM purchase_orders WHERE project_code = :c AND status <> 'cancelled' "
+                "ORDER BY created_at"), {"c": row.project_code}).all():
+            used = [x for x in o.lines if str(x.get("material_id")) in ids]
+            if used:
+                orders_using.append({"id": str(o.id), "number": o.number, "status": o.status, "status_label": STATUS_LABELS[o.status],
+                                     "vendor": vendor(s, o.vendor_id)["name"],
+                                     "lines": [{"name": x["name"], "qty": x["qty"], "unit": x["unit"]} for x in used]})
+    acting, _ = _approver(s, viewer)
+    return {**r, "materials": [{"id": str(m.id), "name": m.name, "qty": str(m.qty), "unit": m.unit} for m in mats],
+            "orders": orders_using,
+            "can_decide": r["status"] == "pending" and bool(acting) and r["requested_email"] != viewer,
+            "can_withdraw": r["status"] == "pending" and r["requested_email"] == viewer}
 
 
 # ---- purchase orders --------------------------------------------------------------------------------
@@ -886,6 +917,34 @@ def cancel_order(s: Session, oid: Any, email: str) -> dict[str, Any]:
     return order(s, oid, email)
 
 
+def close_order(s: Session, oid: Any, email: str, reason: str) -> dict[str, Any]:
+    """The vendor cannot deliver the rest: keep what was received, release the rest back to the materials list and the budget."""
+    from .stores import order_progress
+    r = _get_order(s, oid)
+    if r.status != "approved":
+        raise ProcError("Only an approved order can be closed. A draft can be cancelled instead.", 409)
+    why = " ".join(reason.split())
+    if len(why) < 5:
+        raise ProcError("Say why the order is closed, for example that the vendor cannot deliver.")
+    prog = order_progress(s, oid)
+    open_goods = Decimal(0)
+    kept = []
+    for x in r.lines:
+        got = min(prog[x["material_id"]]["accepted"], Decimal(x["qty"]))
+        open_goods += (Decimal(x["qty"]) - got) * Decimal(x["rate"])
+        kept.append({"material_id": x["material_id"], "received": f"{got.normalize():f}"})
+    if open_goods <= 0:
+        raise ProcError("Everything on this order has been received, so there is nothing left to close.", 409)
+    goods = r.goods_value if r.goods_value is not None else goods_value(r.lines)
+    released = (r.taxable * open_goods / goods).quantize(CENT, ROUND_HALF_UP) if goods > 0 else r.taxable
+    s.execute(text("UPDATE purchase_orders SET status = 'closed', closed_lines = CAST(:l AS jsonb), closed_by = :e, closed_at = now(), "
+                   "close_reason = :w, released_value = :v, updated_at = now() WHERE id = :i"),
+              {"l": json.dumps(kept), "e": email, "w": why[:500], "v": released, "i": oid})
+    s.execute(text("UPDATE projects SET committed_cost = greatest(committed_cost - :t, 0), "
+                   "estimate_to_complete = estimate_to_complete + :t WHERE code = :c"), {"t": released, "c": r.project_code})
+    return order(s, oid, email)
+
+
 def _budget_check(s: Session, r: Any) -> dict[str, Any]:
     """What approvers need to see: rates above budget, and whether the project would go over its budget."""
     over_lines = []
@@ -898,7 +957,7 @@ def _budget_check(s: Session, r: Any) -> dict[str, Any]:
     waiting = Decimal(s.execute(text(
         "SELECT coalesce(sum(taxable), 0) FROM purchase_orders WHERE project_code = :c AND status = 'pending_approval' AND id <> :i"),
         {"c": r.project_code, "i": r.id}).scalar_one())
-    counted = Decimal(0) if r.status == "approved" else r.taxable
+    counted = Decimal(0) if r.status in ("approved", "closed") else r.taxable
     after = p.actual_cost + p.committed_cost + waiting + counted
     goods = r.goods_value if r.goods_value is not None else goods_value(r.lines)
     return {"budget_for_lines": _money(budget_lines), "order_value": _money(goods), "charges": _money(r.charges_total),
@@ -938,6 +997,10 @@ def order(s: Session, oid: Any, viewer: str) -> dict[str, Any]:
         "submitted_by": names.get(r.submitted_by or "", r.submitted_by), "submitted_at": r.submitted_at.isoformat() if r.submitted_at else None,
         "approved_at": r.approved_at.isoformat() if r.approved_at else None,
         "budget": _budget_check(s, r),
+        "closed": None if r.status != "closed" else {
+            "by": names.get(r.closed_by or "", r.closed_by), "at": r.closed_at.isoformat() if r.closed_at else None,
+            "reason": r.close_reason, "released": _money(r.released_value or Decimal(0)),
+            "short": any(Decimal(str(c["received"])) > 0 for c in (r.closed_lines or []))},
         "approval": {
             "policy": describe_policy(pol),
             "steps": [{"seq": x.seq, "duty": x.duty, "label": ap.DUTIES[x.duty], "status": x.status,
@@ -967,10 +1030,12 @@ def orders(s: Session, code: str | None = None, status: str | None = None) -> li
              "delivery_date": r.delivery_date.isoformat() if r.delivery_date else None,
              "created_by": names.get(r.created_by, r.created_by), "created_at": r.created_at.isoformat(),
              "approved_at": r.approved_at.isoformat() if r.approved_at else None,
-             "receipt": _receipt_state(s, r) if r.status == "approved" else None} for r in rows]
+             "receipt": _receipt_state(s, r) if r.status in ("approved", "closed") else None} for r in rows]
 
 
 def _receipt_state(s: Session, r: Any) -> str:
+    if r.status == "closed":
+        return "closed"
     acc: dict[str, Decimal] = {}
     for g in s.execute(text("SELECT l->>'material_id' AS mid, (l->>'accepted')::numeric AS q FROM goods_receipts g, "
                             "jsonb_array_elements(g.lines) l WHERE g.order_id = :i"), {"i": r.id}):
@@ -985,7 +1050,7 @@ def _receipt_state(s: Session, r: Any) -> str:
 def _money_summary(s: Session, p: Any) -> dict[str, Any]:
     agg = s.execute(text(
         "SELECT coalesce(sum(taxable) FILTER (WHERE status = 'pending_approval'), 0) AS waiting, "
-        "coalesce(sum(taxable) FILTER (WHERE status = 'approved'), 0) AS ordered, "
+        "coalesce(sum(taxable - coalesce(released_value, 0)) FILTER (WHERE status IN ('approved', 'closed')), 0) AS ordered, "
         "coalesce(sum(taxable) FILTER (WHERE status = 'draft'), 0) AS drafts FROM purchase_orders WHERE project_code = :c"),
         {"c": p.code}).first()
     assert agg is not None

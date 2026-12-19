@@ -13,7 +13,7 @@ import { LoadError, Loading } from "../Dashboard";
 import { Notice, ProcurementShell, errorText } from "./ProcurementPages";
 
 const today = () => new Date().toISOString().slice(0, 10);
-const RECEIPT_PILL = { none: "pill", partial: "pill pill-warning", full: "pill pill-good" } as const;
+const RECEIPT_PILL = { none: "pill", partial: "pill pill-warning", full: "pill pill-good", closed: "pill" } as const;
 
 function invalidate(qc: ReturnType<typeof useQueryClient>) {
   qc.invalidateQueries({ queryKey: ["supply"] });
@@ -31,7 +31,7 @@ export function ReceivingPanel({ order }: { order: Order }) {
   if (q.isLoading || !me) return <Loading />;
   if (q.error || !q.data) return <LoadError message={(q.error as Error)?.message ?? ""} />;
   const r = q.data;
-  const canReceive = (allows(me, "supply", "edit") || allows(me, "projects", "edit")) && r.status !== "full";
+  const canReceive = (allows(me, "supply", "edit") || allows(me, "projects", "edit")) && r.status !== "full" && r.status !== "closed";
   const canBill = allows(me, "finance", "edit") && r.lines.some((l) => Number(l.to_bill) > 0);
   const canCancel = allows(me, "supply", "edit") || allows(me, "finance", "edit");
   return (
@@ -96,7 +96,7 @@ export function ReceiptList({ rows, showOrder = false }: { rows: Receipt[]; show
       {rows.map((g) => (
         <li key={g.id}>
           <div>
-            <strong>{g.number}</strong> · {date(g.received_on)} · at the {g.location === "site" ? `${g.project} site` : "store"}
+            <Link to={`/app/procurement/receipts/${g.id}`}><strong>{g.number}</strong></Link> · {date(g.received_on)} · at the {g.location === "site" ? `${g.project} site` : "store"}
             {showOrder && <> · <Link to={`/app/procurement/orders/${g.order_id}`}>{g.order_number}</Link> {g.vendor}</>}
             <div className="muted">Challan {g.challan_no}{g.vehicle_no && `, vehicle ${g.vehicle_no}`} · {inr(g.value)} accepted at landed cost · by {g.created_by}</div>
             <div className="muted">{g.lines.map((l) => `${l.name}: ${l.accepted} ${l.unit} accepted${Number(l.rejected) ? `, ${l.rejected} rejected (${l.reject_reason})` : ""}`).join("; ")}</div>

@@ -1517,3 +1517,5 @@ form > .vd-section:first-child { margin-top: 0; padding-top: 0; border-top: 0; }
 .kpis-inline { display: flex; flex-wrap: wrap; gap: 12px 28px; margin: 4px 0 16px; }
 .kpis-inline > div { display: grid; gap: 2px; font-variant-numeric: tabular-nums; }
 .kpis-inline strong { font-size: var(--t-m); }
+.score-form .segmented { max-width: 320px; }
+.kpis-inline > div .sub { display: block; font-size: var(--t-xs); color: var(--slate); }

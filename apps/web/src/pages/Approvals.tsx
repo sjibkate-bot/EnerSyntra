@@ -108,13 +108,13 @@ export default function Approvals() {
               {requests.map((x) => (
                 <li key={x.id}>
                   <div>
-                    <Link to={`/app/procurement/projects/${x.project}`}><strong>{x.number} for {x.project} {x.project_name}</strong></Link>
+                    <Link to={`/app/procurement/requests/${x.id}`}><strong>{x.number}</strong></Link> for <Link to={`/app/procurement/projects/${x.project}`}>{x.project} {x.project_name}</Link>
                     <div className="muted">{x.lines.map((l) => `${l.name}: ${l.qty} ${l.unit}`).join("; ")} · from {x.requested_by}, {ago(x.requested_at)}</div>
                     <p className="inbox-reason">“{x.reason}”</p>
                   </div>
                   <div className="inbox-act">
                     <span className="pill pill-warning">Your step: Purchase head{x.acting_as === "delegate" ? " (standing in)" : ""}</span>
-                    <Link className="btn btn-small btn-primary" to={`/app/procurement/projects/${x.project}`}>Review</Link>
+                    <Link className="btn btn-small btn-primary" to={`/app/procurement/requests/${x.id}`}>Review</Link>
                   </div>
                 </li>
               ))}

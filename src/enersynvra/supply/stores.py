@@ -131,6 +131,8 @@ def _serials(raw: Any) -> list[str]:
 
 def record_receipt(s: Session, poster: docs.Poster, oid: Any, body: dict[str, Any], email: str) -> dict[str, Any]:
     o = _order(s, oid)
+    if o.status == "closed":
+        raise ProcError("This order is closed, so nothing more can be received against it. Order the rest on a new purchase order.", 409)
     if o.status != "approved":
         raise ProcError("Goods are received only against an approved purchase order.", 409)
     on = _date(body.get("received_on") or _today().isoformat(), "Date received")
@@ -490,7 +492,7 @@ def _post_groups(s: Session, poster: docs.Poster, o: Any, ref: str, on: dt.date,
 
 def match_bill(s: Session, poster: docs.Poster, oid: Any, body: dict[str, Any], email: str) -> dict[str, Any]:
     o = _order(s, oid)
-    if o.status != "approved":
+    if o.status not in ("approved", "closed"):
         raise ProcError("Bills are matched against an approved purchase order.", 409)
     ref = " ".join(str(body.get("reference") or "").split())[:40]
     if not ref:
@@ -607,10 +609,11 @@ def order_detail(s: Session, oid: Any, viewer: str) -> dict[str, Any]:
         lines.append({"material_id": x["material_id"], "name": x["name"], "unit": x["unit"], "category": x["category"],
                       "serials_required": r["serials_required"], "serials_allowed": r["serials_allowed"], "item_type": r["item_type"],
                       "rate": x["rate"], "ordered": _qty(p["ordered"]), "accepted": _qty(p["accepted"]), "rejected": _qty(p["rejected"]),
-                      "to_receive": _qty(max(p["ordered"] - p["accepted"], Decimal(0))), "billed": _qty(p["billed"]),
+                      "to_receive": _qty(Decimal(0) if o.status == "closed" else max(p["ordered"] - p["accepted"], Decimal(0))),
+                      "billed": _qty(p["billed"]),
                       "to_bill": _qty(max(p["accepted"] - p["billed"], Decimal(0)))})
     acting, who = _releaser(s, viewer)
-    return {"status": receipt_status(progress), "lines": lines, "receipts": receipts(s, order_id=oid),
+    return {"status": "closed" if o.status == "closed" else receipt_status(progress), "lines": lines, "receipts": receipts(s, order_id=oid),
             "bills": matches(s, viewer, order_id=oid), "releaser": who, "can_release": bool(acting)}
 
 

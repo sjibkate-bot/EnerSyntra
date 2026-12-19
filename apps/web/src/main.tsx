@@ -8,7 +8,7 @@ import WorkingCalendar from "./pages/settings/WorkingCalendar";
 import FeedbackList from "./pages/settings/FeedbackList";
 import ProjectTemplates from "./pages/settings/ProjectTemplates";
 import ProjectPlan from "./pages/projects/ProjectPlan";
-import { ProcurementOrders, ProcurementProjects, ProcurementRequests, ProcurementVendors, ProjectProcurementPage } from "./pages/supply/ProcurementPages";
+import { ProcurementOrders, ProcurementProjects, ProcurementRequests, ProcurementVendors, ProjectProcurementPage, RequestPage } from "./pages/supply/ProcurementPages";
 import OrderDetail from "./pages/supply/OrderDetail";
 import VendorDetail from "./pages/supply/VendorDetail";
 import { ProcurementBills, ProcurementStock } from "./pages/supply/Receiving";
@@ -84,6 +84,7 @@ createRoot(document.getElementById("root")!).render(
             <Route path="procurement/requests" element={<RequireModule module="supply"><ProcurementRequests /></RequireModule>} />
             <Route path="procurement/vendors" element={<RequireModule module="supply"><ProcurementVendors /></RequireModule>} />
             <Route path="procurement/receipts" element={<RequireModule module="supply"><ProcurementReceipts /></RequireModule>} />
+            <Route path="procurement/requests/:id" element={<RequireModule module="supply"><RequestPage /></RequireModule>} />
             <Route path="procurement/receipts/:id" element={<RequireModule module="supply"><ReceiptPage /></RequireModule>} />
             <Route path="procurement/ledger" element={<RequireModule module="supply"><ProcurementLedger /></RequireModule>} />
             <Route path="procurement/items" element={<RequireModule module="supply"><ProcurementItems /></RequireModule>} />

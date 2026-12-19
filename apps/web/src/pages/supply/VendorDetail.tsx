@@ -84,6 +84,8 @@ export default function VendorDetail() {
         </section>
       </div>
 
+      <Performance p={v.performance} />
+
       {v.orders_list.length > 0 && (
         <section className="panel" aria-labelledby="vo-h">
           <div className="panel-head"><h2 id="vo-h">Purchase orders</h2></div>
@@ -153,3 +155,28 @@ function DocRow({ vendorId, doc, canEdit, onMessage }: { vendorId: string; doc: 
 }
 
 export type { VD };
+
+function Performance({ p }: { p: VD["performance"] }) {
+  const fig = (v: string | null, unit = "%") => (v === null ? <span className="muted">No data yet</span> : <strong>{v}{unit}</strong>);
+  return (
+    <section className="panel" aria-labelledby="perf-h">
+      <div className="panel-head"><h2 id="perf-h">Rating</h2>
+        <span className="aside">{p.score ? `${p.score} / 5 from ${p.scored} scored ${p.scored === 1 ? "order" : "orders"}` : "No scores yet"}</span></div>
+      <div className="panel-body">
+        <div className="kpis-inline">
+          <div><span className="muted">On time</span>{fig(p.on_time_pct)}<span className="sub">{p.deliveries} deliveries with a promised date</span></div>
+          <div><span className="muted">Rejected at receipt</span>{fig(p.rejected_pct)}<span className="sub">by value received</span></div>
+          <div><span className="muted">Price against budget</span>{p.price_vs_budget_pct === null ? fig(null) : <strong>{Number(p.price_vs_budget_pct) > 0 ? "+" : ""}{p.price_vs_budget_pct}%</strong>}<span className="sub">on {p.orders} approved {p.orders === 1 ? "order" : "orders"}</span></div>
+          <div><span className="muted">Bills held</span>{fig(p.bills_held_pct)}<span className="sub">of {p.bills} {p.bills === 1 ? "bill" : "bills"} did not match</span></div>
+          <div><span className="muted">Closed before delivery</span><strong>{p.closed_orders}</strong><span className="sub">{p.closed_orders === 1 ? "order" : "orders"}</span></div>
+        </div>
+        {p.recent_scores.length > 0 && (
+          <ul className="change-list">{p.recent_scores.map((x) => (
+            <li key={x.order + x.at}><strong>{x.score} / 5</strong> on {x.order} by {x.by}, {date(x.at)}{x.note ? `: “${x.note}”` : ""}</li>
+          ))}</ul>
+        )}
+        <p className="fine">Purchase scores each order from 1 to 5 once everything has arrived or the order is closed. The other figures come from orders, receipts and bills.</p>
+      </div>
+    </section>
+  );
+}

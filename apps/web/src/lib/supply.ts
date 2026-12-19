@@ -19,9 +19,14 @@ export type Vendor = {
   bank: { account_name: string; bank_name: string; account_number: string; ifsc: string; branch: string; masked: boolean };
   documents: VendorDoc[]; missing: string[]; charge_terms: Charge[];
   approved: boolean; approved_by: string | null; approved_as: string | null; approved_at: string | null;
-  orders: number; ordered: string; approval_reset?: boolean; reset_because?: string[];
+  orders: number; ordered: string; approval_reset?: boolean; reset_because?: string[]; performance?: VendorPerformance;
 };
-export type VendorDetail = Vendor & { approver: string; can_approve: boolean; orders_list: OrderRow[] };
+export type VendorScore = { order: string; score: number; note: string; by: string; at: string };
+export type VendorPerformance = {
+  orders: number; score: string | null; scored: number; on_time_pct: string | null; deliveries: number; rejected_pct: string | null;
+  price_vs_budget_pct: string | null; closed_orders: number; bills_held_pct: string | null; bills: number; recent_scores: VendorScore[];
+};
+export type VendorDetail = Vendor & { approver: string; can_approve: boolean; orders_list: OrderRow[]; performance: VendorPerformance };
 export type Money = {
   budget: string; spent: string; committed: string; waiting: string; drafts: string; ordered_here: string;
   billed: string; left: string; over: boolean;
@@ -30,19 +35,25 @@ export type Material = {
   id: string; seq: number; item_code: string | null; name: string; category: Category; category_label: string; unit: string;
   qty: string; budget_rate: string; budget: string; source: "bom" | "request"; request_number: string | null;
   ordered: string; in_progress: string; left: string; ordered_value: string; received: string;
+  request_id?: string | null;
 };
-export type OrderStatus = "draft" | "pending_approval" | "approved" | "cancelled";
+export type OrderStatus = "draft" | "pending_approval" | "approved" | "closed" | "cancelled";
 export type OrderRow = {
   id: string; number: string; status: OrderStatus; status_label: string; waiting_for: string | null; project: string;
   project_name: string; vendor: string; vendor_id: string; lines: number; summary: string; taxable: string; total: string;
   returned: boolean; delivery_date: string | null; created_by: string; created_at: string; approved_at: string | null;
-  receipt?: "none" | "partial" | "full" | null;
+  receipt?: "none" | "partial" | "full" | "closed" | null;
 };
 export type RequestLine = { item_code: string; name: string; category: Category; unit: string; qty: string; budget_rate: string };
 export type MaterialRequest = {
   id: string; number: string; project: string; project_name: string; lines: RequestLine[]; value: string; reason: string;
   status: "pending" | "approved" | "rejected" | "withdrawn"; status_label: string; requested_by: string; requested_email: string;
   requested_at: string; decided_by: string | null; decided_as: string | null; decided_at: string | null; decision_note: string | null;
+};
+export type RequestDetail = MaterialRequest & {
+  materials: { id: string; name: string; qty: string; unit: string }[];
+  orders: { id: string; number: string; status: string; status_label: string; vendor: string; lines: { name: string; qty: string; unit: string }[] }[];
+  can_decide: boolean; can_withdraw: boolean;
 };
 export type OrderLine = {
   material_id: string; item_code: string | null; name: string; category: Category; category_label: string; unit: string;
@@ -59,6 +70,8 @@ export type Order = {
   total: string; delivery_date: string | null; deliver_to: "site" | "store"; terms: string; note: string; return_note: string | null;
   payment_terms: string; payment_days: number | null; gst_summary: { rate: string; taxable: string; gst: string }[];
   charges: Charge[]; goods_value: string; charges_total: string;
+  closed: { by: string; at: string | null; reason: string; released: string; short: boolean } | null;
+  rating?: { given: { score: number; note: string; by: string; at: string } | null; open: boolean };
   created_by: string; created_email: string; created_at: string; submitted_by: string | null; submitted_at: string | null;
   approved_at: string | null;
   budget: {
@@ -86,7 +99,7 @@ export const CATEGORY_LABEL: Record<Category, string> = {
   bos: "Balance of system", battery: "Batteries", service: "Services and installation",
 };
 export const STATUS_PILL: Record<OrderStatus, string> = {
-  draft: "pill", pending_approval: "pill pill-warning", approved: "pill pill-good", cancelled: "pill",
+  draft: "pill", pending_approval: "pill pill-warning", approved: "pill pill-good", closed: "pill", cancelled: "pill",
 };
 export const REQUEST_PILL: Record<MaterialRequest["status"], string> = {
   pending: "pill pill-warning", approved: "pill pill-good", rejected: "pill pill-critical", withdrawn: "pill",
@@ -124,13 +137,13 @@ export type ReceivingLine = {
   material_id: string; name: string; unit: string; category: Category; serials_required: boolean; serials_allowed: boolean; rate: string;
   ordered: string; accepted: string; rejected: string; to_receive: string; billed: string; to_bill: string;
 };
-export type Receiving = { status: "none" | "partial" | "full"; lines: ReceivingLine[]; receipts: Receipt[]; bills: BillMatch[]; releaser: string; can_release: boolean };
+export type Receiving = { status: "none" | "partial" | "full" | "closed"; lines: ReceivingLine[]; receipts: Receipt[]; bills: BillMatch[]; releaser: string; can_release: boolean };
 export type StockLine = { item_code: string; name: string; category: Category; category_label: string; unit: string; qty: string; value: string; rate: string; bought_for: string };
 export type Issue = { id: string; number: string; project: string; issued_on: string; lines: { item_code: string; name: string; unit: string; qty: string; value: string }[]; value: string; note: string; created_by: string };
 export type SiteLine = { item_code: string | null; name: string; category_label: string; unit: string; qty: string; value: string; delivered: string; issued: string };
 
 export const MATCH_PILL: Record<BillMatch["status"], string> = { matched: "pill pill-good", held: "pill pill-critical", released: "pill pill-warning", cancelled: "pill" };
-export const RECEIPT_LABEL = { none: "Nothing received yet", partial: "Partly received", full: "Fully received" } as const;
+export const RECEIPT_LABEL = { none: "Nothing received yet", partial: "Partly received", full: "Fully received", closed: "Closed" } as const;
 
 export const useReceiving = (id: string, enabled = true) =>
   useQuery({ queryKey: ["supply", "receiving", id], queryFn: () => api<Receiving>(`/api/supply/orders/${id}/receiving`), enabled });

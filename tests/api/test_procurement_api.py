@@ -513,3 +513,82 @@ def test_registers_ledger_and_monthly_checks(client):
     c = client.get(f"{P}/checks", headers=amit).json()
     assert c["stock"]["ok"] and c["stock"]["difference"] == "0.00"
     assert c["grni"]["ok"], c["grni"]
+
+
+def test_close_an_approved_order(client):
+    rohan, meera, arjun = login(client, "purchase@iniksa.com"), login(client, "projects@iniksa.com"), login(client, "service@iniksa.com")
+    oid, mid = _approved_order(client, "CBL-DC4", "Konkan Cables and Wires", 100, "61", "Polycab")
+    o = client.get(f"{P}/orders/{oid}", headers=rohan).json()
+    taxable = Decimal(o["taxable"])
+
+    def state():
+        p = client.get(f"{P}/projects/PRJ-002", headers=rohan).json()
+        return Decimal(p["money"]["committed"]), Decimal(next(m for m in p["materials"] if m["id"] == mid)["left"])
+
+    committed0, left0 = state()
+    assert client.post(f"{P}/orders/{oid}/close", headers=arjun, json={"reason": "Vendor cannot deliver"}).status_code == 403
+    assert client.post(f"{P}/orders/{oid}/close", headers=rohan, json={"reason": "no"}).status_code == 422
+    r = client.post(f"{P}/orders/{oid}/receipts", headers=rohan,
+                    json={"location": "store", "challan_no": "KCW/990", "lines": [{"material_id": mid, "received": 40}]})
+    assert r.status_code == 201
+    r = client.post(f"{P}/orders/{oid}/close", headers=rohan, json={"reason": "Konkan cannot supply the rest before the site deadline"})
+    assert r.status_code == 200, r.text
+    o = r.json()
+    assert o["status"] == "closed" and o["closed"]["short"] is True
+    released = Decimal(o["closed"]["released"])
+    assert released == (taxable * Decimal("0.6")).quantize(Decimal("0.01"))
+    committed1, left1 = state()
+    assert committed0 - committed1 == released and left1 - left0 == 60
+    d = client.get(f"{P}/orders/{oid}/receiving", headers=rohan).json()
+    assert d["status"] == "closed" and d["lines"][0]["to_receive"] == "0" and d["lines"][0]["to_bill"] == "40"
+    assert "closed" in client.post(f"{P}/orders/{oid}/receipts", headers=rohan,
+                                   json={"location": "store", "challan_no": "KCW/991", "lines": [{"material_id": mid, "received": 1}]}).text
+    assert client.post(f"{P}/orders/{oid}/close", headers=rohan, json={"reason": "again please"}).status_code == 409
+    assert any(x["id"] == oid and x["status"] == "closed" for x in client.get(f"{P}/overview", headers=meera).json()["orders"])
+
+    # Nothing received: the whole order is released
+    oid2, _ = _approved_order(client, "CBL-DC4", "Konkan Cables and Wires", 50, "61", "Polycab")
+    o2 = client.post(f"{P}/orders/{oid2}/close", headers=rohan, json={"reason": "Vendor has no stock this month"}).json()
+    assert o2["closed"]["short"] is False and o2["closed"]["released"] == o2["taxable"]
+    # A draft is cancelled, not closed
+    mat = _material(client, rohan, "PRJ-002", "CBL-DC4")
+    v = _vendor(client, rohan, "Konkan Cables and Wires")
+    d3 = client.post(f"{P}/projects/PRJ-002/orders", headers=rohan,
+                     json={"vendor_id": v["id"], "lines": [{"material_id": mat["id"], "qty": 5, "rate": "61", "make": "Polycab"}]}).json()
+    assert client.post(f"{P}/orders/{d3['id']}/close", headers=rohan, json={"reason": "Vendor declined"}).status_code == 409
+
+
+def test_request_page(client):
+    rohan, meera = login(client, "purchase@iniksa.com"), login(client, "projects@iniksa.com")
+    r = client.post(f"{P}/projects/PRJ-002/requests", headers=rohan,
+                    json={"reason": "Extra lightning arrester for the new block.", "lines": [{"item_code": "LA", "qty": 1}]}).json()
+    req = next(x for x in r["requests"] if x["status"] == "pending")
+    d = client.get(f"{P}/requests/{req['id']}", headers=meera).json()
+    assert d["number"] == req["number"] and d["can_decide"] is True and d["can_withdraw"] is False
+    assert client.get(f"{P}/requests/{req['id']}", headers=rohan).json()["can_withdraw"] is True
+    client.post(f"{P}/requests/{req['id']}/decision", headers=meera, json={"approve": True})
+    d = client.get(f"{P}/requests/{req['id']}", headers=meera).json()
+    assert d["status"] == "approved" and len(d["materials"]) == 1 and d["can_decide"] is False
+    mats = client.get(f"{P}/projects/PRJ-002", headers=rohan).json()["materials"]
+    assert any(m.get("request_id") == req["id"] for m in mats)
+
+
+def test_vendor_rating(client):
+    rohan, arjun = login(client, "purchase@iniksa.com"), login(client, "service@iniksa.com")
+    oid, mid = _approved_order(client, "CBL-AC", "Konkan Cables and Wires", 10, "950", "Polycab")
+    o = client.get(f"{P}/orders/{oid}", headers=rohan).json()
+    assert o["rating"] == {"given": None, "open": False}
+    assert "once everything has arrived" in client.post(f"{P}/orders/{oid}/rating", headers=rohan, json={"score": 4}).text
+    client.post(f"{P}/orders/{oid}/receipts", headers=rohan, json={"location": "site", "challan_no": "KCW/1201",
+                "lines": [{"material_id": mid, "received": 10, "rejected": 0}]})
+    assert client.get(f"{P}/orders/{oid}", headers=rohan).json()["rating"]["open"] is True
+    assert client.post(f"{P}/orders/{oid}/rating", headers=arjun, json={"score": 4}).status_code == 403
+    assert client.post(f"{P}/orders/{oid}/rating", headers=rohan, json={"score": 6}).status_code == 422
+    assert "what went wrong" in client.post(f"{P}/orders/{oid}/rating", headers=rohan, json={"score": 2}).text
+    r = client.post(f"{P}/orders/{oid}/rating", headers=rohan, json={"score": 4, "note": "On time, drums well packed"})
+    assert r.status_code == 201 and r.json()["rating"]["given"]["score"] == 4
+    assert client.post(f"{P}/orders/{oid}/rating", headers=rohan, json={"score": 5}).status_code == 409
+    v = _vendor(client, rohan, "Konkan Cables and Wires")
+    d = client.get(f"{P}/vendors/{v['id']}", headers=rohan).json()["performance"]
+    assert d["scored"] >= 1 and d["score"] is not None and d["orders"] >= 1 and d["recent_scores"][0]["order"] == o["number"]
+    assert v["performance"]["orders"] >= 1

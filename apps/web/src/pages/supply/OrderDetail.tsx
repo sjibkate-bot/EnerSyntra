@@ -5,7 +5,7 @@ import { Dialog } from "../../components/Dialog";
 import { api } from "../../lib/api";
 import { allows, useMe } from "../../lib/access";
 import { ago, date, inr, inr2 } from "../../lib/format";
-import { CATEGORY_LABEL, Charge, Order, useOrder } from "../../lib/supply";
+import { CATEGORY_LABEL, Charge, Order, useOrder, useReceiving } from "../../lib/supply";
 import { LoadError, Loading } from "../Dashboard";
 import { ChargesEditor, DraftLine, LineEditor, Notice, OrderStatusPill, errorText } from "./ProcurementPages";
 import { ReceivingPanel } from "./Receiving";
@@ -16,6 +16,7 @@ export default function OrderDetail() {
   const me = useMe().data;
   const [notice, setNotice] = useState<string | null>(null);
   const [deciding, setDeciding] = useState<boolean | null>(null);
+  const [closing, setClosing] = useState(false);
   if (q.isLoading || !me) return <Loading />;
   if (q.error || !q.data) return <LoadError message={(q.error as Error)?.message ?? ""} />;
   const o = q.data;
@@ -31,7 +32,8 @@ export default function OrderDetail() {
         </div>
         <div className="head-actions">
           <OrderStatusPill o={{ ...o, waiting_for: o.approval.current_label, returned: !!o.return_note }} />
-          {o.status === "approved" && <Link className="btn btn-primary" to={`/purchase-order/${o.id}`}>Print or save as PDF</Link>}
+          {o.status === "approved" && allows(me, "supply", "edit") && <button className="btn btn-ghost" onClick={() => setClosing(true)}>Close order</button>}
+          {(o.status === "approved" || o.status === "closed") && <Link className="btn btn-primary" to={`/purchase-order/${o.id}`}>Print or save as PDF</Link>}
           {o.approval.can_act && <>
             <button className="btn btn-ghost" onClick={() => setDeciding(false)}>Send back</button>
             <button className="btn btn-primary" onClick={() => setDeciding(true)}>Approve as {o.approval.current_label}{o.approval.acting_as === "delegate" ? " (standing in)" : ""}</button>
@@ -40,6 +42,12 @@ export default function OrderDetail() {
       </div>
       <Notice text={notice} onClose={() => setNotice(null)} />
       {o.status === "draft" && o.return_note && <div className="notice notice-warn" role="status">Sent back. {o.return_note}</div>}
+      {o.closed && (
+        <div className="notice" role="status"><span>
+          {o.closed.short ? "Closed short" : "Closed with nothing received"} by {o.closed.by}{o.closed.at ? `, ${date(o.closed.at)}` : ""}: “{o.closed.reason}”.
+          {" "}{inr(o.closed.released)} went back to {o.project}'s budget and the open quantities to its <Link to={`/app/procurement/projects/${o.project}`}>materials list</Link>, ready to order from another vendor.
+        </span></div>
+      )}
 
       <div className="grid-2 po-grid">
         <section className="panel" aria-labelledby="bud-h">
@@ -88,7 +96,9 @@ export default function OrderDetail() {
         </section>
       </div>
 
-      {o.status === "approved" && <ReceivingPanel order={o} />}
+      {(o.status === "approved" || o.status === "closed") && <ReceivingPanel order={o} />}
+      {o.rating && (o.rating.given || o.rating.open) && <ScoreVendor o={o} canScore={allows(me, "supply", "edit")} />}
+      {closing && <CloseOrder o={o} onClose={() => setClosing(false)} onDone={(m) => { setClosing(false); setNotice(m); }} />}
       {canEdit ? <DraftEditor o={o} onSaved={setNotice} /> : <OrderLines o={o} />}
       {deciding !== null && <Decision o={o} approve={deciding} onClose={() => setDeciding(null)}
                                       onDone={(m) => { setDeciding(null); setNotice(m); }} />}
@@ -275,5 +285,88 @@ function Decision({ o, approve, onClose, onDone }: { o: Order; approve: boolean;
         </div>
       </form>
     </Dialog>
+  );
+}
+
+function CloseOrder({ o, onClose, onDone }: { o: Order; onClose: () => void; onDone: (m: string) => void }) {
+  const qc = useQueryClient();
+  const rcv = useReceiving(o.id);
+  const [reason, setReason] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const m = useMutation({
+    mutationFn: () => api<Order>(`/api/supply/orders/${o.id}/close`, { method: "POST", body: JSON.stringify({ reason }) }),
+    onSuccess: (r) => { qc.invalidateQueries({ queryKey: ["supply"] });
+      onDone(`${o.number} closed. ${inr(r.closed?.released ?? "0")} released; the open quantities can now be ordered from another vendor.`); },
+    onError: (e) => setError(errorText(e)),
+  });
+  const lines = rcv.data?.lines ?? [];
+  const received = lines.some((l) => Number(l.accepted) > 0);
+  return (
+    <Dialog title={`Close ${o.number}`} onClose={onClose}>
+      <form onSubmit={(e) => { e.preventDefault(); m.mutate(); }} noValidate>
+        <p>{received
+          ? "Part of this order has arrived. What was received stays on the order and can still be billed; the rest is closed."
+          : "Nothing has been received on this order, so all of it is closed."} The open quantities go back to {o.project}'s materials list and their value back to its budget, so they can be ordered from another vendor.</p>
+        {lines.length > 0 && (
+          <div className="table-wrap">
+            <table className="data">
+              <thead><tr><th>Item</th><th className="r">Ordered</th><th className="r">Received</th><th className="r">Closed</th></tr></thead>
+              <tbody>{lines.map((l) => (
+                <tr key={l.material_id}><td>{l.name}</td><td className="r num nowrap">{l.ordered} {l.unit}</td>
+                  <td className="r num">{Number(l.accepted) ? l.accepted : "–"}</td><td className="r num"><strong>{l.to_receive}</strong></td></tr>
+              ))}</tbody>
+            </table>
+          </div>
+        )}
+        <label className="field"><span className="field-label">Why it is closed<span className="req" aria-label="required"> *</span></span>
+          <textarea className="full" rows={3} value={reason} onChange={(e) => setReason(e.target.value)} placeholder="For example: vendor cannot supply before the site deadline" />
+        </label>
+        <p className="fine">Tell the vendor yourself; closing does not send them anything. A closed order cannot be reopened.</p>
+        {error && <div className="form-error" role="alert">{error}</div>}
+        <div className="form-actions">
+          <button className="btn btn-primary" type="submit" disabled={m.isPending}>Close order</button>
+          <button className="btn btn-ghost" type="button" onClick={onClose}>Keep it open</button>
+        </div>
+      </form>
+    </Dialog>
+  );
+}
+
+function ScoreVendor({ o, canScore }: { o: Order; canScore: boolean }) {
+  const qc = useQueryClient();
+  const [score, setScore] = useState(0);
+  const [note, setNote] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const m = useMutation({
+    mutationFn: () => api<Order>(`/api/supply/orders/${o.id}/rating`, { method: "POST", body: JSON.stringify({ score, note }) }),
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ["supply"] }); setError(null); },
+    onError: (e) => setError(errorText(e)),
+  });
+  const given = o.rating?.given;
+  return (
+    <section className="panel" aria-labelledby="sc-h">
+      <div className="panel-head"><h2 id="sc-h">Score {o.vendor.name}</h2>
+        <span className="aside"><Link to={`/app/procurement/vendors/${o.vendor.id}`}>Vendor rating</Link></span></div>
+      <div className="panel-body">
+        {given ? <p><strong>{given.score} / 5</strong> by {given.by}, {date(given.at)}{given.note ? `: “${given.note}”` : ""}</p>
+          : !canScore ? <p className="muted">Not scored yet. Purchase scores the vendor once the order is complete.</p> : (
+          <form className="score-form" onSubmit={(e) => { e.preventDefault(); m.mutate(); }} noValidate>
+            <div className="segmented" role="radiogroup" aria-label="Score from 1 to 5">
+              {[1, 2, 3, 4, 5].map((n) => (
+                <label key={n} className={score === n ? "on" : ""}>
+                  <input type="radio" name="vendor-score" value={n} checked={score === n} onChange={() => setScore(n)} />{n}
+                </label>
+              ))}
+            </div>
+            <p className="fine">1 poor · 3 as agreed · 5 better than agreed: quality, delivery, paperwork and how they handled problems.</p>
+            <label className="field"><span className="field-label">Note{score > 0 && score <= 2 && <span className="req" aria-label="required"> *</span>}</span>
+              <textarea className="full" rows={2} value={note} onChange={(e) => setNote(e.target.value)} placeholder="What went well or badly on this order" />
+            </label>
+            {error && <div className="form-error" role="alert">{error}</div>}
+            <div className="form-actions"><button className="btn btn-primary" type="submit" disabled={!score || m.isPending}>Save score</button></div>
+          </form>
+        )}
+      </div>
+    </section>
   );
 }

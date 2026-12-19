@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 from ..platform import access, approval_store
 from ..platform.auth import Principal
 from ..supply import procurement as proc
+from ..supply import ratings
 from ..supply import items as im
 from ..supply import stores
 from .deps import UserContext, require_access, require_admin, signed_in, tenant_db, user_context
@@ -61,7 +62,9 @@ def _full_bank(ctx: UserContext) -> bool:
 @router.get("/vendors")
 def list_vendors(user: Principal = Depends(VIEW), ctx: UserContext = Depends(user_context), s: Session = Depends(tenant_db)) -> dict[str, Any]:
     acting, who = proc._approver(s, user.email)
-    return {"vendors": proc.vendors(s, _full_bank(ctx)), "categories": proc.cat_labels(s), "approver": who, "can_approve": bool(acting),
+    perf = ratings.performance(s)
+    vendors = [{**v, "performance": perf.get(v["id"], ratings.empty())} for v in proc.vendors(s, _full_bank(ctx))]
+    return {"vendors": vendors, "categories": proc.cat_labels(s), "approver": who, "can_approve": bool(acting),
             "msme_max_days": proc.MSME_MAX_DAYS}
 
 
@@ -69,7 +72,8 @@ def list_vendors(user: Principal = Depends(VIEW), ctx: UserContext = Depends(use
 def get_vendor(vid: UUID, user: Principal = Depends(VIEW), ctx: UserContext = Depends(user_context), s: Session = Depends(tenant_db)) -> dict[str, Any]:
     acting, who = proc._approver(s, user.email)
     out = _run(lambda: proc.vendor(s, vid, _full_bank(ctx)))
-    return {**out, "approver": who, "can_approve": bool(acting), "orders_list": [o for o in proc.orders(s) if o["vendor_id"] == str(vid)]}
+    return {**out, "approver": who, "can_approve": bool(acting), "orders_list": [o for o in proc.orders(s) if o["vendor_id"] == str(vid)],
+            "performance": ratings.performance(s, vid).get(str(vid), ratings.empty())}
 
 
 @router.post("/vendors", status_code=201)
@@ -195,6 +199,11 @@ class DecisionIn(BaseModel):
     note: str = Field(default="", max_length=1000)
 
 
+@router.get("/requests/{rid}")
+def request_detail(rid: UUID, user: Principal = Depends(_can_see_project), s: Session = Depends(tenant_db)) -> dict[str, Any]:
+    return _run(lambda: proc.request_detail(s, rid, user.email))
+
+
 @router.post("/requests/{rid}/decision")
 def decide_request(rid: UUID, body: DecisionIn, user: Principal = Depends(_can_see_project), s: Session = Depends(tenant_db)) -> dict[str, Any]:
     return _run(lambda: proc.decide_request(s, rid, user.email, body.approve, body.note))
@@ -215,6 +224,8 @@ def create_order(code: str, body: dict[str, Any], user: Principal = Depends(EDIT
 @router.get("/orders/{oid}")
 def get_order(oid: UUID, user: Principal = Depends(VIEW), s: Session = Depends(tenant_db)) -> dict[str, Any]:
     out = _run(lambda: proc.order(s, oid, user.email))
+    if out["status"] in ("approved", "closed"):
+        out["rating"] = ratings.order_rating(s, oid, proc._receipt_state(s, proc._get_order(s, oid)))
     if out["status"] == "draft":
         out["materials"] = proc.materials(s, out["project"], exclude_order=oid)
         out["vendors"] = [v for v in proc.vendors(s) if v["approved"]]
@@ -234,6 +245,28 @@ def submit_order(oid: UUID, user: Principal = Depends(EDIT), s: Session = Depend
 @router.post("/orders/{oid}/decision")
 def decide_order(oid: UUID, body: DecisionIn, user: Principal = Depends(VIEW), s: Session = Depends(tenant_db)) -> dict[str, Any]:
     return _run(lambda: proc.decide_order(s, oid, user.email, body.approve, body.note))
+
+
+class RatingIn(BaseModel):
+    score: int = Field(ge=1, le=5)
+    note: str = Field(default="", max_length=500)
+
+
+@router.post("/orders/{oid}/rating", status_code=201)
+def rate_order(oid: UUID, body: RatingIn, user: Principal = Depends(EDIT), s: Session = Depends(tenant_db)) -> dict[str, Any]:
+    _run(lambda: ratings.rate_order(s, oid, user.email, body.score, body.note))
+    out = proc.order(s, oid, user.email)
+    out["rating"] = ratings.order_rating(s, oid, proc._receipt_state(s, proc._get_order(s, oid)))
+    return out
+
+
+class CloseIn(BaseModel):
+    reason: str = Field(default="", max_length=500)
+
+
+@router.post("/orders/{oid}/close")
+def close_order(oid: UUID, body: CloseIn, user: Principal = Depends(EDIT), s: Session = Depends(tenant_db)) -> dict[str, Any]:
+    return _run(lambda: proc.close_order(s, oid, user.email, body.reason))
 
 
 @router.post("/orders/{oid}/cancel")

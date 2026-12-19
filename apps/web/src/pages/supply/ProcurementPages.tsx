@@ -1,13 +1,13 @@
 import { ReactNode, useState } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CheckIcon } from "../../components/Brand";
 import { Dialog } from "../../components/Dialog";
 import { ApiError, api } from "../../lib/api";
 import { allows, useMe } from "../../lib/access";
 import { ago, date, inr, inr2, inrCompact, stageLabel } from "../../lib/format";
 import {
-  CATEGORY_LABEL, CHARGE_BASES, CHARGE_KINDS, Category, Charge, ChargeBasis, Material, MaterialRequest, Money, Order, OrderRow, REQUEST_PILL, STATUS_PILL, Supply, Vendor,
+  CATEGORY_LABEL, CHARGE_BASES, CHARGE_KINDS, Category, Charge, ChargeBasis, Material, MaterialRequest, Money, RequestDetail, VendorPerformance, Order, OrderRow, REQUEST_PILL, STATUS_PILL, Supply, Vendor,
   useItemMaster, useItems, useOverview, useProjectProcurement, useSite, useVendors,
 } from "../../lib/supply";
 import { LoadError, Loading } from "../Dashboard";
@@ -200,7 +200,7 @@ function RequestList({ rows, canDecide, me, onDecide, onWithdraw }: {
       {rows.map((r) => (
         <li key={r.id}>
           <div>
-            <strong>{r.number}</strong> · <Link to={`/app/procurement/projects/${r.project}`}>{r.project}</Link> {r.project_name}
+            <Link to={`/app/procurement/requests/${r.id}`}><strong>{r.number}</strong></Link> · <Link to={`/app/procurement/projects/${r.project}`}>{r.project}</Link> {r.project_name}
             <div className="muted">{r.lines.map((l) => `${l.name}: ${l.qty} ${l.unit}`).join("; ")} · about {inr(r.value)} at standard cost</div>
             <p className="inbox-reason">“{r.reason}”</p>
             <div className="muted">Raised by {r.requested_by}, {ago(r.requested_at)}
@@ -281,7 +281,80 @@ export function ProcurementRequests() {
   );
 }
 
+export function RequestPage() {
+  const { id = "" } = useParams();
+  const me = useMe().data;
+  const q = useQuery({ queryKey: ["supply", "request", id], queryFn: () => api<RequestDetail>(`/api/supply/requests/${id}`) });
+  const [deciding, setDeciding] = useState<boolean | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const withdraw = useWithdraw(setNotice);
+  if (q.isLoading || !me) return <Loading />;
+  if (q.error || !q.data) return <LoadError message={(q.error as Error)?.message ?? ""} />;
+  const r = q.data;
+  return (
+    <div className="page">
+      <div className="page-head">
+        <div>
+          <p className="crumbs"><Link to="/app/procurement/requests">Requests</Link> / {r.number}</p>
+          <h1>Request {r.number}</h1>
+          <p>For <Link to={`/app/procurement/projects/${r.project}`}>{r.project} {r.project_name}</Link> · raised by {r.requested_by}, {date(r.requested_at)}</p>
+        </div>
+        <div className="head-actions">
+          <span className={REQUEST_PILL[r.status]}>{r.status_label}</span>
+          {r.can_withdraw && <button className="btn btn-ghost" onClick={() => withdraw.mutate(r)}>Withdraw</button>}
+          {r.can_decide && <>
+            <button className="btn btn-ghost" onClick={() => setDeciding(false)}>Return</button>
+            <button className="btn btn-primary" onClick={() => setDeciding(true)}>Approve</button>
+          </>}
+        </div>
+      </div>
+      <Notice text={notice} onClose={() => setNotice(null)} />
+      <section className="panel" aria-labelledby="rd-h">
+        <div className="panel-head"><h2 id="rd-h">What is asked for</h2><span className="aside">About {inr(r.value)} at standard cost</span></div>
+        <div className="panel-body">
+          <div className="table-wrap">
+            <table className="data">
+              <thead><tr><th>Item</th><th className="r">Quantity</th><th className="r">Standard rate</th><th className="r">Value</th></tr></thead>
+              <tbody>{r.lines.map((l, i) => (
+                <tr key={i}><td>{l.name}<span className="sub">{l.item_code}</span></td><td className="r num nowrap">{l.qty} {l.unit}</td>
+                  <td className="r num">{inr(l.budget_rate)}</td><td className="r num">{inr(Number(l.qty) * Number(l.budget_rate))}</td></tr>
+              ))}</tbody>
+            </table>
+          </div>
+          <p className="inbox-reason">“{r.reason}”</p>
+          {r.decided_by && <p className="muted">{r.status_label} by {r.decided_by}{r.decided_as === "delegate" ? " (standing in)" : ""}{r.decided_at ? `, ${date(r.decided_at)}` : ""}{r.decision_note ? `: “${r.decision_note}”` : ""}</p>}
+        </div>
+      </section>
+      {r.status === "approved" && (
+        <section className="panel" aria-labelledby="ro-h">
+          <div className="panel-head"><h2 id="ro-h">Ordered against it</h2></div>
+          <div className="panel-body">
+            {r.orders.length === 0 ? <p className="empty">Not ordered yet. The lines are on {r.project}'s materials list, ready for an order.</p> : (
+              <ul className="inbox">{r.orders.map((o) => (
+                <li key={o.id}><div><Link to={`/app/procurement/orders/${o.id}`}><strong>{o.number}</strong></Link> · {o.vendor}
+                  <div className="muted">{o.lines.map((l) => `${l.name}: ${l.qty} ${l.unit}`).join("; ")}</div></div>
+                  <div className="inbox-act"><span className="pill">{o.status_label}</span></div></li>
+              ))}</ul>
+            )}
+          </div>
+        </section>
+      )}
+      {deciding !== null && <RequestDecision req={r} approve={deciding} onClose={() => setDeciding(null)} onDone={(m) => { setDeciding(null); setNotice(m); }} />}
+    </div>
+  );
+}
+
 // ---- Vendors -------------------------------------------------------------------------------------
+
+export function RatingCell({ p }: { p?: VendorPerformance }) {
+  if (!p || (!p.score && !p.on_time_pct)) return <span className="muted">Not yet</span>;
+  return (
+    <span className="nowrap">
+      {p.score ? <strong>{p.score} / 5</strong> : <span className="muted">No score</span>}
+      <span className="sub">{[p.on_time_pct && `${p.on_time_pct}% on time`, p.rejected_pct && Number(p.rejected_pct) > 0 && `${p.rejected_pct}% rejected`].filter(Boolean).join(" · ")}</span>
+    </span>
+  );
+}
 
 export function ProcurementVendors() {
   const q = useVendors();
@@ -306,7 +379,7 @@ export function ProcurementVendors() {
         <div className="panel-head"><h2 id="vd-h">Vendors</h2><span className="aside">{q.data.vendors.filter((v) => v.approved).length} of {q.data.vendors.length} approved</span></div>
         <div className="panel-body table-wrap">
           <table className="data">
-            <thead><tr><th>Vendor</th><th>Supplies and approved makes</th><th>Status</th><th className="r">Approved orders</th><th className="row-actions"><span className="sr-only">Actions</span></th></tr></thead>
+            <thead><tr><th>Vendor</th><th>Supplies and approved makes</th><th>Status</th><th>Rating</th><th className="r">Approved orders</th><th className="row-actions"><span className="sr-only">Actions</span></th></tr></thead>
             <tbody>
               {q.data.vendors.map((v) => (
                 <tr key={v.id}>
@@ -317,6 +390,7 @@ export function ProcurementVendors() {
                   <td>{v.approved ? <span className="pill pill-good" title={`By ${v.approved_by}`}>Approved</span>
                     : v.missing.length ? <><span className="pill pill-warning">Onboarding</span><span className="sub">{v.missing.length} to add</span></>
                     : <span className="pill pill-warning">Ready to approve</span>}</td>
+                  <td><RatingCell p={v.performance} /></td>
                   <td className="r num">{v.orders ? <>{v.orders}<span className="sub">{inrCompact(v.ordered)}</span></> : "–"}</td>
                   <td className="row-actions"><div className="row-actions-inner">
                     {!v.approved && q.data.can_approve && v.missing.length === 0 && <button className="btn btn-small btn-primary" disabled={approve.isPending} onClick={() => approve.mutate(v)}>Approve</button>}
@@ -496,7 +570,7 @@ export function ProjectProcurementPage() {
                 <tbody>
                   {p.materials.map((m) => (
                     <tr key={m.id}>
-                      <td>{m.name}<span className="sub">{m.category_label}{m.source === "request" ? ` · added by ${m.request_number}` : ""}</span></td>
+                      <td>{m.name}<span className="sub">{m.category_label}{m.source === "request" && <> · added by {m.request_id ? <Link to={`/app/procurement/requests/${m.request_id}`}>{m.request_number}</Link> : m.request_number}</>}</span></td>
                       <td className="r num nowrap">{m.qty} {m.unit}</td>
                       <td className="r num">{Number(m.ordered) ? m.ordered : "–"}</td>
                       <td className="r num">{Number(m.received) ? m.received : "–"}</td>
