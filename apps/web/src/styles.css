@@ -1529,3 +1529,24 @@ table.data.order-lines td input.unit-in { width: 5.5em; min-width: 5.5em; }
 table.data.order-lines td input.full { width: 100%; min-width: 15em; max-width: none; }
 table.data.order-lines td select { min-width: 5.2em; }
 .order-lines td .link-btn { white-space: nowrap; }
+
+/* Design bill of materials: edits under the table */
+.bom-edits { border-top: 1px solid var(--line); display: grid; gap: 14px; }
+.bom-edits .callout { margin: 0; }
+.bom-edits .minor { font-size: var(--t-s); font-weight: 600; margin: 0 0 4px; }
+.add-bom { border: 0; padding: 0; margin: 0; min-width: 0; }
+.add-bom legend { padding: 0; margin-bottom: 6px; }
+.bom-tools { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.qty-edit .link-btn + .link-btn { margin-left: 6px; }
+
+/* Order lines not on the materials list */
+.extra-lines { margin-top: 18px; }
+.extra-lines .field-hint { margin: 0 0 8px; }
+tr.extra-line td { border-bottom: 0; }
+tr.extra-why td { padding-top: 0; }
+.extra-fields { display: flex; gap: 8px; }
+table.data.order-lines td input.make-in { width: 10em; min-width: 8em; flex: none; }
+.typed-lines { margin-top: 10px; }
+.line-extra { display: inline-block; margin-left: 6px; }
+fieldset.choice-list { border: 0; padding: 0; margin: 0 0 12px; min-width: 0; }
+fieldset.choice-list legend { padding: 0; margin-bottom: 4px; }

@@ -164,3 +164,87 @@ def test_checklist_is_configurable_and_surveys_keep_their_copy(client):
     client.put(f"/api/engineering/surveys/{sv['id']}", headers=meera,
                json={"data": FULL, "checklist": answers, "checklist_notes": {spec[0]["key"]: "Ponding near the north parapet"}})
     assert client.post(f"/api/engineering/surveys/{sv['id']}/submit", headers=meera).status_code == 200
+
+
+def _draft(client, h):
+    d = next(x for x in client.get("/api/engineering/designs", headers=h).json() if x["status"] == "draft")
+    return client.get(f"/api/engineering/designs/{d['id']}", headers=h).json()
+
+
+def test_design_bill_of_materials_is_fully_editable(client):
+    meera = login(client, "projects@iniksa.com")
+    d = _draft(client, meera)
+    url = f"/api/engineering/designs/{d['id']}"
+    codes = [b["code"] for b in d["bom"]]
+    assert "LA" in codes and "BAT-10" not in codes
+
+    def put(edits, overrides=None):
+        return client.put(url, headers=meera, json={"inputs": d["inputs"], "bom_overrides": overrides or {}, "bom_edits": edits, "notes": d["notes"]})
+
+    assert "say why" in put({"removed": {"LA": ""}}).text
+    assert "not an active item" in put({"added": [{"code": "NOPE-1", "qty": 1}]}).text
+    assert "already on the bill" in put({"added": [{"code": "LA", "qty": 1}]}).text
+    assert put({"added": [{"code": "LA", "qty": 0}]}).status_code == 422
+    items = client.get("/api/engineering/items", headers=meera).json()
+    spare = next(i["code"] for i in items if i["code"] not in codes and i["category"] not in ("module", "inverter"))
+    r = put({"removed": {"LA": "Customer's building already has lightning protection."},
+             "added": [{"code": spare, "qty": 2, "note": "Second inverter room"}]})
+    assert r.status_code == 200, r.text
+    got = r.json()
+    assert "LA" not in [b["code"] for b in got["bom"]]
+    added = [b for b in got["bom"] if b["basis"].startswith("Added by the engineer")]
+    assert len(added) == 1 and added[0]["qty"] == "2" and "Second inverter room" in added[0]["basis"]
+    # A save without edits keeps them; the quotation prices whatever the list holds.
+    again = client.put(url, headers=meera, json={"inputs": d["inputs"], "bom_overrides": {}, "notes": d["notes"]}).json()
+    assert [b["code"] for b in again["bom"]] == [b["code"] for b in got["bom"]]
+    # Removing the modules leaves a warning, not a silent mismatch.
+    mod = next(b["code"] for b in d["bom"] if b["category"] == "module")
+    w = put({"removed": {mod: "Customer supplies the modules."}}).json()
+    assert any(c["key"] == "bom-module" and c["status"] == "warn" for c in w["results"]["checks"])
+    put({})
+
+
+def _xlsx(rows):
+    import io
+
+    from openpyxl import Workbook
+    wb = Workbook()
+    for r in rows:
+        wb.active.append(r)
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+def test_bill_of_materials_import_from_excel(client):
+    meera, sales = login(client, "projects@iniksa.com"), login(client, "sales@iniksa.com")
+    d = _draft(client, meera)
+    url = f"/api/engineering/designs/{d['id']}"
+    t = client.get("/api/engineering/bom-template", headers=meera)
+    assert t.status_code == 200 and t.content[:2] == b"PK"
+    assert client.get(f"{url}/bom-export", headers=meera).content[:2] == b"PK"
+    mod = next(b for b in d["bom"] if b["category"] == "module")
+    inv = next(b for b in d["bom"] if b["category"] == "inverter")
+    head = ["Item code", "Name", "Unit", "Quantity", "Note"]
+    bad = _xlsx([head, [mod["code"], "", "", mod["qty"], ""], ["NOPE-1", "", "", 2, ""], [inv["code"], "", "", "-1", ""],
+                 [mod["code"], "", "", 1, ""]])
+    up = lambda data, **f: client.post(f"{url}/bom-import", headers=meera, files={"file": ("bom.xlsx", data)}, data=f)
+    r = up(bad, apply="true").json()
+    assert r["problems"] == 3 and not r["applied"]
+    assert [x["problem"] is None for x in r["rows"]] == [True, False, False, False]
+    assert client.get(url, headers=meera).json()["bom"] == d["bom"]          # nothing saved
+    assert "Item code and Quantity" in up(_xlsx([["Item", "Amount"], ["A", 1]])).text
+    good = _xlsx([head, [mod["code"], "", "", mod["qty"], "As per drawing"], [inv["code"], "", "", inv["qty"], ""],
+                  ["  earth-kit ", "", "", 3, "Three pits"]])
+    dry = up(good).json()
+    assert dry["problems"] == 0 and not dry["applied"]
+    assert client.post(f"{url}/bom-import", headers=sales, files={"file": ("bom.xlsx", good)}, data={"apply": "true"}).status_code == 403
+    r = up(good, apply="true", mode="replace").json()
+    assert r["applied"]
+    bom = r["design"]["bom"]
+    assert sorted(b["code"] for b in bom) == sorted([mod["code"], inv["code"], "EARTH-KIT"])
+    assert all(b["basis"].startswith("Imported from bom.xlsx") for b in bom)
+    assert "already on the bill" in up(_xlsx([head, ["EARTH-KIT", "", "", 1, ""]]), mode="add").json()["rows"][0]["problem"]
+    # Back to the suggested list.
+    client.put(url, headers=meera, json={"inputs": d["inputs"], "bom_overrides": {}, "bom_edits": {}, "notes": d["notes"]})
+    assert client.get(url, headers=meera).json()["bom"] == d["bom"]

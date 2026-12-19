@@ -8,11 +8,12 @@ revision is locked by the database, and changes start a new revision.
 from __future__ import annotations
 
 import datetime as dt
+import re
 from decimal import Decimal, InvalidOperation
 from typing import Any
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, Form, HTTPException, Response, UploadFile
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
@@ -31,6 +32,7 @@ from .records import log_activity
 
 router = APIRouter(prefix="/api/engineering", tags=["engineering"], dependencies=[Depends(require_access("engineering", "view"))])
 EDIT = require_access("engineering", "edit")
+VIEW = require_access("engineering", "view")
 
 # The survey form. Kept here so the server checks exactly what the screen asks for.
 SURVEY_SECTIONS: list[dict[str, Any]] = [
@@ -384,12 +386,25 @@ def _inputs_dict(i: eng.DesignInput) -> dict[str, Any]:
             "usable_area_m2": str(i.usable_area_m2) if i.usable_area_m2 is not None else None, "ac_cable_m": i.ac_cable_m}
 
 
-def _evaluate(s: Session, inp: eng.DesignInput, overrides: dict[str, Any]) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+def _evaluate(s: Session, inp: eng.DesignInput, overrides: dict[str, Any],
+              edits: dict[str, Any] | None = None) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """The design's results and bill of materials. The rules suggest the lines; the engineer can change any quantity,
+    remove a line (with a reason), add any item from the item master, or replace the whole list with one imported from Excel."""
+    e = clean_edits(edits)
     items_ = _items(s)
     try:
         res = eng.compute(inp, items_)
     except eng.DesignError as err:
         raise HTTPException(422, str(err)) from None
+    if e["source"] == "import":
+        res.bom, overrides = [], {}
+    for code, why in e["removed"].items():
+        if not any(b.code == code for b in res.bom):
+            continue
+        if len(why) < 3:
+            name = next(b.name for b in res.bom if b.code == code)
+            raise HTTPException(422, f"{name}: say why it is removed from the bill of materials.")
+    res.bom = [b for b in res.bom if b.code not in e["removed"]]
     for line in res.bom:
         if line.code in overrides:
             try:
@@ -401,9 +416,51 @@ def _evaluate(s: Session, inp: eng.DesignInput, overrides: dict[str, Any]) -> tu
             if q != line.qty:
                 line.qty, line.basis = q, f"Changed by the engineer (suggested {line.qty})"
     res.bom = [b for b in res.bom if b.qty > 0]
+    on_bom = {b.code for b in res.bom}
+    for a in e["added"]:
+        it = items_.get(a["code"])
+        if it is None:
+            raise HTTPException(422, f"{a['code']}: not an active item in the item master.")
+        if a["code"] in on_bom:
+            raise HTTPException(422, f"{it.name} is already on the bill of materials: change its quantity there.")
+        on_bom.add(a["code"])
+        basis = (f"Imported from {e['file']}" if e["source"] == "import" and e["file"] else "Added by the engineer") + \
+            (f": {a['note']}" if a["note"] else "")
+        res.bom.append(eng.BomLine(it.code, it.name, it.category, it.unit, a["qty"], it.unit_cost, basis))
+    order = ["module", "inverter", "structure", "cable", "bos", "battery"]
+    res.bom.sort(key=lambda b: (order.index(b.category) if b.category in order else (98 if b.category == "service" else 50), b.category))
+    # The list should carry what the design is built from.
+    for cat, want, what in (("module", inp.module_count, "modules"), ("inverter", inp.inverter_count, "inverters")):
+        have = sum((b.qty for b in res.bom if b.category == cat), Decimal(0))
+        if have != Decimal(want):
+            res.checks.append(eng.Check(f"bom-{cat}", "warn", f"The bill of materials has {have.normalize():f} {what}; the design has {want}."))
     out = eng.result_json(res)
     out["overrides"] = {k: str(v) for k, v in overrides.items()}
+    out["bom_edits"] = {"source": e["source"], "file": e["file"], "removed": e["removed"],
+                        "added": [{"code": a["code"], "qty": f"{a['qty'].normalize():f}", "note": a["note"]} for a in e["added"]]}
     return out, eng.bom_json(res.bom)
+
+
+def clean_edits(raw: dict[str, Any] | None) -> dict[str, Any]:
+    raw = raw or {}
+    source = raw.get("source") if raw.get("source") in ("rules", "import") else "rules"
+    removed = {str(k).strip().upper(): " ".join(str(v or "").split())[:200] for k, v in (raw.get("removed") or {}).items()}
+    added, seen = [], set()
+    for x in raw.get("added") or []:
+        code = re.sub(r"\s", "", str(x.get("code") or "")).upper()
+        if not code:
+            continue
+        if code in seen:
+            raise HTTPException(422, f"{code} is listed twice. Use one line.")
+        seen.add(code)
+        try:
+            q = Decimal(str(x.get("qty")))
+        except InvalidOperation:
+            raise HTTPException(422, f"{code}: enter a quantity.") from None
+        if not q.is_finite() or q <= 0:
+            raise HTTPException(422, f"{code}: the quantity must be more than zero.")
+        added.append({"code": code, "qty": q, "note": " ".join(str(x.get("note") or "").split())[:200]})
+    return {"source": source, "removed": removed, "added": added, "file": str(raw.get("file") or "")[:120] or None}
 
 
 def _survey_inputs(r: Any) -> dict[str, Any]:
@@ -453,13 +510,14 @@ def get_design(design_id: UUID, ctx: UserContext = Depends(user_context), s: Ses
 class DesignIn(BaseModel):
     inputs: dict[str, Any]
     bom_overrides: dict[str, Any] = {}
+    bom_edits: dict[str, Any] | None = None
     notes: str = Field(default="", max_length=4000)
 
 
 @router.post("/designs/preview")
 def preview(body: DesignIn, ctx: UserContext = Depends(user_context), s: Session = Depends(tenant_db)) -> dict[str, Any]:
     """Results for inputs being edited, without saving: the screen calls this as the engineer types."""
-    results, bom = _evaluate(s, _inputs_from(body.inputs), body.bom_overrides)
+    results, bom = _evaluate(s, _inputs_from(body.inputs), body.bom_overrides, body.bom_edits)
     return vis.mask_design({"results": results, "bom": bom}, vis.level(s, ctx.principal))
 
 
@@ -469,11 +527,128 @@ def save_design(design_id: UUID, body: DesignIn, user: Principal = Depends(EDIT)
     if r.status != "draft":
         raise HTTPException(409, "This revision is approved and locked. Start a new revision to change it.")
     inp = _inputs_from(body.inputs)
-    results, bom = _evaluate(s, inp, body.bom_overrides)
+    edits = body.bom_edits if body.bom_edits is not None else r.results.get("bom_edits")
+    results, bom = _evaluate(s, inp, body.bom_overrides, edits)
     s.execute(text("UPDATE designs SET inputs = CAST(:i AS jsonb), results = CAST(:r AS jsonb), bom = CAST(:b AS jsonb), notes = :n, "
                    "updated_at = now() WHERE id = :id"),
               {"id": design_id, "i": _json(_inputs_dict(inp)), "r": _json(results), "b": _json(bom), "n": body.notes.strip()})
     return vis.mask_design(_design_json(s, _get_design(s, design_id)), vis.level(s, user))
+
+
+BOM_COLUMNS = [("code", "Item code"), ("name", "Name"), ("unit", "Unit"), ("qty", "Quantity"), ("note", "Note")]
+
+
+def _xlsx(rows: list[list[Any]], name: str, sheet: str) -> Response:
+    import io
+
+    from openpyxl import Workbook  # type: ignore[import-untyped]
+    from openpyxl.styles import Font  # type: ignore[import-untyped]
+    wb = Workbook()
+    ws = wb.active
+    ws.title = sheet
+    for r in rows:
+        ws.append(r)
+    for c in ws[1]:
+        c.font = Font(bold=True)
+    for col in ws.columns:
+        ws.column_dimensions[col[0].column_letter].width = max(12, min(48, max(len(str(c.value or "")) for c in col) + 2))
+    buf = io.BytesIO()
+    wb.save(buf)
+    return Response(buf.getvalue(), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+
+@router.get("/bom-template")
+def bom_template(_: Principal = Depends(VIEW), s: Session = Depends(tenant_db)) -> Response:
+    """A bill of materials to fill in: Item code and Quantity are read; Name and Unit are there to help, Note is kept."""
+    sample = list(_items(s).values())[:2]
+    rows: list[list[Any]] = [[label for _, label in BOM_COLUMNS]]
+    rows += [[i.code, i.name, i.unit, 1, "Example row: replace or delete"] for i in sample]
+    return _xlsx(rows, "Bill of materials template.xlsx", "Bill of materials")
+
+
+@router.get("/designs/{design_id}/bom-export")
+def bom_export(design_id: UUID, _: Principal = Depends(VIEW), s: Session = Depends(tenant_db)) -> Response:
+    """This revision's bill of materials, in the same layout the import reads, to edit in Excel and bring back."""
+    r = _get_design(s, design_id)
+    rows: list[list[Any]] = [[label for _, label in BOM_COLUMNS]]
+    rows += [[b["code"], b["name"], b["unit"], float(Decimal(b["qty"])), b.get("basis", "")] for b in r.bom]
+    return _xlsx(rows, f"{r.number} revision {r.revision} bill of materials.xlsx", "Bill of materials")
+
+
+@router.post("/designs/{design_id}/bom-import")
+async def bom_import(design_id: UUID, file: UploadFile, apply: bool = Form(False), mode: str = Form("replace"),
+                     user: Principal = Depends(EDIT), s: Session = Depends(tenant_db)) -> dict[str, Any]:
+    """Check an Excel or CSV bill of materials against the item master; with apply, put it on the draft.
+    Replace takes the place of the suggested lines; Add puts the rows next to them. Nothing is saved if any row has a problem."""
+    from ..supply.items import read_table
+    from ..supply.procurement import ProcError
+    r = _get_design(s, design_id)
+    if r.status != "draft":
+        raise HTTPException(409, "This revision is approved and locked. Start a new revision to change it.")
+    if mode not in ("replace", "add"):
+        raise HTTPException(422, "Choose whether the file replaces the bill of materials or adds to it.")
+    data = await file.read(2 * 1024 * 1024 + 1)
+    if len(data) > 2 * 1024 * 1024:
+        raise HTTPException(413, "The file is larger than 2 MB.")
+    try:
+        raw = read_table(data, file.filename or "", BOM_COLUMNS, ("code", "qty"), "Item code and Quantity")
+    except ProcError as err:
+        raise HTTPException(422, err.message) from None
+    if not raw:
+        raise HTTPException(422, "The file has no rows under the header row.")
+    items_ = _items(s)
+    retired = {x.code for x in s.execute(text("SELECT code FROM items WHERE NOT active"))}
+    current = {b["code"] for b in r.bom} if mode == "add" else set()
+    report, seen, good = [], set(), []
+    for n, row in enumerate(raw, 2):
+        code = re.sub(r"\s", "", str(row.get("code") or "")).upper()
+        note = " ".join(str(row.get("note") or "").split())[:200]
+        problem = None
+        it = items_.get(code)
+        try:
+            q = Decimal(str(row.get("qty") or "").replace(",", ""))
+            if not q.is_finite():
+                raise InvalidOperation
+        except InvalidOperation:
+            q = None
+        if not code:
+            problem = "No item code."
+        elif code in retired:
+            problem = f"{code} is retired in the item master."
+        elif it is None:
+            problem = f"{code} is not in the item master. Add it there first (Procurement, Items), or check the code."
+        elif q is None or q <= 0:
+            problem = "The quantity must be a number more than zero."
+        elif code in seen:
+            problem = f"{code} is in the file twice. Use one row."
+        elif code in current:
+            problem = f"{it.name} is already on the bill of materials. Change its quantity there, or import with Replace."
+        seen.add(code)
+        report.append({"row": n, "code": code, "name": it.name if it else str(row.get("name") or ""), "unit": it.unit if it else "",
+                       "qty": f"{q.normalize():f}" if q is not None else str(row.get("qty") or ""), "note": note, "problem": problem})
+        if not problem and q is not None:
+            good.append({"code": code, "qty": str(q), "note": note})
+    problems = sum(1 for x in report if x["problem"])
+    out: dict[str, Any] = {"rows": report, "problems": problems, "applied": False, "mode": mode}
+    if apply and not problems:
+        prev = r.results.get("bom_edits") or {}
+        if mode == "replace":
+            edits: dict[str, Any] = {"source": "import", "file": file.filename, "removed": {}, "added": good}
+            overrides: dict[str, Any] = {}
+        else:
+            edits = {**prev, "added": list(prev.get("added") or []) + good}
+            overrides = dict(r.results.get("overrides", {}))
+        inp = _inputs_from(r.inputs)
+        results, bom = _evaluate(s, inp, overrides, edits)
+        s.execute(text("UPDATE designs SET results = CAST(:r AS jsonb), bom = CAST(:b AS jsonb), updated_at = now() WHERE id = :id"),
+                  {"id": design_id, "r": _json(results), "b": _json(bom)})
+        log_activity(s, "opportunity", r.opportunity_id, "change",
+                     f"Design {r.number} revision {r.revision}: bill of materials {'replaced by' if mode == 'replace' else 'added to from'} "
+                     f"{file.filename} ({len(good)} lines)", user)
+        out["applied"] = True
+        out["design"] = vis.mask_design(_design_json(s, _get_design(s, design_id)), vis.level(s, user))
+    return out
 
 
 @router.post("/designs/{design_id}/approve")
@@ -510,7 +685,7 @@ def revise_design(design_id: UUID, user: Principal = Depends(EDIT), s: Session =
     if s.execute(text("SELECT 1 FROM designs WHERE number = :n AND status = 'draft'"), {"n": r.number}).first():
         raise HTTPException(409, "A newer draft revision is already open.")
     rev = int(s.execute(text("SELECT max(revision) FROM designs WHERE number = :n"), {"n": r.number}).scalar_one()) + 1
-    results, bom = _evaluate(s, _inputs_from(r.inputs), dict(r.results.get("overrides", {})))
+    results, bom = _evaluate(s, _inputs_from(r.inputs), dict(r.results.get("overrides", {})), r.results.get("bom_edits"))
     did: Any = s.execute(text(
         "INSERT INTO designs (tenant_id, number, revision, opportunity_id, survey_id, inputs, results, bom, notes, created_by) "
         "VALUES (current_setting('app.tenant_id')::uuid, :n, :rev, :o, :sv, CAST(:i AS jsonb), CAST(:r AS jsonb), CAST(:b AS jsonb), :nt, :by) RETURNING id"),

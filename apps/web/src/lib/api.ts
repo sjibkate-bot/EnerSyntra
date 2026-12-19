@@ -105,3 +105,13 @@ export async function login(email: string, password: string): Promise<User> {
   session.save(body.access_token, body.user);
   return body.user;
 }
+
+/** Fetch a file with the signed-in user's token and save it under the given name. */
+export async function download(path: string, name: string) {
+  const res = await fetch(path, { headers: { Authorization: `Bearer ${session.token() ?? ""}` } });
+  if (!res.ok) throw new Error("The download failed. Try again.");
+  const url = URL.createObjectURL(await res.blob());
+  const a = Object.assign(document.createElement("a"), { href: url, download: name });
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}

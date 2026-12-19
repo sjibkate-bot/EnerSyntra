@@ -2,13 +2,15 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CheckIcon } from "../../components/Brand";
-import { ApiError, api } from "../../lib/api";
+import { ApiError, api, download, session } from "../../lib/api";
+import { Dialog } from "../../components/Dialog";
 import { useCan } from "../../lib/access";
-import { BomLine, CATEGORY_LABEL, Check, Design, DesignInputs, DesignResults, designPill, useEngMeta, useItems } from "../../lib/engineering";
+import { BomEdits, BomImportRow, BomLine, CATEGORY_LABEL, Check, Design, DesignInputs, DesignResults, designPill, useEngMeta, useItems } from "../../lib/engineering";
 import { date, inr, inrCompact, kwp } from "../../lib/format";
 import { LoadError, Loading } from "../Dashboard";
 
-type Draft = { inputs: DesignInputs; overrides: Record<string, string>; notes: string };
+type Draft = { inputs: DesignInputs; overrides: Record<string, string>; edits: BomEdits; notes: string };
+const NO_EDITS: BomEdits = { source: "rules", file: null, removed: {}, added: [] };
 
 export default function DesignDetail() {
   const { id = "" } = useParams();
@@ -24,11 +26,15 @@ export default function DesignDetail() {
   const [live, setLive] = useState<{ results: DesignResults; bom: BomLine[] } | null>(null);
   const [error, setError] = useState<{ message: string; missing: string[] } | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [removing, setRemoving] = useState<BomLine | null>(null);
+  const [importing, setImporting] = useState(false);
   const timer = useRef<number | undefined>(undefined);
 
   useEffect(() => {
     if (q.data && !dirty) {
-      setDraft({ inputs: { ...q.data.inputs }, overrides: { ...(q.data.results.overrides ?? {}) }, notes: q.data.notes });
+      const e = q.data.results.bom_edits;
+      setDraft({ inputs: { ...q.data.inputs }, overrides: { ...(q.data.results.overrides ?? {}) }, notes: q.data.notes,
+                 edits: e ? { ...NO_EDITS, ...e, removed: { ...e.removed }, added: e.added.map((a) => ({ ...a })) } : { ...NO_EDITS } });
       setLive(null);
     }
   }, [q.data, dirty]);
@@ -39,7 +45,7 @@ export default function DesignDetail() {
     window.clearTimeout(timer.current);
     timer.current = window.setTimeout(() => {
       api<{ results: DesignResults; bom: BomLine[] }>("/api/engineering/designs/preview", {
-        method: "POST", body: JSON.stringify({ inputs: draft.inputs, bom_overrides: draft.overrides }),
+        method: "POST", body: JSON.stringify({ inputs: draft.inputs, bom_overrides: draft.overrides, bom_edits: draft.edits }),
       }).then((r) => { setLive(r); setError(null); })
         .catch((e) => setError({ message: e instanceof ApiError ? e.message : "Could not recalculate.", missing: [] }));
     }, 300);
@@ -55,7 +61,7 @@ export default function DesignDetail() {
   };
   const fail = (e: unknown) => { setNotice(null); setError(e instanceof ApiError ? { message: e.message, missing: e.missing } : { message: "That did not work. Try again.", missing: [] }); };
   const putDraft = () => api<Design>(`/api/engineering/designs/${id}`, {
-    method: "PUT", body: JSON.stringify({ inputs: draft!.inputs, bom_overrides: draft!.overrides, notes: draft!.notes }),
+    method: "PUT", body: JSON.stringify({ inputs: draft!.inputs, bom_overrides: draft!.overrides, bom_edits: draft!.edits, notes: draft!.notes }),
   });
   const save = useMutation({ mutationFn: putDraft, onSuccess: (d) => done(d, "Design saved."), onError: fail });
   const approve = useMutation({
@@ -100,6 +106,16 @@ export default function DesignDetail() {
   };
   const num = (k: keyof DesignInputs) => (e: { target: { value: string } }) => setInput(k, (e.target.value === "" ? 0 : Math.max(0, Math.round(Number(e.target.value)))) as never);
   const setQty = (code: string, v: string) => { setDirty(true); setNotice(null); setDraft((x) => x && { ...x, overrides: { ...x.overrides, [code]: v } }); };
+  const edit = (f: (e: BomEdits) => BomEdits) => { setDirty(true); setNotice(null); setDraft((x) => x && { ...x, edits: f(x.edits) }); };
+  const addedQty = (code: string, v: string) => edit((e) => ({ ...e, added: e.added.map((a) => (a.code === code ? { ...a, qty: v } : a)) }));
+  const isAdded = (code: string) => draft.edits.added.some((a) => a.code === code);
+  const removeLine = (b: BomLine, why: string) => {
+    if (isAdded(b.code)) edit((e) => ({ ...e, added: e.added.filter((a) => a.code !== b.code) }));
+    else edit((e) => ({ ...e, removed: { ...e.removed, [b.code]: why } }));
+    setRemoving(null);
+  };
+  const putBack = (code: string) => edit((e) => { const r = { ...e.removed }; delete r[code]; return { ...e, removed: r }; });
+  const itemName = (code: string) => items.data?.find((i) => i.code === code)?.name ?? code;
   const resetQty = (code: string) => { setDirty(true); setDraft((x) => { if (!x) return x; const o = { ...x.overrides }; delete o[code]; return { ...x, overrides: o }; }); };
 
   return (
@@ -195,6 +211,7 @@ export default function DesignDetail() {
                   <tbody key={cat}>
                     <tr className="group-row"><td colSpan={seesCost ? 4 : 2}>{CATEGORY_LABEL[cat] ?? cat}</td></tr>
                     {lines.map((b) => {
+                      const added = draft.edits.added.find((a) => a.code === b.code);
                       const changed = b.code in draft.overrides;
                       return (
                         <tr key={b.code}>
@@ -202,10 +219,16 @@ export default function DesignDetail() {
                           <td className="r nowrap">
                             {editable ? (
                               <span className="qty-edit">
-                                <input aria-label={`Quantity of ${b.name}`} inputMode="decimal" value={draft.overrides[b.code] ?? Number(b.qty).toString()}
-                                       onChange={(e) => setQty(b.code, e.target.value)} className={changed ? "changed" : ""} />
+                                {added ? (
+                                  <input aria-label={`Quantity of ${b.name}`} inputMode="decimal" value={added.qty} onChange={(e) => addedQty(b.code, e.target.value)} />
+                                ) : (
+                                  <input aria-label={`Quantity of ${b.name}`} inputMode="decimal" value={draft.overrides[b.code] ?? Number(b.qty).toString()}
+                                         onChange={(e) => setQty(b.code, e.target.value)} className={changed ? "changed" : ""} />
+                                )}
                                 <span className="muted">{b.unit}</span>
-                                {changed && <button type="button" className="link-btn" onClick={() => resetQty(b.code)}>Reset</button>}
+                                {changed && !added && <button type="button" className="link-btn" onClick={() => resetQty(b.code)}>Reset</button>}
+                                <button type="button" className="link-btn" aria-label={`Remove ${b.name}`}
+                                        onClick={() => (added ? removeLine(b, "") : setRemoving(b))}>Remove</button>
                               </span>
                             ) : <>{Number(b.qty).toLocaleString("en-IN")} <span className="muted">{b.unit}</span></>}
                           </td>
@@ -218,7 +241,41 @@ export default function DesignDetail() {
                 {seesCost && <tfoot><tr><td colSpan={3}>Total, before GST and margin</td><td className="r nowrap">{inr(results.bom_total!)}</td></tr></tfoot>}
               </table>
             </div>
+            {(editable || Object.keys(draft.edits.removed).length > 0 || draft.edits.source === "import") && (
+              <div className="panel-body bom-edits">
+                {draft.edits.source === "import" && (
+                  <p className="callout" role="note">
+                    This list was imported{draft.edits.file ? ` from ${draft.edits.file}` : ""}; the suggested lines are not used.
+                    {editable && <> <button type="button" className="link-btn" onClick={() => { setDirty(true); setDraft((x) => x && { ...x, overrides: {}, edits: { ...NO_EDITS } }); }}>Go back to the suggested list</button></>}
+                  </p>
+                )}
+                {Object.keys(draft.edits.removed).length > 0 && (
+                  <div>
+                    <h3 className="minor">Removed from the suggested list</h3>
+                    <ul className="change-list">
+                      {Object.entries(draft.edits.removed).map(([code, why]) => (
+                        <li key={code}>{itemName(code)}: {why || <span className="bad-text">no reason given</span>}
+                          {editable && <> <button type="button" className="link-btn" onClick={() => putBack(code)}>Put back</button></>}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+                {editable && <AddBomLine items={items.data ?? []} onBom={new Set(bom.map((b) => b.code))}
+                                         onAdd={(a) => edit((e) => ({ ...e, added: [...e.added, a] }))} />}
+                <div className="bom-tools">
+                  {editable && <button type="button" className="btn btn-ghost btn-small" disabled={dirty} title={dirty ? "Save the draft first" : undefined}
+                                       onClick={() => setImporting(true)}>Import from Excel</button>}
+                  <button type="button" className="btn btn-ghost btn-small"
+                          onClick={() => download(`/api/engineering/designs/${d.id}/bom-export`, `${d.number} revision ${d.revision} bill of materials.xlsx`).catch((e) => fail(e))}>
+                    Export to Excel</button>
+                  {editable && dirty && <span className="muted">Save the draft before importing.</span>}
+                </div>
+              </div>
+            )}
           </section>
+          {removing && <RemoveDialog line={removing} onClose={() => setRemoving(null)} onRemove={(why) => removeLine(removing, why)} />}
+          {importing && <BomImport designId={d.id} onClose={() => setImporting(false)}
+                                   onDone={(nd, msg) => { setImporting(false); done(nd, msg); }} />}
 
           <section className="panel" aria-labelledby="ds-notes">
             <div className="panel-head"><h2 id="ds-notes">Engineer's notes</h2></div>
@@ -303,5 +360,127 @@ function Kpi({ label, value, sub }: { label: string; value: string; sub?: string
       <div className="kpi-value">{value}</div>
       {sub && <div className="kpi-sub">{sub}</div>}
     </div>
+  );
+}
+
+function AddBomLine({ items, onBom, onAdd }: { items: { code: string; name: string; category: string; unit: string }[]; onBom: Set<string>;
+  onAdd: (a: { code: string; qty: string; note: string }) => void }) {
+  const [code, setCode] = useState("");
+  const [qty, setQty] = useState("");
+  const [note, setNote] = useState("");
+  const choices = items.filter((i) => !onBom.has(i.code));
+  const it = items.find((i) => i.code === code);
+  const ok = !!it && Number(qty) > 0;
+  return (
+    <fieldset className="add-bom">
+      <legend className="minor">Add a line from the item master</legend>
+      <div className="form-grid form-grid-3">
+        <label className="field field-wide"><span className="field-label">Item</span>
+          <select value={code} onChange={(e) => setCode(e.target.value)}>
+            <option value="">Choose an item</option>
+            {Object.entries(groupBy(choices)).map(([cat, list]) => (
+              <optgroup key={cat} label={CATEGORY_LABEL[cat] ?? cat}>
+                {list.map((i) => <option key={i.code} value={i.code}>{i.name} ({i.code})</option>)}
+              </optgroup>
+            ))}
+          </select>
+        </label>
+        <label className="field"><span className="field-label">Quantity{it ? ` (${it.unit})` : ""}</span>
+          <input inputMode="decimal" value={qty} onChange={(e) => setQty(e.target.value)} /></label>
+        <label className="field field-wide"><span className="field-label">Note (optional)</span>
+          <input value={note} onChange={(e) => setNote(e.target.value)} placeholder="Why it is needed" /></label>
+        <div className="field"><span className="field-label">&nbsp;</span>
+          <button type="button" className="btn btn-ghost" disabled={!ok} onClick={() => { onAdd({ code, qty, note }); setCode(""); setQty(""); setNote(""); }}>Add line</button></div>
+      </div>
+    </fieldset>
+  );
+}
+
+function groupBy<T extends { category: string }>(list: T[]): Record<string, T[]> {
+  const m: Record<string, T[]> = {};
+  list.forEach((i) => { (m[i.category] ??= []).push(i); });
+  return m;
+}
+
+function RemoveDialog({ line, onClose, onRemove }: { line: BomLine; onClose: () => void; onRemove: (why: string) => void }) {
+  const [why, setWhy] = useState("");
+  return (
+    <Dialog title={`Remove ${line.name}`} onClose={onClose}>
+      <p className="muted">The rules put this line on the bill of materials. Say why this design does not need it; the reason stays with the design.</p>
+      <label className="field"><span className="field-label">Reason</span>
+        <textarea rows={2} className="full" value={why} onChange={(e) => setWhy(e.target.value)} placeholder="For example: the customer supplies it" /></label>
+      <div className="form-actions">
+        <button className="btn btn-ghost" onClick={onClose}>Keep it</button>
+        <button className="btn btn-primary" disabled={why.trim().length < 3} onClick={() => onRemove(why.trim())}>Remove line</button>
+      </div>
+    </Dialog>
+  );
+}
+
+function BomImport({ designId, onClose, onDone }: { designId: string; onClose: () => void; onDone: (d: Design, msg: string) => void }) {
+  const input = useRef<HTMLInputElement>(null);
+  const [file, setFile] = useState<File | null>(null);
+  const [mode, setMode] = useState<"replace" | "add">("replace");
+  const [rows, setRows] = useState<BomImportRow[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  async function send(apply: boolean) {
+    if (!file) return;
+    setBusy(true); setError(null);
+    const body = new FormData();
+    body.append("file", file);
+    body.append("mode", mode);
+    body.append("apply", apply ? "true" : "false");
+    try {
+      const res = await fetch(`/api/engineering/designs/${designId}/bom-import`, { method: "POST", body, headers: { Authorization: `Bearer ${session.token() ?? ""}` } });
+      const json = await res.json();
+      if (!res.ok) throw new ApiError(res.status, typeof json.detail === "string" ? json.detail : "The import failed.");
+      if (json.applied) onDone(json.design, `Bill of materials ${mode === "replace" ? "replaced from" : "added to from"} ${file.name}: ${json.rows.length} lines. Check it and save.`);
+      else setRows(json.rows);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "The import failed.");
+    } finally {
+      setBusy(false);
+    }
+  }
+  const problems = rows?.filter((r) => r.problem).length ?? 0;
+  return (
+    <Dialog title="Import a bill of materials from Excel" onClose={onClose} wide>
+      <p className="muted">One row per item, with its Item code and Quantity. Codes are checked against the item master the same way the item import checks them, and nothing is saved while any row has a problem.</p>
+      <p><button className="link-btn" onClick={() => download("/api/engineering/bom-template", "Bill of materials template.xlsx").catch((e) => setError(e.message))}>Download the template</button>
+        <span className="muted"> or export this design's list and edit it.</span></p>
+      <fieldset className="choice-list" onChange={() => setRows(null)}>
+        <legend className="field-label">The file</legend>
+        <label><input type="radio" name="bom-mode" checked={mode === "replace"} onChange={() => setMode("replace")} /> Replaces the bill of materials</label>
+        <label><input type="radio" name="bom-mode" checked={mode === "add"} onChange={() => setMode("add")} /> Adds to it</label>
+      </fieldset>
+      <input ref={input} type="file" accept=".xlsx,.csv" hidden onChange={(e) => { setFile(e.target.files?.[0] ?? null); setRows(null); }} aria-label="Choose a file to import" />
+      <div className="form-actions" style={{ marginTop: 0 }}>
+        <button className="btn btn-ghost" onClick={() => input.current?.click()}>{file ? file.name : "Choose a file"}</button>
+        <button className="btn btn-primary" disabled={!file || busy} onClick={() => send(false)}>Check the file</button>
+      </div>
+      {rows && (
+        <div style={{ marginTop: 14 }}>
+          <p><strong>{rows.length} rows.</strong>{problems ? <span className="bad-text"> {problems} have problems:</span> : " No problems found."}</p>
+          <div className="table-wrap">
+            <table className="data">
+              <thead><tr><th>Row</th><th>Item</th><th className="r">Quantity</th><th>Check</th></tr></thead>
+              <tbody>
+                {rows.map((r) => (
+                  <tr key={r.row}>
+                    <td>{r.row}</td>
+                    <td>{r.name || r.code}<span className="sub">{r.code}{r.note ? `: ${r.note}` : ""}</span></td>
+                    <td className="r nowrap">{r.qty} <span className="muted">{r.unit}</span></td>
+                    <td>{r.problem ? <span className="bad-text">{r.problem}</span> : "Ready"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          {problems === 0 && rows.length > 0 && <div className="form-actions"><button className="btn btn-primary" disabled={busy} onClick={() => send(true)}>Import {rows.length} lines</button></div>}
+        </div>
+      )}
+      {error && <div className="form-error" role="alert">{error}</div>}
+    </Dialog>
   );
 }

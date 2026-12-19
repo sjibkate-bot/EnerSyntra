@@ -43,8 +43,10 @@ export type Check = { key: string; status: "pass" | "warn" | "fail"; message: st
 export type DesignResults = {
   dc_kwp: string; ac_kw: string; dc_ac_ratio: string; module_area_m2: string; area_needed_m2: string;
   yield_kwh_per_kwp: string; annual_kwh: string; factors: Record<string, string>; ok: boolean; checks: Check[];
-  bom_total: string | null; cost_per_wp: string | null; overrides?: Record<string, string>;
+  bom_total: string | null; cost_per_wp: string | null; overrides?: Record<string, string>; bom_edits?: BomEdits;
 };
+export type BomEdits = { source?: "rules" | "import"; file?: string | null; removed: Record<string, string>; added: { code: string; qty: string; note: string }[] };
+export type BomImportRow = { row: number; code: string; name: string; unit: string; qty: string; note: string; problem: string | null };
 export type BomLine = { code: string; name: string; category: string; unit: string; qty: string; unit_cost: string | null; amount: string | null; basis: string };
 export type Design = DesignSummary & {
   inputs: DesignInputs; results: DesignResults; bom: BomLine[]; notes: string; survey_id: string | null;

@@ -33,7 +33,8 @@ export type Money = {
 };
 export type Material = {
   id: string; seq: number; item_code: string | null; name: string; category: Category; category_label: string; unit: string;
-  qty: string; budget_rate: string; budget: string; source: "bom" | "request"; request_number: string | null;
+  qty: string; budget_rate: string; budget: string; source: "bom" | "request" | "order"; request_number: string | null;
+  order_id?: string | null; order_number?: string | null;
   ordered: string; in_progress: string; left: string; ordered_value: string; received: string;
   request_id?: string | null;
 };
@@ -61,7 +62,7 @@ export type RequestDetail = MaterialRequest & {
 export type OrderLine = {
   material_id: string; item_code: string | null; name: string; category: Category; category_label: string; unit: string;
   make: string; qty: string; rate: string; budget_rate: string; amount: string; hsn: string; gst_rate: string;
-  promised_on?: string | null; lead_from?: "vendor" | "item" | "agreed" | null;
+  promised_on?: string | null; lead_from?: "vendor" | "item" | "agreed" | null; extra?: boolean; reason?: string;
 };
 export type Step = {
   seq: number; duty: string; label: string; status: "pending" | "approved" | "returned" | "cancelled"; holder: string | null;
@@ -81,6 +82,7 @@ export type Order = {
   budget: { none?: boolean;
     budget_for_lines: string; order_value: string; charges: string; difference: string;
     over_lines: { name: string; rate: string; budget_rate: string; over_by: string }[];
+    unbudgeted?: { name: string; value: string; reason: string }[];
     project_budget: string; project_after: string; project_over_by: string;
   };
   approval: { policy: string; steps: Step[]; current: string | null; current_label: string | null; can_act: boolean; acting_as: string | null };

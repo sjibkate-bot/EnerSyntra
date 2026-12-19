@@ -9,7 +9,7 @@ import { CATEGORY_LABEL, Charge, Order, useOrder, useReceiving } from "../../lib
 import { LoadError, Loading } from "../Dashboard";
 import { ChargesEditor, DraftLine, LineEditor, Notice, OrderStatusPill, errorText } from "./ProcurementPages";
 import { ReceivingPanel } from "./Receiving";
-import { GLine, GeneralLines } from "./General";
+import { ExtraLines, GLine, GeneralLines, extraBody } from "./General";
 
 export default function OrderDetail() {
   const { id = "" } = useParams();
@@ -76,6 +76,9 @@ export default function OrderDetail() {
               <dt>Difference</dt><dd className={Number(b.difference) > 0 ? "bad-text" : "good-text"}>{Number(b.difference) > 0 ? "+" : Number(b.difference) < 0 ? "−" : ""}{inr2(Math.abs(Number(b.difference)))}</dd>
             </dl>
             {Number(b.charges) > 0 && <p className="fine">Plus {inr2(b.charges)} of freight and other charges, which are not in the materials budget.</p>}
+            {(b.unbudgeted ?? []).length > 0 && (
+              <ul className="change-list">{b.unbudgeted!.map((l) => <li key={l.name}><span className="bad-text">{l.name}</span>: not on the materials list, {inr(l.value)} unbudgeted. {l.reason}</li>)}</ul>
+            )}
             {b.over_lines.length > 0 && (
               <ul className="change-list">{b.over_lines.map((l) => <li key={l.name}><span className="bad-text">{l.name}</span>: {inr(l.rate)} against a budget rate of {inr(l.budget_rate)}, {inr(l.over_by)} over</li>)}</ul>
             )}
@@ -135,7 +138,8 @@ function OrderLines({ o }: { o: Order }) {
           <tbody>
             {o.lines.map((l) => (
               <tr key={l.material_id}>
-                <td>{l.name}<span className="sub">{l.category_label}{l.hsn ? ` · HSN ${l.hsn}` : ""}{l.promised_on ? ` · promised by ${date(l.promised_on)}` : ""}</span></td>
+                <td>{l.name}<span className="sub">{l.category_label}{l.hsn ? ` · HSN ${l.hsn}` : ""}{l.promised_on ? ` · promised by ${date(l.promised_on)}` : ""}</span>
+                  {l.extra && <span className="sub bad-text">Not on the materials list: {l.reason}</span>}</td>
                 <td>{l.make || <span className="muted">Any</span>}</td>
                 <td className="r num nowrap">{l.qty} {l.unit}</td>
                 <td className={`r num${Number(l.rate) > Number(l.budget_rate) ? " bad-text" : ""}`}>{inr2(l.rate)}{o.project && <span className="sub">budget {inr(l.budget_rate)}</span>}</td>
@@ -166,6 +170,8 @@ function DraftEditor({ o, onSaved }: { o: Order; onSaved: (m: string) => void })
   const [vendorId, setVendorId] = useState(o.vendor.id);
   const [lines, setLines] = useState<DraftLine[]>([]);
   const general = !o.project;
+  const [extras, setExtras] = useState<GLine[]>(o.lines.filter((l) => l.extra).map((l) => ({ material_id: l.material_id, item_code: l.item_code ?? null,
+    name: l.name, unit: l.unit, qty: l.qty, rate: l.rate, gst_rate: l.gst_rate, hsn: l.hsn ?? "", make: l.make, reason: l.reason ?? "" })));
   const [glines, setGlines] = useState<GLine[]>(o.lines.map((l) => ({ material_id: l.material_id, item_code: l.item_code ?? null, name: l.name, unit: l.unit,
     qty: l.qty, rate: l.rate, gst_rate: l.gst_rate, hsn: l.hsn ?? "" })));
   const [charges, setCharges] = useState<Charge[]>(o.charges.map((c) => ({ kind: c.kind, label: c.label, basis: c.basis, value: c.value })));
@@ -176,19 +182,20 @@ function DraftEditor({ o, onSaved }: { o: Order; onSaved: (m: string) => void })
     payment_terms: o.payment_terms, payment_days: String(o.payment_days ?? o.vendor.payment_days) });
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
-    setLines(o.lines.map((l) => ({ material_id: l.material_id, qty: l.qty, rate: l.rate, make: l.make, on: true })));
+    setLines(o.lines.filter((l) => !l.extra).map((l) => ({ material_id: l.material_id, qty: l.qty, rate: l.rate, make: l.make, on: true })));
   }, [o.id, o.lines]);
   const vendor = vendors.find((v) => v.id === vendorId) ?? (vendorId === o.vendor.id ? o.vendor : undefined);
   // Lines on this draft count as available to it again while editing.
   const materials = o.materials ?? [];
   const chosen = general
     ? glines.filter((l) => l.name.trim()).map((l) => ({ material_id: l.material_id ?? "", qty: l.qty, rate: l.rate, make: "", on: true }))
-    : lines.filter((l) => l.on);
+    : [...lines.filter((l) => l.on), ...extras.filter((l) => l.name.trim()).map((l) => ({ material_id: l.material_id ?? "", qty: l.qty, rate: l.rate, make: l.make ?? "", on: true }))];
   const body = () => JSON.stringify({ vendor_id: vendorId, ...f, delivery_date: f.delivery_date || null, charges,
     lines: general
       ? glines.filter((l) => l.name.trim()).map((l) => ({ ...l, item_code: l.item_code || undefined,
         promised_on: l.material_id && touched.has(l.material_id) ? promised[l.material_id] || null : null }))
-      : chosen.map((l) => ({ ...l, promised_on: touched.has(l.material_id) ? promised[l.material_id] || null : null })),
+      : [...lines.filter((l) => l.on).map((l) => ({ ...l, promised_on: touched.has(l.material_id) ? promised[l.material_id] || null : null })),
+         ...extraBody(extras).map((l) => ({ ...l, promised_on: l.material_id && touched.has(l.material_id) ? promised[l.material_id] || null : null }))],
     payment_days: f.payment_days === "" ? null : Number(f.payment_days) });
   // Choosing another vendor brings that vendor's payment terms, which can then be changed for this order.
   const pickVendor = (id: string) => {
@@ -242,7 +249,7 @@ function DraftEditor({ o, onSaved }: { o: Order; onSaved: (m: string) => void })
           <div className="field"><span className="field-label">GST</span><span className="field-hint">Each line at its item's rate, from the item master.</span></div>
         </div>
         <div style={{ marginTop: 18 }}>{general ? <GeneralLines lines={glines} setLines={setGlines} />
-          : <LineEditor materials={materials} vendor={vendor} lines={lines} setLines={setLines} />}</div>
+          : <><LineEditor materials={materials} vendor={vendor} lines={lines} setLines={setLines} /><ExtraLines lines={extras} setLines={setExtras} /></>}</div>
         <p className="muted">{chosen.length} {chosen.length === 1 ? "line" : "lines"} · goods {inr2(taxable)} before GST · GST at each item's rate when saved</p>
         {chosen.length > 0 && (
           <div className="promised">
@@ -297,7 +304,7 @@ function Decision({ o, approve, onClose, onDone }: { o: Order; approve: boolean;
     },
     onError: (e) => setError(errorText(e)),
   });
-  const over = o.budget.over_lines.length > 0 || Number(o.budget.project_over_by) > 0;
+  const over = o.budget.over_lines.length > 0 || (o.budget.unbudgeted ?? []).length > 0 || Number(o.budget.project_over_by) > 0;
   return (
     <Dialog title={`${approve ? "Approve" : "Send back"} ${o.number}`} onClose={onClose}>
       <form onSubmit={(e) => { e.preventDefault(); m.mutate(); }} noValidate>

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { Fragment, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Dialog } from "../../components/Dialog";
@@ -9,7 +9,8 @@ import { errorText } from "./ProcurementPages";
 
 // Purchases that are not for a project: office and overheads charged to a cost centre, and company assets.
 
-export type GLine = { material_id?: string; item_code: string | null; name: string; unit: string; qty: string; rate: string; gst_rate: string; hsn: string };
+export type GLine = { material_id?: string; item_code: string | null; name: string; unit: string; qty: string; rate: string; gst_rate: string; hsn: string;
+  make?: string; reason?: string };
 const GST = ["0", "5", "12", "18", "28"];
 const blank = (): GLine => ({ item_code: null, name: "", unit: "nos", qty: "1", rate: "", gst_rate: "18", hsn: "" });
 
@@ -21,7 +22,7 @@ export function ForWhat({ x }: { x: { project: string | null; project_name?: str
 export const forText = (x: { project: string | null; project_name?: string | null; charge_label?: string | null }) =>
   x.project ? `${x.project}${x.project_name ? ` ${x.project_name}` : ""}` : x.charge_label ?? "not for a project";
 
-export function GeneralLines({ lines, setLines, estimate }: { lines: GLine[]; setLines: (l: GLine[]) => void; estimate?: boolean }) {
+export function GeneralLines({ lines, setLines, estimate, extra }: { lines: GLine[]; setLines: (l: GLine[]) => void; estimate?: boolean; extra?: boolean }) {
   const items = useItems().data ?? [];
   const byName = new Map(items.map((i) => [i.name.toLowerCase(), i]));
   const put = (i: number, n: GLine) => setLines(lines.map((l, j) => (j === i ? n : l)));
@@ -42,7 +43,8 @@ export function GeneralLines({ lines, setLines, estimate }: { lines: GLine[]; se
             <th className="r">GST</th><th>HSN or SAC</th><th><span className="sr-only">Remove</span></th></tr></thead>
           <tbody>
             {lines.map((l, i) => (
-              <tr key={i}>
+              <Fragment key={i}>
+              <tr className={extra ? "extra-line" : undefined}>
                 <td><input className="full" list="item-names" aria-label={`Line ${i + 1}: what to buy`} placeholder="Type, or pick from the item master"
                   value={l.name} onChange={(e) => name(i, e.target.value)} />
                   {l.item_code && <span className="sub">Item {l.item_code}</span>}</td>
@@ -52,14 +54,26 @@ export function GeneralLines({ lines, setLines, estimate }: { lines: GLine[]; se
                 <td className="r"><select aria-label={`Line ${i + 1}: GST`} value={l.gst_rate} onChange={(e) => put(i, { ...l, gst_rate: e.target.value })}>
                   {[...new Set([...GST, l.gst_rate])].map((g) => <option key={g} value={g}>{g}%</option>)}</select></td>
                 <td><input className="unit-in" aria-label={`Line ${i + 1}: HSN or SAC`} value={l.hsn} onChange={(e) => put(i, { ...l, hsn: e.target.value })} /></td>
-                <td>{lines.length > 1 && <button type="button" className="link-btn" onClick={() => setLines(lines.filter((_, j) => j !== i))}>Remove</button>}</td>
+                <td>{(lines.length > 1 || extra) && <button type="button" className="link-btn" onClick={() => setLines(lines.filter((_, j) => j !== i))}>Remove</button>}</td>
               </tr>
+              {extra && (
+                <tr className="extra-why">
+                  <td colSpan={7}>
+                    <span className="extra-fields">
+                      <input className="full" aria-label={`Line ${i + 1}: why it is needed`} placeholder="Why it is needed (required: it is not on the materials list)"
+                             value={l.reason ?? ""} onChange={(e) => put(i, { ...l, reason: e.target.value })} />
+                      <input className="make-in" aria-label={`Line ${i + 1}: make`} placeholder="Make" value={l.make ?? ""} onChange={(e) => put(i, { ...l, make: e.target.value })} />
+                    </span>
+                  </td>
+                </tr>
+              )}
+              </Fragment>
             ))}
           </tbody>
         </table>
       </div>
       <div className="lines-foot">
-        <button type="button" className="btn btn-small btn-ghost" onClick={() => setLines([...lines, blank()])}>Add a line</button>
+        <button type="button" className="btn btn-small btn-ghost" onClick={() => setLines([...lines, blank()])}>{extra ? "Add a line not on the list" : "Add a line"}</button>
         <span className="muted">{estimate ? "About " : ""}{inr2(total)} before GST</span>
       </div>
     </div>
@@ -207,3 +221,20 @@ export function NewPurchase({ kind, canOrder, onClose }: { kind: "order" | "requ
     </Dialog>
   );
 }
+
+/** Lines on a project order that are not on the project's materials list: they carry no budget and need a reason. */
+export function ExtraLines({ lines, setLines }: { lines: GLine[]; setLines: (l: GLine[]) => void }) {
+  return (
+    <div className="extra-lines">
+      <h3 className="vd-section">Lines not on the materials list</h3>
+      <p className="field-hint">For something the list missed. Type it, or pick it from the item master. It has no budget, so approvers see it as unbudgeted;
+        once the order is approved it joins the project's list.</p>
+      {lines.length > 0 ? <GeneralLines lines={lines} setLines={setLines} extra />
+        : <button type="button" className="btn btn-small btn-ghost" onClick={() => setLines([blank()])}>Add a line not on the list</button>}
+    </div>
+  );
+}
+
+export const extraBody = (lines: GLine[]) => lines.filter((l) => l.name.trim()).map((l) => ({
+  extra: true, material_id: l.material_id, item_code: l.item_code || undefined, name: l.name, unit: l.unit, qty: l.qty, rate: l.rate,
+  gst_rate: l.gst_rate, hsn: l.hsn, make: l.make ?? "", reason: l.reason ?? "" }));

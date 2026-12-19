@@ -1,7 +1,7 @@
 import { useMemo, useRef, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Dialog } from "../../components/Dialog";
-import { ApiError, api, session } from "../../lib/api";
+import { ApiError, api, download, session } from "../../lib/api";
 import { allows, useMe } from "../../lib/access";
 import { ago, date, inr, inr2 } from "../../lib/format";
 import { ItemCategory, ItemMaster as IM, ItemType, MasterItem, useItemMaster, useMasterItem } from "../../lib/supply";
@@ -14,15 +14,6 @@ const FIELD_LABELS: Record<string, string> = {
   unit_cost: "Standard cost", serial_tracked: "Serial numbers", reorder_level: "Reorder level", lead_time_days: "Lead time (days)",
   makes: "Approved makes", make: "Make", watt_peak: "Watt peak", ac_kw: "AC kW", area_m2: "Area (m²)",
 };
-
-async function download(path: string, name: string) {
-  const res = await fetch(path, { headers: { Authorization: `Bearer ${session.token() ?? ""}` } });
-  if (!res.ok) throw new Error("The download failed. Try again.");
-  const url = URL.createObjectURL(await res.blob());
-  const a = Object.assign(document.createElement("a"), { href: url, download: name });
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
 
 export function ProcurementItems() {
   const me = useMe().data;

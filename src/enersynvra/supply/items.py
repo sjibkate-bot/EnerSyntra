@@ -334,7 +334,12 @@ def import_rows(s: Session, data: bytes, filename: str, email: str, apply: bool)
 
 
 def _read(data: bytes, filename: str) -> list[dict[str, Any]]:
-    header_map = {label.lower(): key for key, label in COLUMNS} | {key: key for key, _ in COLUMNS}
+    return read_table(data, filename, COLUMNS, ("code", "name"), "Item code and Name")
+
+
+def read_table(data: bytes, filename: str, columns: list[tuple[str, str]], required: tuple[str, ...], required_text: str) -> list[dict[str, Any]]:
+    """Rows of an Excel or CSV file whose first row names the columns (by label or key, any case)."""
+    header_map = {label.lower(): key for key, label in columns} | {key: key for key, _ in columns}
     if filename.lower().endswith((".xlsx", ".xlsm")):
         from openpyxl import load_workbook  # type: ignore[import-untyped]
         try:
@@ -351,8 +356,8 @@ def _read(data: bytes, filename: str) -> list[dict[str, Any]]:
     if not grid:
         return []
     head = [header_map.get(str(h or "").strip().lower()) for h in grid[0]]
-    if "code" not in head or "name" not in head:
-        raise ProcError("The first row should have the column names, including Item code and Name. Download the template to start.")
+    if any(k not in head for k in required):
+        raise ProcError(f"The first row should have the column names, including {required_text}. Download the template to start.")
     out = []
     for row in grid[1:]:
         rec = {k: (row[i] if i < len(row) else None) for i, k in enumerate(head) if k}

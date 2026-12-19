@@ -11,7 +11,7 @@ import {
   useItemMaster, useItems, useOverview, useProjectProcurement, useSite, useVendors,
 } from "../../lib/supply";
 import { LoadError, Loading } from "../Dashboard";
-import { ForWhat, GeneralOrderDialog, NewPurchase, forText } from "./General";
+import { ExtraLines, ForWhat, GLine, GeneralOrderDialog, NewPurchase, extraBody, forText } from "./General";
 
 const TABS = [
   { to: "/app/procurement", label: "Purchase orders" },
@@ -582,7 +582,8 @@ export function ProjectProcurementPage() {
                 <tbody>
                   {p.materials.map((m) => (
                     <tr key={m.id}>
-                      <td>{m.name}<span className="sub">{m.category_label}{m.source === "request" && <> · added by {m.request_id ? <Link to={`/app/procurement/requests/${m.request_id}`}>{m.request_number}</Link> : m.request_number}</>}</span></td>
+                      <td>{m.name}<span className="sub">{m.category_label}{m.source === "request" && <> · added by {m.request_id ? <Link to={`/app/procurement/requests/${m.request_id}`}>{m.request_number}</Link> : m.request_number}</>}
+                        {m.source === "order" && m.order_id && <> · added on <Link to={`/app/procurement/orders/${m.order_id}`}>{m.order_number}</Link>, unbudgeted</>}</span></td>
                       <td className="r num nowrap">{m.qty} {m.unit}</td>
                       <td className="r num">{Number(m.ordered) ? m.ordered : "–"}</td>
                       <td className="r num">{Number(m.received) ? m.received : "–"}</td>
@@ -728,12 +729,14 @@ function NewOrderDialog({ code, materials, onClose }: { code: string; materials:
   const navigate = useNavigate();
   const [vendorId, setVendorId] = useState("");
   const [lines, setLines] = useState<DraftLine[]>([]);
+  const [extras, setExtras] = useState<GLine[]>([]);
   const [error, setError] = useState<string | null>(null);
   const vendors = (v.data?.vendors ?? []).filter((x) => x.approved);
   const vendor = vendors.find((x) => x.id === vendorId);
-  const chosen = lines.filter((l) => l.on);
+  const chosen = [...lines.filter((l) => l.on), ...extras.filter((l) => l.name.trim()).map((l) => ({ qty: l.qty, rate: l.rate }))];
   const m = useMutation({
-    mutationFn: () => api<Order>(`/api/supply/projects/${code}/orders`, { method: "POST", body: JSON.stringify({ vendor_id: vendorId, lines: chosen }) }),
+    mutationFn: () => api<Order>(`/api/supply/projects/${code}/orders`, { method: "POST",
+      body: JSON.stringify({ vendor_id: vendorId, lines: [...lines.filter((l) => l.on), ...extraBody(extras)] }) }),
     onSuccess: (o) => { qc.invalidateQueries({ queryKey: ["supply"] }); navigate(`/app/procurement/orders/${o.id}`); },
     onError: (e) => setError(errorText(e)),
   });
@@ -748,6 +751,7 @@ function NewOrderDialog({ code, materials, onClose }: { code: string; materials:
           <span className="field-hint">Only approved vendors are listed. <Link to="/app/procurement/vendors">Vendors</Link></span>
         </label>
         <div style={{ marginTop: 16 }}><LineEditor materials={materials} vendor={vendor} lines={lines} setLines={setLines} /></div>
+        {vendor && <ExtraLines lines={extras} setLines={setExtras} />}
         {error && <div className="form-error" role="alert">{error}</div>}
         <div className="form-actions">
           <button className="btn btn-primary" type="submit" disabled={m.isPending || !vendor || chosen.length === 0}>Create draft</button>
@@ -763,10 +767,12 @@ function RequestDialog({ code, approver, onClose, onDone }: { code: string; appr
   const items = useItems();
   const qc = useQueryClient();
   const [lines, setLines] = useState([{ item_code: "", qty: "" }]);
+  const [typed, setTyped] = useState<{ name: string; unit: string; qty: string; rate: string }[]>([]);
   const [reason, setReason] = useState("");
   const [error, setError] = useState<string | null>(null);
   const m = useMutation({
-    mutationFn: () => api(`/api/supply/projects/${code}/requests`, { method: "POST", body: JSON.stringify({ reason, lines: lines.filter((l) => l.item_code) }) }),
+    mutationFn: () => api(`/api/supply/projects/${code}/requests`, { method: "POST",
+      body: JSON.stringify({ reason, lines: [...lines.filter((l) => l.item_code), ...typed.filter((t) => t.name.trim())] }) }),
     onSuccess: () => { qc.invalidateQueries({ queryKey: ["supply"] }); qc.invalidateQueries({ queryKey: ["approvals"] }); onDone(`Request sent to the ${approver}.`); },
     onError: (e) => setError(errorText(e)),
   });
@@ -785,6 +791,22 @@ function RequestDialog({ code, approver, onClose, onDone }: { code: string; appr
           </div>
         ))}
         <button type="button" className="link-btn" onClick={() => setLines([...lines, { item_code: "", qty: "" }])}>Add another item</button>
+        <div className="typed-lines">
+          {typed.length > 0 && <p className="field-hint">Not in the item master yet: type it, with an estimated rate as its budget.</p>}
+          {typed.map((t, i) => {
+            const put = (n: typeof t) => setTyped(typed.map((x, j) => (j === i ? n : x)));
+            return (
+              <div className="request-row" key={i}>
+                <input aria-label={`New item ${i + 1}: name`} placeholder="What it is" value={t.name} onChange={(e) => put({ ...t, name: e.target.value })} />
+                <input aria-label={`New item ${i + 1}: unit`} className="unit-in" placeholder="Unit" value={t.unit} onChange={(e) => put({ ...t, unit: e.target.value })} />
+                <input aria-label={`New item ${i + 1}: quantity`} className="num-in" inputMode="decimal" placeholder="Qty" value={t.qty} onChange={(e) => put({ ...t, qty: e.target.value })} />
+                <input aria-label={`New item ${i + 1}: estimated rate`} className="num-in" inputMode="decimal" placeholder="Est. rate" value={t.rate} onChange={(e) => put({ ...t, rate: e.target.value })} />
+                <button type="button" className="link-btn" onClick={() => setTyped(typed.filter((_, j) => j !== i))}>Remove</button>
+              </div>
+            );
+          })}
+          <button type="button" className="link-btn" onClick={() => setTyped([...typed, { name: "", unit: "nos", qty: "", rate: "" }])}>Add an item that is not in the item master</button>
+        </div>
         <label className="field"><span className="field-label">Why it is needed<span className="req" aria-label="required"> *</span></span>
           <textarea className="full" rows={3} value={reason} onChange={(e) => setReason(e.target.value)} placeholder="For example: strings on the east block run longer than the layout assumed." />
         </label>

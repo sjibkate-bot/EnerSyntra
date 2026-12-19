@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import uuid
 import re
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Any
@@ -447,6 +448,21 @@ def add_materials(s: Session, code: str, lines: list[dict[str, Any]], source: st
              "qty": Decimal(str(ln["qty"])), "r": Decimal(str(ln["budget_rate"])), "src": source, "rq": request_id, "by": by})
 
 
+def _add_extra_lines(s: Session, order: Any, by: str) -> None:
+    """Lines bought on an approved order that were not on the materials list join it, so the list shows everything bought."""
+    extra = [x for x in order.lines if x.get("extra")]
+    if not extra:
+        return
+    seq = int(s.execute(text("SELECT coalesce(max(seq), 0) FROM project_materials WHERE project_code = :c"), {"c": order.project_code}).scalar_one())
+    for ln in extra:
+        seq += 1
+        s.execute(text(
+            "INSERT INTO project_materials (id, tenant_id, project_code, seq, item_code, name, category, unit, qty, budget_rate, source, "
+            "order_id, created_by) VALUES (:id, current_setting('app.tenant_id')::uuid, :c, :q, :ic, :n, :cat, :u, :qty, 0, 'order', :o, :by)"),
+            {"id": ln["material_id"], "c": order.project_code, "q": seq, "ic": ln.get("item_code"), "n": ln["name"], "cat": ln["category"],
+             "u": ln["unit"], "qty": Decimal(str(ln["qty"])), "o": order.id, "by": by})
+
+
 def ensure_materials(s: Session, code: str, by: str) -> None:
     """The first time a project won on a quotation is opened here, its design's bill of materials becomes its list."""
     if s.execute(text("SELECT 1 FROM project_materials WHERE project_code = :c LIMIT 1"), {"c": code}).first():
@@ -483,7 +499,8 @@ def _used(s: Session, code: str, exclude_order: Any = None) -> dict[str, dict[st
 def materials(s: Session, code: str, exclude_order: Any = None) -> list[dict[str, Any]]:
     used = _used(s, code, exclude_order)
     rows = s.execute(text(
-        "SELECT m.*, r.number AS request_number FROM project_materials m LEFT JOIN material_requests r ON r.id = m.request_id "
+        "SELECT m.*, r.number AS request_number, po.number AS order_number FROM project_materials m "
+        "LEFT JOIN material_requests r ON r.id = m.request_id LEFT JOIN purchase_orders po ON po.id = m.order_id "
         "WHERE m.project_code = :c ORDER BY m.seq"), {"c": code}).all()
     received: dict[str, Decimal] = {}
     for g in s.execute(text("SELECT l->>'material_id' AS mid, (l->>'accepted')::numeric AS q FROM goods_receipts g, "
@@ -498,6 +515,7 @@ def materials(s: Session, code: str, exclude_order: Any = None) -> list[dict[str
                     "category_label": labels.get(r.category, r.category), "unit": r.unit, "qty": _qty(r.qty), "budget_rate": _money(r.budget_rate),
                     "budget": _money(r.qty * r.budget_rate), "source": r.source, "request_number": r.request_number,
                     "request_id": str(r.request_id) if r.request_id else None,
+                    "order_id": str(r.order_id) if r.order_id else None, "order_number": r.order_number,
                     "ordered": _qty(u["ordered"]), "in_progress": _qty(u["in_progress"]), "left": _qty(max(left, Decimal(0))),
                     "ordered_value": _money(u["ordered_value"]), "received": _qty(received.get(str(r.id), Decimal(0)))})
     return out
@@ -511,8 +529,18 @@ def _clean_request_lines(s: Session, raw: list[dict[str, Any]]) -> list[dict[str
     for i, x in enumerate(raw or [], 1):
         code = str(x.get("item_code") or "")
         it = items.get(code)
+        if not it and not code and str(x.get("name") or "").strip():
+            # An item not in the item master yet: typed, with an estimated rate as its budget.
+            name = " ".join(str(x["name"]).split())[:200]
+            unit = " ".join(str(x.get("unit") or "").split())[:20]
+            if not unit:
+                raise ProcError(f"Line {i} ({name}): enter the unit.")
+            qty = _num(x.get("qty"), f"Line {i} ({name}): quantity")
+            est = _num(x.get("rate") or 0, f"Line {i} ({name}): estimated rate", allow_zero=True)
+            out.append({"item_code": None, "name": name, "category": "general", "unit": unit, "qty": _qty(qty), "budget_rate": _money(est)})
+            continue
         if not it:
-            raise ProcError(f"Line {i}: choose an item from the list.")
+            raise ProcError(f"Line {i}: choose an item from the list, or type the name of one that is not in the item master.")
         qty = _num(x.get("qty"), f"Line {i} ({it.name}): quantity")
         out.append({"item_code": code, "name": it.name, "category": it.category, "unit": it.unit, "qty": _qty(qty),
                     "budget_rate": _money(Decimal(it.unit_cost))})
@@ -646,10 +674,30 @@ def _check_lines(s: Session, code: str, vendor_id: Any, raw: list[dict[str, Any]
     from .items import lookup
     master = lookup(s, [m["item_code"] for m in mats.values() if m["item_code"]])
     out, seen = [], set()
-    for i, x in enumerate(raw or [], 1):
+    extras = [x for x in raw or [] if x.get("extra")]
+    if extras:
+        from .general import _lines as typed
+        clean = typed(s, extras, "order", True, default_gst)
+        for i, (x, ln) in enumerate(zip(extras, clean), 1):
+            name = ln["name"]
+            why = " ".join(str(x.get("reason") or "").split())[:300]
+            if len(why) < 5:
+                raise ProcError(f"{name}: it is not on the materials list, so say why it is needed.")
+            if ln.get("item_code"):
+                if ln["category"] not in supplies:
+                    raise ProcError(f"{v.name} is not approved to supply {ln['category'].lower()} ({name}).")
+                allowed = supplies[ln["category"]]
+                if allowed and not any(a.lower() == (ln.get("make") or "").lower() for a in allowed):
+                    raise ProcError(f"{name}: {v.name} is approved for {', '.join(allowed)}. Choose one as the make.")
+            mid = str(x.get("material_id") or "")
+            if mid in mats or mid in seen or not _is_uuid(mid):
+                mid = str(uuid.uuid4())
+            seen.add(mid)
+            out.append({**ln, "material_id": mid, "budget_rate": "0.00", "extra": True, "reason": why})
+    for i, x in enumerate([x for x in raw or [] if not x.get("extra")], 1):
         m = mats.get(str(x.get("material_id") or ""))
         if not m:
-            raise ProcError(f"Line {i}: choose a line from the project's materials list. Anything else needs a request first.")
+            raise ProcError(f"Line {i}: choose a line from the project's materials list, or add it as a line not on the list.")
         if m["id"] in seen:
             raise ProcError(f"{m['name']} is on this order twice. Use one line.")
         seen.add(m["id"])
@@ -681,6 +729,14 @@ def _check_lines(s: Session, code: str, vendor_id: Any, raw: list[dict[str, Any]
     if not out:
         raise ProcError("Add at least one line to the order.")
     return v, out
+
+
+def _is_uuid(x: str) -> bool:
+    try:
+        uuid.UUID(x)
+        return True
+    except ValueError:
+        return False
 
 
 def line_rate(x: dict[str, Any], default: Decimal) -> Decimal:
@@ -925,6 +981,7 @@ def decide_order(s: Session, oid: Any, email: str, approve_it: bool, note: str) 
                 s.execute(text("UPDATE projects SET committed_cost = committed_cost + :t, "
                                "estimate_to_complete = greatest(estimate_to_complete - :t, 0) WHERE code = :c"),
                           {"t": r.taxable, "c": r.project_code})
+                _add_extra_lines(s, r, email)
     else:
         s.execute(text("UPDATE approval_steps SET status = 'returned', acted_by = :e, acted_as = :a, note = :n, acted_at = now() WHERE id = :i"),
                   {"i": step.id, "e": email, "a": as_, "n": note})
@@ -975,8 +1032,12 @@ def close_order(s: Session, oid: Any, email: str, reason: str) -> dict[str, Any]
 def _budget_check(s: Session, r: Any) -> dict[str, Any]:
     """What approvers need to see: rates above budget, and whether the project would go over its budget."""
     over_lines = []
+    unbudgeted = []
     for x in r.lines:
         diff = (Decimal(x["rate"]) - Decimal(x["budget_rate"])) * Decimal(x["qty"])
+        if x.get("extra"):
+            unbudgeted.append({"name": x["name"], "value": _money(Decimal(x["rate"]) * Decimal(x["qty"])), "reason": x.get("reason", "")})
+            continue
         if diff > 0:
             over_lines.append({"name": x["name"], "rate": x["rate"], "budget_rate": x["budget_rate"], "over_by": _money(diff)})
     budget_lines = sum((Decimal(x["qty"]) * Decimal(x["budget_rate"]) for x in r.lines), Decimal(0))
@@ -992,7 +1053,7 @@ def _budget_check(s: Session, r: Any) -> dict[str, Any]:
     after = p.actual_cost + p.committed_cost + waiting + counted
     goods = r.goods_value if r.goods_value is not None else goods_value(r.lines)
     return {"budget_for_lines": _money(budget_lines), "order_value": _money(goods), "charges": _money(r.charges_total),
-            "difference": _money(goods - budget_lines), "over_lines": over_lines,
+            "difference": _money(goods - budget_lines), "over_lines": over_lines, "unbudgeted": unbudgeted,
             "project_budget": _money(p.budget_cost), "project_after": _money(after),
             "project_over_by": _money(max(after - p.budget_cost, Decimal(0)))}
 

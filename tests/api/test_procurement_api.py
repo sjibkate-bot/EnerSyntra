@@ -674,3 +674,46 @@ def test_purchases_not_for_a_project(client):
 def _today():
     import datetime as dt
     return dt.date.today().isoformat()
+
+
+def test_lines_not_on_the_materials_list(client):
+    rohan, meera, amit, suresh = (login(client, e) for e in
+                                  ("purchase@iniksa.com", "projects@iniksa.com", "finance@iniksa.com", "owner@iniksa.com"))
+    # A request can name something not in the item master yet.
+    body = {"reason": "Bird spikes for the array edge, asked for by the customer.",
+            "lines": [{"name": "Bird spike strip, stainless", "unit": "m", "qty": 40, "rate": 120}]}
+    assert "enter the unit" in client.post(f"{P}/projects/PRJ-002/requests", headers=rohan,
+                                           json={**body, "lines": [{"name": "Bird spike", "qty": 1}]}).text
+    r = client.post(f"{P}/projects/PRJ-002/requests", headers=rohan, json=body)
+    assert r.status_code == 201
+    req = next(x for x in r.json()["requests"] if x["status"] == "pending")
+    assert req["value"] == "4800.00"
+    m = client.post(f"{P}/requests/{req['id']}/decision", headers=meera, json={"approve": True}).json()["materials"]
+    spike = next(x for x in m if x["name"] == "Bird spike strip, stainless")
+    assert spike["item_code"] is None and spike["category"] == "general" and spike["left"] == "40"
+
+    # An order can carry a line that is not on the list, with a reason; approvers see it as unbudgeted.
+    deccan = _vendor(client, rohan, "Deccan Power Electronics")
+    inv = _material(client, rohan, "PRJ-002", "INV-60")
+    extra = {"extra": True, "name": "Inverter wall bracket, galvanised", "unit": "nos", "qty": 2, "rate": "1500", "gst_rate": "18"}
+    post = lambda lines: client.post(f"{P}/projects/PRJ-002/orders", headers=rohan,
+                                     json={"vendor_id": deccan["id"], "lines": lines, "charges": []})
+    assert "say why" in post([extra]).text
+    assert "only" in post([{"material_id": inv["id"], "qty": 99, "rate": "1", "make": "Volta Grid"}]).text
+    r = post([{**extra, "reason": "Site wall needs brackets the design missed."}])
+    assert r.status_code == 201, r.text
+    o = r.json()
+    assert o["taxable"] == "3000.00"
+    assert o["budget"]["unbudgeted"][0]["value"] == "3000.00" and not o["budget"]["over_lines"]
+    line = next(x for x in o["lines"] if x.get("extra"))
+    # Saving the draft again keeps the same line.
+    again = client.put(f"{P}/orders/{o['id']}", headers=rohan, json={"lines": o["lines"]}).json()
+    assert next(x for x in again["lines"] if x.get("extra"))["material_id"] == line["material_id"]
+    client.post(f"{P}/orders/{o['id']}/submit", headers=rohan)
+    names = lambda: [x["name"] for x in client.get(f"{P}/projects/PRJ-002", headers=rohan).json()["materials"]]
+    assert "Inverter wall bracket, galvanised" not in names()
+    for h in (meera, amit, suresh):
+        client.post(f"{P}/orders/{o['id']}/decision", headers=h, json={"approve": True})
+    mats = client.get(f"{P}/projects/PRJ-002", headers=rohan).json()["materials"]
+    joined = next(x for x in mats if x["id"] == line["material_id"])
+    assert joined["source"] == "order" and joined["ordered"] == "2" and joined["left"] == "0" and joined["budget"] == "0.00"

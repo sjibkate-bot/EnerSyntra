@@ -112,7 +112,7 @@ def item_rules(s: Session, order_lines: list[dict[str, Any]]) -> dict[str, dict[
         it = found.get(x.get("item_code") or "")
         tracked = it.serial_tracked if it is not None else x["category"] in SERIAL_REQUIRED
         out[x["material_id"]] = {"serials_required": tracked, "serials_allowed": tracked or x["category"] in SERIAL_ALLOWED,
-                                 "item_type": it.item_type if it is not None else ("service" if x["category"] == "service" else "stock")}
+                                 "item_type": it.item_type if it is not None else ("service" if x["category"] == "service" else "consumable" if x["category"] == "general" else "stock")}
     return out
 
 
