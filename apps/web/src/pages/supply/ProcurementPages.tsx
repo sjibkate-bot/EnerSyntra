@@ -7,7 +7,7 @@ import { ApiError, api } from "../../lib/api";
 import { allows, useMe } from "../../lib/access";
 import { ago, date, inr, inr2, inrCompact, stageLabel } from "../../lib/format";
 import {
-  CATEGORY_LABEL, Category, Material, MaterialRequest, Money, Order, OrderRow, REQUEST_PILL, STATUS_PILL, Supply, Vendor,
+  CATEGORY_LABEL, CHARGE_BASES, CHARGE_KINDS, Category, Charge, ChargeBasis, Material, MaterialRequest, Money, Order, OrderRow, REQUEST_PILL, STATUS_PILL, Supply, Vendor,
   useItemMaster, useItems, useOverview, useProjectProcurement, useSite, useVendors,
 } from "../../lib/supply";
 import { LoadError, Loading } from "../Dashboard";
@@ -310,7 +310,7 @@ export function ProcurementVendors() {
                 <tr key={v.id}>
                   <td><Link to={`/app/procurement/vendors/${v.id}`}><strong>{v.name}</strong></Link><span className="sub">{[v.contact_name, v.phone, v.city].filter(Boolean).join(" · ")}{v.msme_label ? ` · MSME ${v.msme_label.toLowerCase()}` : ""}</span></td>
                   <td>{v.supplies.length === 0 ? <span className="muted">Not set</span> : v.supplies.map((x) => (
-                    <div key={x.category}>{CATEGORY_LABEL[x.category]}: <span className="muted">{x.makes.length ? x.makes.join(", ") : "any make"}</span></div>
+                    <div key={x.category}>{x.label ?? CATEGORY_LABEL[x.category] ?? x.category}: <span className="muted">{x.makes.length ? x.makes.join(", ") : "any make"}{x.lead_days ? ` · ${x.lead_days} days` : ""}</span></div>
                   ))}</td>
                   <td>{v.approved ? <span className="pill pill-good" title={`By ${v.approved_by}`}>Approved</span>
                     : v.missing.length ? <><span className="pill pill-warning">Onboarding</span><span className="sub">{v.missing.length} to add</span></>
@@ -343,20 +343,24 @@ export function VendorDialog({ vendor, approver, onClose, onDone }: { vendor: Ve
     bank_account_name: vendor?.bank.account_name ?? "", bank_name: vendor?.bank.bank_name ?? "", bank_account_number: vendor?.bank.account_number ?? "",
     bank_ifsc: vendor?.bank.ifsc ?? "", bank_branch: vendor?.bank.branch ?? "",
   });
-  const [supplies, setSupplies] = useState<{ category: Category; makes: string }[]>(
-    (vendor?.supplies ?? []).map((x: Supply) => ({ category: x.category, makes: x.makes.join(", ") })));
+  const [supplies, setSupplies] = useState<{ category: Category; makes: string; lead_days: string }[]>(
+    (vendor?.supplies ?? []).map((x: Supply) => ({ category: x.category, makes: x.makes.join(", "), lead_days: String(x.lead_days ?? "") })));
+  const [charges, setCharges] = useState<Charge[]>((vendor?.charge_terms ?? []).map((c) => ({ kind: c.kind, label: c.label, basis: c.basis, value: c.value })));
   const [error, setError] = useState<string | null>(null);
   const m = useMutation({
     mutationFn: () => api<Vendor>(vendor ? `/api/supply/vendors/${vendor.id}` : "/api/supply/vendors", {
       method: vendor ? "PUT" : "POST",
       body: JSON.stringify({ ...f, payment_days: Number(f.payment_days), msme_category: f.msme_category || null,
         udyam_number: f.msme_category ? f.udyam_number : null,
-        supplies: supplies.map((x) => ({ category: x.category, makes: x.makes.split(",").map((s) => s.trim()).filter(Boolean) })) }),
+        charge_terms: charges,
+        supplies: supplies.map((x) => ({ category: x.category, makes: x.makes.split(",").map((s) => s.trim()).filter(Boolean), lead_days: Number(x.lead_days || 0) })) }),
     }),
     onSuccess: (v) => { qc.invalidateQueries({ queryKey: ["supply"] }); qc.invalidateQueries({ queryKey: ["fin"] }); onDone(v); },
     onError: (e) => setError(errorText(e)),
   });
-  const free = (Object.keys(CATEGORY_LABEL) as Category[]).filter((c) => !supplies.some((x) => x.category === c));
+  const master = useItemMaster(false);
+  const cats: Record<string, string> = Object.fromEntries((master.data?.categories ?? []).map((c) => [c.key, c.label]));
+  const free = Object.keys(cats).filter((c) => !supplies.some((x) => x.category === c));
   const set = (k: keyof typeof f) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>) => setF({ ...f, [k]: e.target.value });
   const protectedMsme = (f.msme_category === "micro" || f.msme_category === "small") && !f.msme_trader;
   const Field = ({ k, label, req, hint, ...rest }: { k: keyof typeof f; label: string; req?: boolean; hint?: string } & React.InputHTMLAttributes<HTMLInputElement>) => (
@@ -408,22 +412,27 @@ export function VendorDialog({ vendor, approver, onClose, onDone }: { vendor: Ve
         {vendor?.approved && <p className="field-hint">Changing the GSTIN, PAN, bank account or what they supply needs the {approver} to approve this vendor again.</p>}
         <fieldset className="supplies">
           <legend className="field-label">What they supply, and approved makes<span className="req" aria-label="required"> *</span></legend>
-          <p className="field-hint">Separate makes with commas. Leave makes empty to accept any make.</p>
+          <p className="field-hint">Separate makes with commas. Leave makes empty to accept any make. Lead time sets the promised date on new orders.</p>
           {supplies.map((x, i) => (
-            <div className="supply-row" key={x.category}>
-              <span>{CATEGORY_LABEL[x.category]}</span>
-              <input aria-label={`Approved makes for ${CATEGORY_LABEL[x.category]}`} placeholder="Any make" value={x.makes}
+            <div className="supply-row supply-row-lead" key={x.category}>
+              <span>{cats[x.category] ?? x.category}</span>
+              <input aria-label={`Approved makes for ${cats[x.category] ?? x.category}`} placeholder="Any make" value={x.makes}
                      onChange={(e) => setSupplies(supplies.map((y, j) => (j === i ? { ...y, makes: e.target.value } : y)))} />
+              <input className="num-in" aria-label={`Lead time in days for ${cats[x.category] ?? x.category}`} placeholder="Days" inputMode="numeric" value={x.lead_days}
+                     onChange={(e) => setSupplies(supplies.map((y, j) => (j === i ? { ...y, lead_days: e.target.value } : y)))} />
               <button type="button" className="link-btn" onClick={() => setSupplies(supplies.filter((_, j) => j !== i))}>Remove</button>
             </div>
           ))}
           {free.length > 0 && (
-            <select aria-label="Add what they supply" value="" onChange={(e) => e.target.value && setSupplies([...supplies, { category: e.target.value as Category, makes: "" }])}>
+            <select aria-label="Add what they supply" value="" onChange={(e) => e.target.value && setSupplies([...supplies, { category: e.target.value as Category, makes: "", lead_days: "" }])}>
               <option value="">Add what they supply…</option>
-              {free.map((c) => <option key={c} value={c}>{CATEGORY_LABEL[c]}</option>)}
+              {free.map((c) => <option key={c} value={c}>{cats[c] ?? c}</option>)}
             </select>
           )}
         </fieldset>
+        <h3 className="vd-section">Usual charges</h3>
+        <p className="field-hint">The default on new orders to this vendor; an order can change them.</p>
+        <ChargesEditor charges={charges} setCharges={setCharges} />
         {!vendor && <p className="field-hint">Next you attach the GST certificate, PAN card, cancelled cheque and Udyam certificate on the vendor's page.</p>}
         {error && <div className="form-error" role="alert">{error}</div>}
         <div className="form-actions">
@@ -524,6 +533,35 @@ export function ProjectProcurementPage() {
   );
 }
 
+export function ChargesEditor({ charges, setCharges, goods }: { charges: Charge[]; setCharges: (c: Charge[]) => void; goods?: number }) {
+  const put = (i: number, c: Partial<Charge>) => setCharges(charges.map((x, j) => (j === i ? { ...x, ...c } : x)));
+  const amount = (c: Charge) => c.basis === "amount" ? Number(c.value || 0) : c.basis === "percent" && goods !== undefined ? goods * Number(c.value || 0) / 100 : 0;
+  return (
+    <div className="charges">
+      {charges.length === 0 && <p className="muted">No charges: freight, packing and the rest are taken as part of the rates.</p>}
+      {charges.map((c, i) => (
+        <div className="charge-row" key={i}>
+          <select aria-label="Charge" value={c.kind} onChange={(e) => put(i, { kind: e.target.value, label: e.target.value === "other" ? "" : CHARGE_KINDS[e.target.value] })}>
+            {Object.entries(CHARGE_KINDS).map(([k, l]) => <option key={k} value={k}>{l}</option>)}
+          </select>
+          {c.kind === "other" && <input aria-label="Name of the charge" placeholder="For example crane hire" value={c.label} onChange={(e) => put(i, { label: e.target.value })} />}
+          <select aria-label={`How ${c.label || "the charge"} applies`} value={c.basis} onChange={(e) => put(i, { basis: e.target.value as ChargeBasis })}>
+            {Object.entries(CHARGE_BASES).map(([k, l]) => <option key={k} value={k}>{l}</option>)}
+          </select>
+          {(c.basis === "amount" || c.basis === "percent") && (
+            <input className="num-in" aria-label={`${c.label || "Charge"} ${c.basis === "amount" ? "amount" : "percentage"}`} inputMode="decimal"
+                   placeholder={c.basis === "amount" ? "₹" : "%"} value={c.value} onChange={(e) => put(i, { value: e.target.value })} />
+          )}
+          {goods !== undefined && (c.basis === "amount" || c.basis === "percent") && <span className="muted num">{inr(amount(c))}</span>}
+          <button type="button" className="link-btn" onClick={() => setCharges(charges.filter((_, j) => j !== i))}>Remove</button>
+        </div>
+      ))}
+      <button type="button" className="link-btn" onClick={() => setCharges([...charges, { kind: "freight", label: "Freight", basis: "amount", value: "" }])}>Add a charge</button>
+      <p className="field-hint">Billed by the supplier, charges take the GST rate of the main goods and are spread across the lines as landed cost. "Paid by us" means a transporter bills us separately.</p>
+    </div>
+  );
+}
+
 function AtSite({ code }: { code: string }) {
   const q = useSite(code);
   if (!q.data || q.data.at_site.length === 0) return null;
@@ -617,7 +655,7 @@ function NewOrderDialog({ code, materials, onClose }: { code: string; materials:
         <label className="field"><span className="field-label">Vendor</span>
           <select value={vendorId} onChange={(e) => { setVendorId(e.target.value); setLines([]); }}>
             <option value="">Choose an approved vendor…</option>
-            {vendors.map((x) => <option key={x.id} value={x.id}>{x.name} ({x.supplies.map((s) => CATEGORY_LABEL[s.category]).join(", ")})</option>)}
+            {vendors.map((x) => <option key={x.id} value={x.id}>{x.name} ({x.supplies.map((s) => s.label ?? CATEGORY_LABEL[s.category] ?? s.category).join(", ")})</option>)}
           </select>
           <span className="field-hint">Only approved vendors are listed. <Link to="/app/procurement/vendors">Vendors</Link></span>
         </label>

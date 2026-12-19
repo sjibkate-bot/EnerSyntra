@@ -5,9 +5,9 @@ import { Dialog } from "../../components/Dialog";
 import { api } from "../../lib/api";
 import { allows, useMe } from "../../lib/access";
 import { ago, date, inr, inr2 } from "../../lib/format";
-import { CATEGORY_LABEL, Order, useOrder } from "../../lib/supply";
+import { CATEGORY_LABEL, Charge, Order, useOrder } from "../../lib/supply";
 import { LoadError, Loading } from "../Dashboard";
-import { DraftLine, LineEditor, Notice, OrderStatusPill, errorText } from "./ProcurementPages";
+import { ChargesEditor, DraftLine, LineEditor, Notice, OrderStatusPill, errorText } from "./ProcurementPages";
 import { ReceivingPanel } from "./Receiving";
 
 export default function OrderDetail() {
@@ -47,9 +47,10 @@ export default function OrderDetail() {
           <div className="panel-body">
             <dl className="po-total">
               <dt>Budget for these lines</dt><dd>{inr2(b.budget_for_lines)}</dd>
-              <dt>This order, before GST</dt><dd>{inr2(b.order_value)}</dd>
+              <dt>Goods on this order</dt><dd>{inr2(b.order_value)}</dd>
               <dt>Difference</dt><dd className={Number(b.difference) > 0 ? "bad-text" : "good-text"}>{Number(b.difference) > 0 ? "+" : Number(b.difference) < 0 ? "−" : ""}{inr2(Math.abs(Number(b.difference)))}</dd>
             </dl>
+            {Number(b.charges) > 0 && <p className="fine">Plus {inr2(b.charges)} of freight and other charges, which are not in the materials budget.</p>}
             {b.over_lines.length > 0 && (
               <ul className="change-list">{b.over_lines.map((l) => <li key={l.name}><span className="bad-text">{l.name}</span>: {inr(l.rate)} against a budget rate of {inr(l.budget_rate)}, {inr(l.over_by)} over</li>)}</ul>
             )}
@@ -106,7 +107,7 @@ function OrderLines({ o }: { o: Order }) {
           <tbody>
             {o.lines.map((l) => (
               <tr key={l.material_id}>
-                <td>{l.name}<span className="sub">{l.category_label}{l.hsn ? ` · HSN ${l.hsn}` : ""}</span></td>
+                <td>{l.name}<span className="sub">{l.category_label}{l.hsn ? ` · HSN ${l.hsn}` : ""}{l.promised_on ? ` · promised by ${date(l.promised_on)}` : ""}</span></td>
                 <td>{l.make || <span className="muted">Any</span>}</td>
                 <td className="r num nowrap">{l.qty} {l.unit}</td>
                 <td className={`r num${Number(l.rate) > Number(l.budget_rate) ? " bad-text" : ""}`}>{inr2(l.rate)}<span className="sub">budget {inr(l.budget_rate)}</span></td>
@@ -117,6 +118,9 @@ function OrderLines({ o }: { o: Order }) {
           </tbody>
         </table>
         <dl className="po-total">
+          {o.charges.length > 0 && <><dt>Goods</dt><dd>{inr2(o.goods_value)}</dd></>}
+          {o.charges.map((c) => <Fragment key={c.label}><dt>{c.label}{c.basis === "percent" ? ` (${c.value}%)` : ""}</dt>
+            <dd>{c.basis === "amount" || c.basis === "percent" ? inr2(c.amount ?? "0") : <span className="muted">{c.basis_label}</span>}</dd></Fragment>)}
           <dt>Before GST</dt><dd>{inr2(o.taxable)}</dd>
           {o.gst_summary.map((g) => <Fragment key={g.rate}><dt>GST at {g.rate}% on {inr2(g.taxable)}</dt><dd>{inr2(g.gst)}</dd></Fragment>)}
           <dt className="grand">Total</dt><dd className="grand">{inr2(o.total)}</dd>
@@ -133,6 +137,10 @@ function DraftEditor({ o, onSaved }: { o: Order; onSaved: (m: string) => void })
   const vendors = o.vendors ?? [];
   const [vendorId, setVendorId] = useState(o.vendor.id);
   const [lines, setLines] = useState<DraftLine[]>([]);
+  const [charges, setCharges] = useState<Charge[]>(o.charges.map((c) => ({ kind: c.kind, label: c.label, basis: c.basis, value: c.value })));
+  const [promised, setPromised] = useState<Record<string, string>>(Object.fromEntries(o.lines.map((l) => [l.material_id, l.promised_on ?? ""])));
+  // Only dates someone set count as agreed; untouched lines keep following the lead time.
+  const [touched, setTouched] = useState<Set<string>>(new Set(o.lines.filter((l) => l.lead_from === "agreed").map((l) => l.material_id)));
   const [f, setF] = useState({ delivery_date: o.delivery_date ?? "", deliver_to: o.deliver_to, gst_rate: o.gst_rate, terms: o.terms, note: o.note,
     payment_terms: o.payment_terms, payment_days: String(o.payment_days ?? o.vendor.payment_days) });
   const [error, setError] = useState<string | null>(null);
@@ -143,13 +151,19 @@ function DraftEditor({ o, onSaved }: { o: Order; onSaved: (m: string) => void })
   // Lines on this draft count as available to it again while editing.
   const materials = o.materials ?? [];
   const chosen = lines.filter((l) => l.on);
-  const body = () => JSON.stringify({ vendor_id: vendorId, lines: chosen, ...f, delivery_date: f.delivery_date || null,
+  const body = () => JSON.stringify({ vendor_id: vendorId, ...f, delivery_date: f.delivery_date || null, charges,
+    lines: chosen.map((l) => ({ ...l, promised_on: touched.has(l.material_id) ? promised[l.material_id] || null : null })),
     payment_days: f.payment_days === "" ? null : Number(f.payment_days) });
   // Choosing another vendor brings that vendor's payment terms, which can then be changed for this order.
   const pickVendor = (id: string) => {
     setVendorId(id);
     const nv = vendors.find((v) => v.id === id);
-    if (nv) setF((x) => ({ ...x, payment_terms: nv.payment_terms, payment_days: String(nv.payment_days) }));
+    if (nv) {
+      setF((x) => ({ ...x, payment_terms: nv.payment_terms, payment_days: String(nv.payment_days) }));
+      setCharges(nv.charge_terms.map((c) => ({ kind: c.kind, label: c.label, basis: c.basis, value: c.value })));
+      setPromised({});
+      setTouched(new Set());
+    }
   };
   const save = useMutation({
     mutationFn: () => api<Order>(`/api/supply/orders/${o.id}`, { method: "PUT", body: body() }),
@@ -179,7 +193,7 @@ function DraftEditor({ o, onSaved }: { o: Order; onSaved: (m: string) => void })
         <div className="form-grid">
           <label className="field"><span className="field-label">Vendor</span>
             <select value={vendorId} onChange={(e) => pickVendor(e.target.value)}>
-              {vendors.map((v) => <option key={v.id} value={v.id}>{v.name} ({v.supplies.map((s) => CATEGORY_LABEL[s.category]).join(", ")})</option>)}
+              {vendors.map((v) => <option key={v.id} value={v.id}>{v.name} ({v.supplies.map((s) => s.label ?? CATEGORY_LABEL[s.category] ?? s.category).join(", ")})</option>)}
             </select>
           </label>
           <label className="field"><span className="field-label">Deliver by</span>
@@ -191,7 +205,24 @@ function DraftEditor({ o, onSaved }: { o: Order; onSaved: (m: string) => void })
           <div className="field"><span className="field-label">GST</span><span className="field-hint">Each line at its item's rate, from the item master.</span></div>
         </div>
         <div style={{ marginTop: 18 }}><LineEditor materials={materials} vendor={vendor} lines={lines} setLines={setLines} /></div>
-        <p className="muted">{chosen.length} {chosen.length === 1 ? "line" : "lines"} · {inr2(taxable)} before GST · GST at each item's rate when saved</p>
+        <p className="muted">{chosen.length} {chosen.length === 1 ? "line" : "lines"} · goods {inr2(taxable)} before GST · GST at each item's rate when saved</p>
+        {chosen.length > 0 && (
+          <div className="promised">
+            <h3 className="vd-section">Promised delivery</h3>
+            <p className="field-hint">Suggested from the vendor's lead time, or the item's. Change it to what the vendor has committed.</p>
+            {chosen.map((l) => {
+              const m = materials.find((x) => x.id === l.material_id);
+              const line = o.lines.find((x) => x.material_id === l.material_id);
+              return (
+                <label key={l.material_id} className="promised-row"><span>{m?.name ?? line?.name}</span>
+                  <input type="date" min={new Date().toISOString().slice(0, 10)} value={promised[l.material_id] ?? ""} onChange={(e) => { setPromised({ ...promised, [l.material_id]: e.target.value }); setTouched(new Set([...touched, l.material_id])); }} />
+                  <span className="muted">{line?.lead_from === "vendor" ? "from the vendor's lead time" : line?.lead_from === "item" ? "from the item's lead time" : line?.lead_from === "agreed" ? "agreed" : ""}</span></label>
+              );
+            })}
+          </div>
+        )}
+        <h3 className="vd-section">Charges</h3>
+        <ChargesEditor charges={charges} setCharges={setCharges} goods={taxable} />
         <div className="form-grid">
           <label className="field"><span className="field-label">Payment days</span>
             <input inputMode="numeric" value={f.payment_days} onChange={(e) => setF({ ...f, payment_days: e.target.value })} />

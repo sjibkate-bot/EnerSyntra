@@ -362,7 +362,7 @@ table.data td .note { font-style: italic; }
 .field textarea { height: auto; padding: 8px 10px; resize: vertical; }
 .field input:focus, .field select:focus, .field textarea:focus { border-color: var(--canopy); outline: 2px solid var(--canopy-wash); outline-offset: 0; }
 .form-note { font-size: var(--t-xs); color: var(--slate); margin-top: 10px; }
-.form-actions { display: flex; gap: 10px; margin-top: 18px; }
+.form-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 18px; }
 .segmented { display: flex; border: 1px solid var(--line-strong); border-radius: var(--radius-s); overflow: hidden; height: 40px; }
 .segmented label { position: relative; flex: 1; display: flex; align-items: center; justify-content: center; font-size: var(--t-s); cursor: pointer; color: var(--slate); }
 .segmented label + label { border-left: 1px solid var(--line-strong); }
@@ -1496,3 +1496,17 @@ form > .vd-section:first-child { margin-top: 0; padding-top: 0; border-top: 0; }
 @media (max-width: 600px) { .filter-end { margin-left: 0; } .filter-row input[type=search] { min-width: 0; width: 100%; } }
 .filter-row .segmented { height: auto; min-height: 36px; }
 .filter-row .segmented label { white-space: nowrap; padding: 6px 14px; }
+.charges { display: grid; gap: 8px; }
+.charge-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; }
+.charge-row select, .charge-row input { height: 36px; border: 1px solid var(--line-strong); border-radius: var(--radius-s); padding: 0 8px; background: var(--field); color: var(--ink); font: inherit; }
+.supply-row-lead { grid-template-columns: 170px minmax(0, 1fr) 90px auto; }
+.promised-row { display: grid; grid-template-columns: minmax(0, 1fr) 170px minmax(0, 200px); gap: 10px; align-items: center; padding: 6px 0; }
+.promised-row input { height: 36px; border: 1px solid var(--line-strong); border-radius: var(--radius-s); padding: 0 8px; background: var(--field); color: var(--ink); font: inherit; }
+@media (max-width: 600px) {
+  .supply-row-lead { grid-template-columns: minmax(0, 1fr) 90px auto; }
+  .supply-row-lead input:not(.num-in) { grid-column: 1 / -1; grid-row: 2; }
+  .promised-row { grid-template-columns: minmax(0, 1fr) 150px; }
+  .promised-row > .muted { grid-column: 1 / -1; }
+}
+.charges > .link-btn { justify-self: start; }
+.charges + .form-grid, .charges ~ .form-grid { margin-top: 16px; }

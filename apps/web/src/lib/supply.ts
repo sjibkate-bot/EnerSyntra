@@ -3,7 +3,11 @@ import { useQuery } from "@tanstack/react-query";
 import { api } from "./api";
 
 export type Category = string;
-export type Supply = { category: Category; makes: string[]; label?: string };
+export type Supply = { category: Category; makes: string[]; label?: string; lead_days?: number };
+export type ChargeBasis = "amount" | "percent" | "included" | "paid_by_us";
+export type Charge = { kind: string; label: string; basis: ChargeBasis; value: string; amount?: string; kind_label?: string; basis_label?: string };
+export const CHARGE_KINDS: Record<string, string> = { freight: "Freight", packing: "Packing and forwarding", insurance: "Transit insurance", loading: "Loading and unloading", other: "Other charges" };
+export const CHARGE_BASES: Record<ChargeBasis, string> = { amount: "Amount", percent: "% of goods value", included: "Included in rates", paid_by_us: "Paid by us separately" };
 export type MsmeCategory = "micro" | "small" | "medium";
 export type DocFile = { id: string; filename: string; uploaded_at: string };
 export type VendorDoc = { category: string; label: string; required: boolean; files: DocFile[] };
@@ -13,7 +17,7 @@ export type Vendor = {
   pan: string | null; msme_category: MsmeCategory | null; msme_label: string | null; udyam_number: string | null; msme_trader: boolean;
   msme_protected: boolean;
   bank: { account_name: string; bank_name: string; account_number: string; ifsc: string; branch: string; masked: boolean };
-  documents: VendorDoc[]; missing: string[];
+  documents: VendorDoc[]; missing: string[]; charge_terms: Charge[];
   approved: boolean; approved_by: string | null; approved_as: string | null; approved_at: string | null;
   orders: number; ordered: string; approval_reset?: boolean; reset_because?: string[];
 };
@@ -43,6 +47,7 @@ export type MaterialRequest = {
 export type OrderLine = {
   material_id: string; item_code: string | null; name: string; category: Category; category_label: string; unit: string;
   make: string; qty: string; rate: string; budget_rate: string; amount: string; hsn: string; gst_rate: string;
+  promised_on?: string | null; lead_from?: "vendor" | "item" | "agreed" | null;
 };
 export type Step = {
   seq: number; duty: string; label: string; status: "pending" | "approved" | "returned" | "cancelled"; holder: string | null;
@@ -53,10 +58,11 @@ export type Order = {
   city: string; site_state: string | null; vendor: Vendor; lines: OrderLine[]; gst_rate: string; taxable: string; gst: string;
   total: string; delivery_date: string | null; deliver_to: "site" | "store"; terms: string; note: string; return_note: string | null;
   payment_terms: string; payment_days: number | null; gst_summary: { rate: string; taxable: string; gst: string }[];
+  charges: Charge[]; goods_value: string; charges_total: string;
   created_by: string; created_email: string; created_at: string; submitted_by: string | null; submitted_at: string | null;
   approved_at: string | null;
   budget: {
-    budget_for_lines: string; order_value: string; difference: string;
+    budget_for_lines: string; order_value: string; charges: string; difference: string;
     over_lines: { name: string; rate: string; budget_rate: string; over_by: string }[];
     project_budget: string; project_after: string; project_over_by: string;
   };
@@ -98,7 +104,7 @@ export const useItems = () => useQuery({ queryKey: ["supply", "items"], queryFn:
 // ---- goods received, stock and issues, three-way match ----
 export type ReceiptLine = {
   material_id: string; item_code: string | null; name: string; category: Category; category_label: string; unit: string; rate: string;
-  received: string; accepted: string; rejected: string; reject_reason: string; serials: string[];
+  landed_rate?: string; received: string; accepted: string; rejected: string; reject_reason: string; serials: string[];
 };
 export type Receipt = {
   id: string; number: string; order_id: string; order_number: string | null; project: string; vendor: string | null;
@@ -110,7 +116,7 @@ export type BillMatch = {
   id: string; order_id: string; order_number: string | null; project: string | null; vendor: string | null; reference: string;
   bill_date: string; lines: MatchLine[]; gst_rate: string; taxable: string; gst: string; total: string; problems: string[];
   status: "matched" | "held" | "released" | "cancelled"; status_label: string; bill_number: string | null; created_by: string;
-  order_value: string | null; price_difference: string | null;
+  order_value: string | null; price_difference: string | null; charges: { kind: string; label: string; amount: string }[];
   created_email: string; created_at: string; decided_by: string | null; decided_as: string | null; decision_note: string | null;
   can_release: boolean;
 };

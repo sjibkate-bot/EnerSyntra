@@ -53,13 +53,16 @@ export default function PurchaseOrderPrint() {
           <tbody>
             {o.lines.map((l, i) => (
               <tr key={l.material_id}>
-                <td>{i + 1}</td><td>{l.name}{l.item_code && <span className="pp-line-text pp-small">{l.item_code}</span>}</td>
+                <td>{i + 1}</td><td>{l.name}{l.item_code && <span className="pp-line-text pp-small">{l.item_code}{l.promised_on ? ` · deliver by ${date(l.promised_on)}` : ""}</span>}</td>
                 <td>{l.hsn}</td><td>{l.make || "As agreed"}</td><td className="r">{l.qty} {l.unit}</td>
                 <td className="r">{inr2(l.rate).replace("₹", "")}</td><td className="r">{l.gst_rate}%</td><td className="r">{inr2(l.amount).replace("₹", "")}</td>
               </tr>
             ))}
           </tbody>
           <tfoot>
+            {o.charges.length > 0 && <tr><td colSpan={7}>Goods</td><td className="r">{inr2(o.goods_value)}</td></tr>}
+            {o.charges.map((c) => <tr key={c.label}><td colSpan={7}>{c.label}{c.basis === "percent" ? ` at ${c.value}% of goods` : ""}</td>
+              <td className="r">{c.basis === "amount" || c.basis === "percent" ? inr2(c.amount ?? "0") : (c.basis === "included" ? "Included in rates" : "Paid by us")}</td></tr>)}
             <tr><td colSpan={7}>Total before GST</td><td className="r">{inr2(o.taxable)}</td></tr>
             {o.gst_summary.map((g) => <tr key={g.rate}><td colSpan={7}>GST at {g.rate}% on {inr2(g.taxable)}</td><td className="r">{inr2(g.gst)}</td></tr>)}
             <tr className="pp-grand"><td colSpan={7}>Order total</td><td className="r">{inr2(o.total)}</td></tr>

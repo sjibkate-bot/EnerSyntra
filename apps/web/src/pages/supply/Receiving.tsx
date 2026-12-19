@@ -98,7 +98,7 @@ export function ReceiptList({ rows, showOrder = false }: { rows: Receipt[]; show
           <div>
             <strong>{g.number}</strong> · {date(g.received_on)} · at the {g.location === "site" ? `${g.project} site` : "store"}
             {showOrder && <> · <Link to={`/app/procurement/orders/${g.order_id}`}>{g.order_number}</Link> {g.vendor}</>}
-            <div className="muted">Challan {g.challan_no}{g.vehicle_no && `, vehicle ${g.vehicle_no}`} · {inr(g.value)} accepted · by {g.created_by}</div>
+            <div className="muted">Challan {g.challan_no}{g.vehicle_no && `, vehicle ${g.vehicle_no}`} · {inr(g.value)} accepted at landed cost · by {g.created_by}</div>
             <div className="muted">{g.lines.map((l) => `${l.name}: ${l.accepted} ${l.unit} accepted${Number(l.rejected) ? `, ${l.rejected} rejected (${l.reject_reason})` : ""}`).join("; ")}</div>
             {g.note && <p className="inbox-reason">“{g.note}”</p>}
             {open === g.id && (
@@ -132,6 +132,7 @@ export function BillList({ rows, canCancel, onDecide, showOrder = false }: {
             <strong>Invoice {b.reference}</strong> · {date(b.bill_date)} · {inr2(b.taxable)} before GST, {inr2(b.gst)} GST
             {showOrder && <> · <Link to={`/app/procurement/orders/${b.order_id}`}>{b.order_number}</Link> {b.vendor}</>}
             <div className="muted">{b.lines.map((l) => `${l.name}: ${l.qty} ${l.unit} at ${inr2(l.rate)}`).join("; ")} · entered by {b.created_by}, {ago(b.created_at)}</div>
+            {b.charges.length > 0 && <div className="muted">Charges: {b.charges.map((c) => `${c.label} ${inr2(c.amount)}`).join("; ")}</div>}
             {b.problems.length > 0 && <ul className="change-list">{b.problems.map((p) => <li key={p} className="bad-text">{p}</li>)}</ul>}
             {b.bill_number && <div className="muted">In Finance as {b.bill_number}{b.status === "released" && b.decided_by ? `; released by ${b.decided_by}: “${b.decision_note}”` : ""}</div>}
             {b.price_difference && Number(b.price_difference) !== 0 && (
@@ -229,9 +230,14 @@ function BillDialog({ order, r, onClose, onDone }: { order: Order; r: Receiving;
   const [lines, setLines] = useState(Object.fromEntries(open.map((l) => [l.material_id, { qty: l.to_bill, rate: l.rate }])));
   const [check, setCheck] = useState<Check | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const body = () => JSON.stringify({ ...f, lines: Object.entries(lines).map(([material_id, x]) => ({ material_id, ...x })) });
-  const sum = Object.values(lines).reduce((t, x) => t + Number(x.qty || 0) * Number(x.rate || 0), 0);
-  const expectedGst = Object.entries(lines).reduce((t, [id, x]) => t + Number(x.qty || 0) * Number(x.rate || 0) * (rateOf[id] ?? 0) / 100, 0);
+  const billable = order.charges.filter((c) => c.basis === "amount" || c.basis === "percent");
+  const [charges, setCharges] = useState<Record<string, string>>(Object.fromEntries(billable.map((c) => [c.label, ""])));
+  const body = () => JSON.stringify({ ...f, lines: Object.entries(lines).map(([material_id, x]) => ({ material_id, ...x })),
+    charges: Object.entries(charges).map(([label, amount]) => ({ label, amount })) });
+  const chargeSum = Object.values(charges).reduce((t, v) => t + Number(v || 0), 0);
+  const sum = Object.values(lines).reduce((t, x) => t + Number(x.qty || 0) * Number(x.rate || 0), 0) + chargeSum;
+  const expectedGst = Object.entries(lines).reduce((t, [id, x]) => t + Number(x.qty || 0) * Number(x.rate || 0) * (rateOf[id] ?? 0) / 100, 0)
+    + chargeSum * Number(order.gst_rate) / 100;
   const runCheck = useMutation({
     mutationFn: () => api<Check>(`/api/supply/orders/${order.id}/bills/check`, { method: "POST", body: body() }),
     onSuccess: (c) => { setCheck(c); setError(null); }, onError: (e) => setError(errorText(e)),
@@ -278,6 +284,17 @@ function BillDialog({ order, r, onClose, onDone }: { order: Order; r: Receiving;
             </tbody>
           </table>
         </div>
+        {order.charges.length > 0 && (
+          <div className="bill-charges">
+            <h3 className="vd-section">Charges on the invoice</h3>
+            {billable.map((c) => (
+              <label key={c.label} className="promised-row"><span>{c.label}<span className="sub">On the order: {inr2(c.amount ?? "0")}</span></span>
+                <input className="num-in" inputMode="decimal" aria-label={`${c.label} billed`} placeholder="0" value={charges[c.label]}
+                       onChange={(e) => { setCharges({ ...charges, [c.label]: e.target.value }); setCheck(null); }} /></label>
+            ))}
+            {order.charges.filter((c) => !billable.includes(c)).map((c) => <p key={c.label} className="fine">{c.label}: {(c.basis_label ?? "").toLowerCase()}, so the supplier should not bill it.</p>)}
+          </div>
+        )}
         {check && (check.matches
           ? <div className="callout callout-good">It matches: quantities within what was accepted, rates at or below the order, same GST rate.</div>
           : <div className="callout"><strong>It does not match. Saving holds the bill for the {r.releaser}.</strong>

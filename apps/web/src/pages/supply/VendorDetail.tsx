@@ -3,7 +3,7 @@ import { Link, useParams } from "react-router-dom";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "../../lib/api";
 import { allows, useMe } from "../../lib/access";
-import { date } from "../../lib/format";
+import { date, inr } from "../../lib/format";
 import { fileLink, uploadFile } from "../../lib/records";
 import { CATEGORY_LABEL, VendorDetail as VD, VendorDoc, useVendor } from "../../lib/supply";
 import { RecordActivity } from "../../components/RecordActivity";
@@ -34,7 +34,7 @@ export default function VendorDetail() {
         <div>
           <p className="crumbs"><Link to="/app/procurement/vendors">Vendors</Link> / {v.name}</p>
           <h1>{v.name}</h1>
-          <p>{v.supplies.map((s) => CATEGORY_LABEL[s.category]).join(", ")}{v.city && ` · ${v.city}`}</p>
+          <p>{v.supplies.map((s) => s.label ?? CATEGORY_LABEL[s.category] ?? s.category).join(", ")}{v.city && ` · ${v.city}`}</p>
         </div>
         <div className="head-actions">
           {v.approved ? <span className="pill pill-good">Approved by {v.approved_by}</span> : <span className="pill pill-warning">Not approved</span>}
@@ -72,12 +72,13 @@ export default function VendorDetail() {
               <dt>PAN</dt><dd>{v.pan || <span className="bad-text">Missing</span>}</dd>
               <dt>MSME</dt><dd>{v.msme_label ? <>{v.msme_label} · {v.udyam_number}{v.msme_trader ? " · trader" : ""}</> : <span className="muted">Not registered</span>}</dd>
               <dt>Payment</dt><dd>{v.payment_terms}<span className="sub">{v.payment_days} days{v.msme_protected ? ", at most 45 for a micro or small enterprise" : ""}. Default on new orders.</span></dd>
+              <dt>Usual charges</dt><dd>{v.charge_terms.length ? v.charge_terms.map((c) => `${c.label}: ${c.basis === "amount" ? inr(c.value) : c.basis === "percent" ? `${c.value}% of goods` : (c.basis_label ?? "").toLowerCase()}`).join("; ") : <span className="muted">None: included in rates</span>}</dd>
               <dt>Bank</dt><dd>{v.bank.account_number
                 ? <>{v.bank.account_name}<span className="sub">{v.bank.bank_name}{v.bank.branch && `, ${v.bank.branch}`} · A/c {v.bank.account_number} · IFSC {v.bank.ifsc}</span>
                   {v.bank.masked && <span className="sub">Shown in full to Purchase and Finance.</span>}</>
                 : <span className="bad-text">Missing</span>}</dd>
               <dt>Contact</dt><dd>{[v.contact_name, v.phone, v.email].filter(Boolean).join(" · ") || <span className="muted">Not set</span>}{v.address && <span className="sub">{v.address}</span>}</dd>
-              <dt>Supplies</dt><dd>{v.supplies.map((s) => <div key={s.category}>{CATEGORY_LABEL[s.category]}: <span className="muted">{s.makes.length ? s.makes.join(", ") : "any make"}</span></div>)}</dd>
+              <dt>Supplies</dt><dd>{v.supplies.map((s) => <div key={s.category}>{s.label ?? CATEGORY_LABEL[s.category] ?? s.category}: <span className="muted">{s.makes.length ? s.makes.join(", ") : "any make"}{s.lead_days ? ` · lead time ${s.lead_days} days` : ""}</span></div>)}</dd>
             </dl>
           </div>
         </section>
