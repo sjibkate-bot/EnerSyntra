@@ -1510,3 +1510,10 @@ form > .vd-section:first-child { margin-top: 0; padding-top: 0; border-top: 0; }
 }
 .charges > .link-btn { justify-self: start; }
 .charges + .form-grid, .charges ~ .form-grid { margin-top: 16px; }
+.inline-field { display: inline-flex; align-items: center; gap: 8px; font-size: var(--t-s); color: var(--slate); }
+.inline-field input { height: 36px; border: 1px solid var(--line-strong); border-radius: var(--radius-s); padding: 0 8px; background: var(--field); color: var(--ink); font: inherit; }
+.po-total-left { justify-content: start; grid-template-columns: auto auto; }
+.po-total-left dt { text-align: left; }
+.kpis-inline { display: flex; flex-wrap: wrap; gap: 12px 28px; margin: 4px 0 16px; }
+.kpis-inline > div { display: grid; gap: 2px; font-variant-numeric: tabular-nums; }
+.kpis-inline strong { font-size: var(--t-m); }

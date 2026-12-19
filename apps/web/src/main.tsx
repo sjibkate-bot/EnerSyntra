@@ -13,6 +13,7 @@ import OrderDetail from "./pages/supply/OrderDetail";
 import VendorDetail from "./pages/supply/VendorDetail";
 import { ProcurementBills, ProcurementStock } from "./pages/supply/Receiving";
 import { ProcurementItems } from "./pages/supply/ItemMaster";
+import { FinanceStockChecks, GoodsReceiptPrint, ProcurementLedger, ProcurementReceipts, ReceiptPage } from "./pages/supply/Registers";
 import PurchaseOrderPrint from "./pages/supply/PurchaseOrderPrint";
 import PurchaseApprovals from "./pages/settings/PurchaseApprovals";
 import { QuoteList } from "./pages/commercial/CommercialPages";
@@ -67,6 +68,7 @@ createRoot(document.getElementById("root")!).render(
           <Route path="/tax-invoice/:id" element={<TaxInvoice />} />
           <Route path="/proforma/:id" element={<ProformaPrint />} />
           <Route path="/purchase-order/:id" element={<PurchaseOrderPrint />} />
+          <Route path="/goods-receipt/:id" element={<GoodsReceiptPrint />} />
           <Route path="/app" element={<AppShell />}>
             <Route index element={<Dashboard />} />
             <Route path="crm" element={<RequireModule module="acquisition"><Pipeline /></RequireModule>} />
@@ -81,6 +83,9 @@ createRoot(document.getElementById("root")!).render(
             <Route path="procurement/projects" element={<RequireModule module="supply"><ProcurementProjects /></RequireModule>} />
             <Route path="procurement/requests" element={<RequireModule module="supply"><ProcurementRequests /></RequireModule>} />
             <Route path="procurement/vendors" element={<RequireModule module="supply"><ProcurementVendors /></RequireModule>} />
+            <Route path="procurement/receipts" element={<RequireModule module="supply"><ProcurementReceipts /></RequireModule>} />
+            <Route path="procurement/receipts/:id" element={<RequireModule module="supply"><ReceiptPage /></RequireModule>} />
+            <Route path="procurement/ledger" element={<RequireModule module="supply"><ProcurementLedger /></RequireModule>} />
             <Route path="procurement/items" element={<RequireModule module="supply"><ProcurementItems /></RequireModule>} />
             <Route path="procurement/stock" element={<RequireModule module="supply"><ProcurementStock /></RequireModule>} />
             <Route path="procurement/bills" element={<RequireModule module="supply"><ProcurementBills /></RequireModule>} />
@@ -92,6 +97,7 @@ createRoot(document.getElementById("root")!).render(
             <Route path="finance/payables" element={<RequireModule module="finance"><FinancePayables /></RequireModule>} />
             <Route path="finance/profit-and-loss" element={<RequireModule module="finance"><FinanceProfitLoss /></RequireModule>} />
             <Route path="finance/books" element={<RequireModule module="finance"><FinanceBooks /></RequireModule>} />
+            <Route path="finance/stock-checks" element={<RequireModule module="finance"><FinanceStockChecks /></RequireModule>} />
             <Route path="finance/billing" element={<RequireModule module="finance"><FinanceBilling /></RequireModule>} />
             <Route path="finance/gst" element={<RequireModule module="finance"><FinanceGst /></RequireModule>} />
             <Route path="finance/setup" element={<RequireModule module="finance"><FinanceSetupPage /></RequireModule>} />

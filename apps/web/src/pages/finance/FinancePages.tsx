@@ -45,6 +45,7 @@ export function FinanceShell({ title, summary, children }: { title: string; summ
         <NavLink to="/app/finance/billing">Billing</NavLink>
         <NavLink to="/app/finance/gst">GST and TDS</NavLink>
         <NavLink to="/app/finance/books">Books</NavLink>
+        <NavLink to="/app/finance/stock-checks">Stock checks</NavLink>
         <NavLink to="/app/finance/setup">Setup</NavLink>
       </nav>
       {notice && <div className="notice" role="status"><CheckIcon />{notice}<button className="link-btn" onClick={() => setNotice(null)}>Dismiss</button></div>}
