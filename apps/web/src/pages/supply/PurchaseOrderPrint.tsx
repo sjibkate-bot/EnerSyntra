@@ -26,7 +26,7 @@ export default function PurchaseOrderPrint() {
     <DocumentPage brand={brand.data} back={`/app/procurement/orders/${o.id}`} backLabel="Back to the order"
                   hint="The vendor's copy. To send it, choose Print, then Save as PDF as the printer.">
       <DocHeader brand={brand.data} refs={[["Purchase order", o.number], ["Date", date(o.approved_at ?? o.created_at)],
-        ...(o.delivery_date ? [["Deliver by", date(o.delivery_date)] as [string, string]] : []), ["Project", o.project]]} />
+        ...(o.delivery_date ? [["Deliver by", date(o.delivery_date)] as [string, string]] : []), ...(o.project ? [["Project", o.project] as [string, string]] : [])]} />
       <section className="pp-parties">
         <div>
           <div className="pp-small">To (vendor)</div>
@@ -37,7 +37,9 @@ export default function PurchaseOrderPrint() {
         </div>
         <div>
           <div className="pp-small">Deliver to</div>
-          {o.deliver_to === "site"
+          {o.deliver_to === "office"
+            ? <><div className="pp-customer pp-customer-s">Our office</div><div className="pp-small">{brand.data.address.split("\n").join(", ") || brand.data.state}</div></>
+            : o.deliver_to === "site"
             ? <><div className="pp-customer pp-customer-s">{o.project_name}, {o.customer}</div><div className="pp-small">{o.city}{o.site_state ? `, ${o.site_state}` : ""}</div></>
             : <><div className="pp-customer pp-customer-s">Our store</div><div className="pp-small">{brand.data.address.split("\n").join(", ") || brand.data.state}</div></>}
           <div className="pp-small pp-line-text">Quote {o.number} on the invoice, delivery challan and every package.</div>
@@ -45,7 +47,7 @@ export default function PurchaseOrderPrint() {
       </section>
       <section className="pp-title">
         <h1>Purchase order</h1>
-        <div className="pp-sub">For project {o.project}, {o.project_name}</div>
+        <div className="pp-sub">{o.project ? `For project ${o.project}, ${o.project_name}` : o.charge_to === "asset" ? "Company asset" : "Office and overheads"}</div>
       </section>
       <section>
         <table className="pp-table">

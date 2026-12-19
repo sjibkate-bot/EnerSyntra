@@ -39,14 +39,17 @@ export type Material = {
 };
 export type OrderStatus = "draft" | "pending_approval" | "approved" | "closed" | "cancelled";
 export type OrderRow = {
-  id: string; number: string; status: OrderStatus; status_label: string; waiting_for: string | null; project: string;
-  project_name: string; vendor: string; vendor_id: string; lines: number; summary: string; taxable: string; total: string;
+  id: string; number: string; status: OrderStatus; status_label: string; waiting_for: string | null; project: string | null;
+  project_name: string | null; charge_to: ChargeTo; charge_label: string | null; vendor: string; vendor_id: string; lines: number; summary: string; taxable: string; total: string;
   returned: boolean; delivery_date: string | null; created_by: string; created_at: string; approved_at: string | null;
   receipt?: "none" | "partial" | "full" | "closed" | null;
 };
-export type RequestLine = { item_code: string; name: string; category: Category; unit: string; qty: string; budget_rate: string };
+export type ChargeTo = "project" | "overhead" | "asset";
+export type RequestLine = { item_code: string | null; name: string; category: Category; unit: string; qty: string; budget_rate: string;
+  gst_rate?: string; hsn?: string };
 export type MaterialRequest = {
-  id: string; number: string; project: string; project_name: string; lines: RequestLine[]; value: string; reason: string;
+  id: string; number: string; project: string | null; project_name: string | null; charge_to: ChargeTo; cost_centre: string | null;
+  charge_label: string | null; ordered_on: string | null; lines: RequestLine[]; value: string; reason: string;
   status: "pending" | "approved" | "rejected" | "withdrawn"; status_label: string; requested_by: string; requested_email: string;
   requested_at: string; decided_by: string | null; decided_as: string | null; decided_at: string | null; decision_note: string | null;
 };
@@ -65,16 +68,17 @@ export type Step = {
   acted_by: string | null; acted_as: string | null; note: string | null; acted_at: string | null;
 };
 export type Order = {
-  id: string; number: string; status: OrderStatus; status_label: string; project: string; project_name: string; customer: string;
-  city: string; site_state: string | null; vendor: Vendor; lines: OrderLine[]; gst_rate: string; taxable: string; gst: string;
-  total: string; delivery_date: string | null; deliver_to: "site" | "store"; terms: string; note: string; return_note: string | null;
+  id: string; number: string; status: OrderStatus; status_label: string; project: string | null; project_name: string | null;
+  customer: string | null; city: string | null; site_state: string | null; charge_to: ChargeTo; cost_centre: string | null;
+  charge_label: string | null; request_id: string | null; vendor: Vendor; lines: OrderLine[]; gst_rate: string; taxable: string; gst: string;
+  total: string; delivery_date: string | null; deliver_to: "site" | "store" | "office"; terms: string; note: string; return_note: string | null;
   payment_terms: string; payment_days: number | null; gst_summary: { rate: string; taxable: string; gst: string }[];
   charges: Charge[]; goods_value: string; charges_total: string;
   closed: { by: string; at: string | null; reason: string; released: string; short: boolean } | null;
   rating?: { given: { score: number; note: string; by: string; at: string } | null; open: boolean };
   created_by: string; created_email: string; created_at: string; submitted_by: string | null; submitted_at: string | null;
   approved_at: string | null;
-  budget: {
+  budget: { none?: boolean;
     budget_for_lines: string; order_value: string; charges: string; difference: string;
     over_lines: { name: string; rate: string; budget_rate: string; over_by: string }[];
     project_budget: string; project_after: string; project_over_by: string;
@@ -91,8 +95,9 @@ export type Overview = {
   projects: { code: string; name: string; customer: string; stage: string; materials: number; money: Money }[];
   orders: OrderRow[]; requests: MaterialRequest[]; policy: { steps: string[]; gst_rate: string; terms: string; describe: string };
   categories: Record<Category, string>; vendor_approver: string; can_approve_vendors: boolean;
+  general: { cost_centres: string[]; charge_to: Record<"overhead" | "asset", string>; asset_hint: string };
 };
-export type Item = { code: string; name: string; category: Category; unit: string; unit_cost: string };
+export type Item = { code: string; name: string; category: Category; unit: string; unit_cost: string; hsn: string; gst_rate: string; item_type: string };
 
 export const CATEGORY_LABEL: Record<Category, string> = {
   module: "Modules", inverter: "Inverters", structure: "Mounting structures", cable: "Cables",
@@ -120,13 +125,13 @@ export type ReceiptLine = {
   landed_rate?: string; received: string; accepted: string; rejected: string; reject_reason: string; serials: string[];
 };
 export type Receipt = {
-  id: string; number: string; order_id: string; order_number: string | null; project: string; vendor: string | null;
-  location: "site" | "store"; received_on: string; challan_no: string; vehicle_no: string; lines: ReceiptLine[]; value: string;
+  id: string; number: string; order_id: string; order_number: string | null; project: string | null; charge_label?: string | null; vendor: string | null;
+  location: "site" | "store" | "office"; received_on: string; challan_no: string; vehicle_no: string; lines: ReceiptLine[]; value: string;
   note: string; posted: boolean; rejected: boolean; created_by: string; created_at: string;
 };
 export type MatchLine = { material_id: string; name: string; unit: string; qty: string; rate: string; order_rate: string; receivable: string; amount: string; problems: string[] };
 export type BillMatch = {
-  id: string; order_id: string; order_number: string | null; project: string | null; vendor: string | null; reference: string;
+  id: string; order_id: string; order_number: string | null; project: string | null; charge_label?: string | null; vendor: string | null; reference: string;
   bill_date: string; lines: MatchLine[]; gst_rate: string; taxable: string; gst: string; total: string; problems: string[];
   status: "matched" | "held" | "released" | "cancelled"; status_label: string; bill_number: string | null; created_by: string;
   order_value: string | null; price_difference: string | null; charges: { kind: string; label: string; amount: string }[];

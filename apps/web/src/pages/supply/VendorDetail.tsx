@@ -94,7 +94,7 @@ export default function VendorDetail() {
               <thead><tr><th>Order</th><th>Project</th><th>Status</th></tr></thead>
               <tbody>{v.orders_list.map((o) => (
                 <tr key={o.id}><td><Link to={`/app/procurement/orders/${o.id}`}><strong>{o.number}</strong></Link><span className="sub">{o.summary}</span></td>
-                  <td>{o.project}</td><td><OrderStatusPill o={o} /></td></tr>
+                  <td>{o.project ?? o.charge_label}</td><td><OrderStatusPill o={o} /></td></tr>
               ))}</tbody>
             </table>
           </div>

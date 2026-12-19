@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 from ..platform import access, approval_store
 from ..platform.auth import Principal
 from ..supply import procurement as proc
+from ..supply import general
 from ..supply import ratings
 from ..supply import items as im
 from ..supply import stores
@@ -49,7 +50,8 @@ def overview(user: Principal = Depends(VIEW), s: Session = Depends(tenant_db)) -
     acting, who = proc._approver(s, user.email)
     return {"projects": proc.projects(s), "orders": proc.orders(s), "requests": proc.requests(s),
             "policy": {**proc.policy(s), "describe": proc.describe_policy(proc.policy(s))},
-            "categories": proc.cat_labels(s), "vendor_approver": who, "can_approve_vendors": bool(acting)}
+            "categories": proc.cat_labels(s), "vendor_approver": who, "can_approve_vendors": bool(acting),
+            "general": general.overview(s)}
 
 
 # ---- vendors ------------------------------------------------------------------------------------------
@@ -93,8 +95,10 @@ def approve_vendor(vid: UUID, user: Principal = Depends(VIEW), s: Session = Depe
 
 @router.get("/items")
 def items(_: Principal = Depends(_can_see_project), s: Session = Depends(tenant_db)) -> list[dict[str, Any]]:
-    return [{"code": r.code, "name": r.name, "category": r.category, "unit": r.unit, "unit_cost": str(r.unit_cost)}
-            for r in s.execute(text("SELECT code, name, category, unit, unit_cost FROM items WHERE active ORDER BY category, code"))]
+    return [{"code": r.code, "name": r.name, "category": r.category, "unit": r.unit, "unit_cost": str(r.unit_cost),
+             "hsn": r.hsn or "", "gst_rate": f"{r.gst_rate.normalize():f}", "item_type": r.item_type}
+            for r in s.execute(text("SELECT code, name, category, unit, unit_cost, hsn, gst_rate, item_type FROM items WHERE active "
+                                    "ORDER BY category, code"))]
 
 
 # ---- item master ------------------------------------------------------------------------------------------------
@@ -216,6 +220,29 @@ def withdraw_request(rid: UUID, user: Principal = Depends(_can_see_project), s: 
 
 # ---- purchase orders ------------------------------------------------------------------------------------
 
+class GeneralRequestIn(BaseModel):
+    charge_to: str = ""
+    cost_centre: str = Field(default="", max_length=60)
+    reason: str = Field(default="", max_length=1000)
+    lines: list[dict[str, Any]] = Field(default_factory=list, max_length=50)
+
+
+@router.get("/general")
+def general_info(_: Principal = Depends(VIEW), s: Session = Depends(tenant_db)) -> dict[str, Any]:
+    return general.overview(s)
+
+
+@router.post("/general/requests", status_code=201)
+def raise_general_request(body: GeneralRequestIn, user: Principal = Depends(VIEW), s: Session = Depends(tenant_db)) -> dict[str, Any]:
+    """Anyone who can see Procurement can ask for office items or an asset; the Purchase head decides."""
+    return _run(lambda: general.raise_request(s, body.model_dump(), user.email))
+
+
+@router.post("/general/orders", status_code=201)
+def create_general_order(body: dict[str, Any], user: Principal = Depends(EDIT), s: Session = Depends(tenant_db)) -> dict[str, Any]:
+    return _run(lambda: general.create_order(s, body, user.email))
+
+
 @router.post("/projects/{code}/orders", status_code=201)
 def create_order(code: str, body: dict[str, Any], user: Principal = Depends(EDIT), s: Session = Depends(tenant_db)) -> dict[str, Any]:
     return _run(lambda: proc.create_order(s, code, body, user.email))
@@ -227,7 +254,7 @@ def get_order(oid: UUID, user: Principal = Depends(VIEW), s: Session = Depends(t
     if out["status"] in ("approved", "closed"):
         out["rating"] = ratings.order_rating(s, oid, proc._receipt_state(s, proc._get_order(s, oid)))
     if out["status"] == "draft":
-        out["materials"] = proc.materials(s, out["project"], exclude_order=oid)
+        out["materials"] = proc.materials(s, out["project"], exclude_order=oid) if out["project"] else []
         out["vendors"] = [v for v in proc.vendors(s) if v["approved"]]
     return out
 

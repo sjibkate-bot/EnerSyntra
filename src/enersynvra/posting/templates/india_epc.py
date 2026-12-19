@@ -45,6 +45,8 @@ CHART: list[tuple[str, str, AccountType, str]] = [
     ("410100", "Project revenue", AccountType.INCOME, "Revenue from projects"),
     ("510100", "Project cost of sales", AccountType.EXPENSE, "Direct costs"),
     ("520100", "GST not claimable", AccountType.EXPENSE, "Taxes not recoverable"),
+    ("530100", "Office and administration expenses", AccountType.EXPENSE, "Indirect expenses"),
+    ("150100", "Tools, equipment and other assets", AccountType.ASSET, "Fixed assets"),
 ]
 ACCOUNTS = [Account(code, name, typ) for code, name, typ, _ in CHART]
 GROUPS = {code: group for code, _, _, group in CHART}
@@ -71,6 +73,8 @@ PURPOSES: list[tuple[str, str, AccountType, str]] = [
     ("wip", "Project work in progress", AccountType.ASSET, "131000"),
     ("accrued", "Costs accrued, not yet billed", AccountType.LIABILITY, "240100"),
     ("cost_of_sales", "Project cost of sales", AccountType.EXPENSE, "510100"),
+    ("overheads", "Office and overhead purchases", AccountType.EXPENSE, "530100"),
+    ("fixed_assets", "Company assets bought", AccountType.ASSET, "150100"),
 ]
 DEFAULT_MAPPING: dict[str, str] = {k: code for k, _, _, code in PURPOSES}
 
@@ -116,6 +120,16 @@ def rules(mapping: dict[str, str] | None = None, version: int = 1) -> list[Posti
         ], selectors={"document_type": "PO", "item_class": "SOLAR_PANEL"},
             required_dimensions=frozenset({"warehouse"}),
             description="Blueprint example: GRN + PO + SOLAR_PANEL -> inventory / GRNI"),
+        rule("GRN-OVERHEAD", "GRN_POSTED", [
+            RuleLine(DR, acc("overheads"), "value", "Office and overhead purchase"),
+            RuleLine(CR, acc("grni"), "value", "GRNI"),
+        ], selectors={"document_type": "PO_OVERHEAD"}, required_dimensions=frozenset({"cost_centre"}),
+            description="Goods or services for the office and overheads, charged to a cost centre when received"),
+        rule("GRN-ASSET", "GRN_POSTED", [
+            RuleLine(DR, acc("fixed_assets"), "value", "Company asset received"),
+            RuleLine(CR, acc("grni"), "value", "GRNI"),
+        ], selectors={"document_type": "PO_ASSET"},
+            description="A company asset (tool, equipment, vehicle) received against a purchase order"),
         rule("AP-BILL", "VENDOR_BILL_POSTED", [
             RuleLine(DR, acc("grni"), "goods", "Clear GRNI"),
             RuleLine(DR, acc("input_cgst"), "cgst", "Input CGST"),
@@ -155,6 +169,14 @@ def rules(mapping: dict[str, str] | None = None, version: int = 1) -> list[Posti
         ], required_dimensions=frozenset({"project"}),
             description="A supplier bill that differs from the order value of the goods received: the difference is the "
                         "project's cost, and goods received not billed clears at exactly what the receipt put there"),
+        rule("AP-PRICE-DIFF-OVERHEAD", "PURCHASE_PRICE_DIFFERENCE", [
+            RuleLine(DR, acc("overheads"), "difference", "Bill above (below) order value, to the cost centre"),
+            RuleLine(CR, acc("grni"), "difference", "GRNI back to order value"),
+        ], selectors={"charge_to": "overhead"}, required_dimensions=frozenset({"cost_centre"})),
+        rule("AP-PRICE-DIFF-ASSET", "PURCHASE_PRICE_DIFFERENCE", [
+            RuleLine(DR, acc("fixed_assets"), "difference", "Bill above (below) order value, to the asset"),
+            RuleLine(CR, acc("grni"), "difference", "GRNI back to order value"),
+        ], selectors={"charge_to": "asset"}),
         rule("PRJ-ACCRUAL", "PROJECT_COST_ACCRUED", [
             RuleLine(DR, acc("wip"), "amount", "Labour / subcontract"),
             RuleLine(CR, acc("accrued"), "amount", "Accrued"),

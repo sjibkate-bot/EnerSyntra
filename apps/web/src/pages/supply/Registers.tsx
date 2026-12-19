@@ -40,8 +40,8 @@ export function ProcurementReceipts() {
     title: "Goods receipts", load: () => rows,
     columns: [
       { label: "Receipt", value: (g) => g.number }, { label: "Date", kind: "date", value: (g) => g.received_on },
-      { label: "Vendor", value: (g) => g.vendor }, { label: "Order", value: (g) => g.order_number }, { label: "Project", value: (g) => g.project },
-      { label: "At", value: (g) => (g.location === "site" ? "Site" : "Store") }, { label: "Challan", value: (g) => g.challan_no },
+      { label: "Vendor", value: (g) => g.vendor }, { label: "Order", value: (g) => g.order_number }, { label: "For", value: (g) => g.project ?? g.project_name },
+      { label: "At", value: (g) => (g.location === "site" ? "Site" : g.location === "office" ? "Office" : "Store") }, { label: "Challan", value: (g) => g.challan_no },
       { label: "Accepted qty", kind: "count", value: (g) => Number(g.accepted_qty) }, { label: "Rejected qty", kind: "count", value: (g) => Number(g.rejected_qty) },
       { label: "Value (landed)", kind: "money", value: (g) => Number(g.value) }, { label: "Not yet billed", kind: "money", value: (g) => Number(g.unbilled_value) },
       { label: "Billing", value: (g) => BILL_LABEL[g.bill_state] }, { label: "Received by", value: (g) => g.created_by },
@@ -67,7 +67,7 @@ export function ProcurementReceipts() {
               <option value="">All projects</option>{(q.data?.projects ?? []).map((p) => <option key={p.code} value={p.code}>{p.code} {p.name}</option>)}
             </select>
             <select aria-label="Received at" value={f.location} onChange={(e) => set("location", e.target.value)}>
-              <option value="">Site and store</option><option value="site">At site</option><option value="store">At the store</option>
+              <option value="">Everywhere</option><option value="site">At site</option><option value="store">At the store</option><option value="office">At the office</option>
             </select>
             <label className="tick-row"><input type="checkbox" checked={!!f.rejected} onChange={(e) => set("rejected", e.target.checked ? "true" : "")} /><span>With rejections</span></label>
             <label className="tick-row"><input type="checkbox" checked={!!f.unbilled} onChange={(e) => set("unbilled", e.target.checked ? "true" : "")} /><span>Not fully billed</span></label>
@@ -84,8 +84,8 @@ export function ProcurementReceipts() {
                     <tr key={g.id}>
                       <td className="nowrap"><Link to={`/app/procurement/receipts/${g.id}`}><strong>{g.number}</strong></Link><span className="sub">{date(g.received_on)} · challan {g.challan_no}</span></td>
                       <td>{g.vendor}<span className="sub"><Link to={`/app/procurement/orders/${g.order_id}`}>{g.order_number}</Link> · {g.lines.map((l) => l.name).join(", ")}</span></td>
-                      <td>{g.project}<span className="sub">{g.project_name}</span></td>
-                      <td>{g.location === "site" ? "Site" : "Store"}{g.rejected && <span className="sub bad-text">{g.rejected_qty} rejected</span>}</td>
+                      <td>{g.project ? <>{g.project}<span className="sub">{g.project_name}</span></> : <span className="muted">{g.project_name}</span>}</td>
+                      <td>{g.location === "site" ? "Site" : g.location === "office" ? "Office" : "Store"}{g.rejected && <span className="sub bad-text">{g.rejected_qty} rejected</span>}</td>
                       <td className="r num">{inr(g.value)}{Number(g.unbilled_value) > 0 && g.bill_state !== "none" && <span className="sub">{inr(g.unbilled_value)} to bill</span>}</td>
                       <td><span className={BILL_PILL[g.bill_state]}>{BILL_LABEL[g.bill_state]}</span></td>
                     </tr>
@@ -144,7 +144,7 @@ export function ReceiptPage() {
         <div>
           <p className="crumbs"><Link to="/app/procurement/receipts">Receipts</Link> / {g.number}</p>
           <h1>Goods receipt {g.number}</h1>
-          <p>{date(g.received_on)} · at the {g.location === "site" ? `${g.project} site` : "store"} · {g.vendor} · <Link to={`/app/procurement/orders/${g.order_id}`}>{g.order_number}</Link> · received by {g.created_by}</p>
+          <p>{date(g.received_on)} · {g.location === "site" ? `at the ${g.project} site` : g.location === "office" ? "at the office" : "at the store"} · {g.vendor} · <Link to={`/app/procurement/orders/${g.order_id}`}>{g.order_number}</Link> · received by {g.created_by}</p>
         </div>
         <div className="head-actions">
           <span className={BILL_PILL[g.bill_state]}>{BILL_LABEL[g.bill_state]}</span>
@@ -178,7 +178,7 @@ export function ReceiptPage() {
         <section className="panel" aria-labelledby="ga-h">
           <div className="panel-head"><h2 id="ga-h">In the books</h2></div>
           <div className="panel-body">
-            <p>{g.location === "site" ? `Received at site, so charged to ${g.project} the same day.` : "Received into the store: stock until issued to a project."}</p>
+            <p>{g.location === "site" ? `Received at site, so charged to ${g.project} the same day.` : g.location === "office" ? `Received at the office: ${g.project_name}.` : "Received into the store: stock until issued to a project."}</p>
             <p className="muted">Journals: {g.journals.join(", ")}. {inr(g.value)} to goods received, not yet billed; {inr(g.unbilled_value)} of it still to bill.</p>
           </div>
         </section>
@@ -206,8 +206,8 @@ export function GoodsReceiptPrint() {
       <DocHeader brand={brand.data} refs={[["Goods receipt", g.number], ["Date", date(g.received_on)], ["Order", g.order_number ?? ""], ["Challan", g.challan_no]]} />
       <section className="pp-parties">
         <div><div className="pp-small">From (vendor)</div><div className="pp-customer pp-customer-s">{g.vendor}</div>{g.vehicle_no && <div className="pp-small">Vehicle {g.vehicle_no}</div>}</div>
-        <div><div className="pp-small">Received at</div><div className="pp-customer pp-customer-s">{g.location === "site" ? `${g.project_name}, ${g.customer}` : "Our store"}</div>
-          <div className="pp-small">Project {g.project}{g.location === "site" ? `, ${g.city}` : ""}</div></div>
+        <div><div className="pp-small">Received at</div><div className="pp-customer pp-customer-s">{g.location === "site" ? `${g.project_name}, ${g.customer}` : g.location === "office" ? "Our office" : "Our store"}</div>
+          <div className="pp-small">{g.project ? `Project ${g.project}${g.location === "site" ? `, ${g.city}` : ""}` : g.project_name}</div></div>
       </section>
       <section className="pp-title"><h1>Goods receipt note</h1></section>
       <table className="pp-table">
@@ -357,7 +357,7 @@ export function FinanceStockChecks() {
                     <tbody>{q.data.grni.rows.map((r) => (
                       <tr key={r.order_id}>
                         <td><Link to={`/app/procurement/orders/${r.order_id}`}><strong>{r.order}</strong></Link><span className="sub">{r.receipts.join(", ")}</span></td>
-                        <td>{r.vendor}</td><td>{r.project}</td><td className="r num">{inr(r.value)}</td>
+                        <td>{r.vendor}</td><td>{r.project ?? "Office or asset"}</td><td className="r num">{inr(r.value)}</td>
                         <td className={`r num${r.age_days > 30 ? " bad-text" : ""}`}>{date(r.oldest)}<span className="sub">{r.age_days} days</span></td>
                         <td>{r.held_bill ? <span className="pill pill-critical">Bill of {inr(r.held_bill)} held</span> : <span className="muted">Waiting for the supplier's bill</span>}</td>
                       </tr>

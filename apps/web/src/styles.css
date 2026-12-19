@@ -1519,3 +1519,13 @@ form > .vd-section:first-child { margin-top: 0; padding-top: 0; border-top: 0; }
 .kpis-inline strong { font-size: var(--t-m); }
 .score-form .segmented { max-width: 320px; }
 .kpis-inline > div .sub { display: block; font-size: var(--t-xs); color: var(--slate); }
+.choice-list { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 10px; }
+.choice { display: grid; gap: 4px; width: 100%; text-align: left; padding: 14px 16px; border: 1px solid var(--line-strong); border-radius: var(--radius-s); background: var(--card); color: var(--ink); font: inherit; cursor: pointer; }
+button.choice:hover, button.choice:focus-visible { border-color: var(--brand); background: var(--brand-tint, var(--card)); }
+.choice-static { cursor: default; }
+.choice .filter-row { margin-top: 8px; }
+.lines-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin: 10px 0 16px; }
+table.data.order-lines td input.unit-in { width: 5.5em; min-width: 5.5em; }
+table.data.order-lines td input.full { width: 100%; min-width: 15em; max-width: none; }
+table.data.order-lines td select { min-width: 5.2em; }
+.order-lines td .link-btn { white-space: nowrap; }

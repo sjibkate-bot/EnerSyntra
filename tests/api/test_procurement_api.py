@@ -592,3 +592,85 @@ def test_vendor_rating(client):
     d = client.get(f"{P}/vendors/{v['id']}", headers=rohan).json()["performance"]
     assert d["scored"] >= 1 and d["score"] is not None and d["orders"] >= 1 and d["recent_scores"][0]["order"] == o["number"]
     assert v["performance"]["orders"] >= 1
+
+
+OVERHEADS, ASSETS = "530100", "150100"
+
+
+def test_purchases_not_for_a_project(client):
+    rohan, meera, amit, suresh, arjun, admin = (login(client, e) for e in (
+        "purchase@iniksa.com", "projects@iniksa.com", "finance@iniksa.com", "owner@iniksa.com", "service@iniksa.com", "demo@iniksa.com"))
+    assert "Administration" in client.get(f"{P}/general", headers=arjun).json()["cost_centres"]
+    # Anyone who can see Procurement may ask; the cost centre is needed for office items
+    bad = client.post(f"{P}/general/requests", headers=arjun, json={"charge_to": "overhead", "reason": "Drinking water for December",
+                                                                    "lines": [{"name": "Drinking water, 20 litre can", "qty": 20}]})
+    assert bad.status_code == 422 and "cost centre" in bad.text
+    r = client.post(f"{P}/general/requests", headers=arjun, json={
+        "charge_to": "overhead", "cost_centre": "Administration", "reason": "Drinking water and paper for December",
+        "lines": [{"name": "Drinking water, 20 litre can", "unit": "can", "qty": 20, "rate": "40"},
+                  {"name": "A4 paper, 75 gsm", "unit": "ream", "qty": 10, "rate": "290"}]})
+    assert r.status_code == 201, r.text
+    req = r.json()
+    assert req["project"] is None and req["charge_label"] == "Office and overheads: Administration" and req["can_withdraw"]
+    assert any(x["id"] == req["id"] for x in client.get(f"{P}/overview", headers=meera).json()["requests"])
+    assert client.post(f"{P}/requests/{req['id']}/decision", headers=meera, json={"approve": True}).status_code == 200
+    v = _vendor(client, rohan, "Konkan Cables and Wires")
+    # Ordered from the approved request
+    o = client.post(f"{P}/general/orders", headers=rohan, json={
+        "request_id": req["id"], "vendor_id": v["id"], "charges": [],
+        "lines": [{"name": "Drinking water, 20 litre can", "unit": "can", "qty": 20, "rate": "45", "gst_rate": "18"},
+                  {"name": "A4 paper, 75 gsm", "unit": "ream", "qty": 10, "rate": "280", "gst_rate": "12"}]})
+    assert o.status_code == 201, o.text
+    o = o.json()
+    assert o["project"] is None and o["deliver_to"] == "office" and o["budget"]["none"] is True
+    assert o["charge_label"] == "Office and overheads: Administration" and o["taxable"] == "3700.00"
+    assert client.post(f"{P}/general/orders", headers=rohan, json={"request_id": req["id"], "vendor_id": v["id"],
+                       "lines": [{"name": "x", "qty": 1, "rate": "1"}]}).status_code == 409
+    assert client.get(f"{P}/requests/{req['id']}", headers=meera).json()["orders"][0]["number"] == o["number"]
+    assert client.post(f"{P}/general/orders", headers=arjun, json={}).status_code == 403
+    committed0 = Decimal(client.get(f"{P}/projects/PRJ-002", headers=rohan).json()["money"]["committed"])
+    client.post(f"{P}/orders/{o['id']}/submit", headers=rohan)
+    for h in (meera, amit, suresh):
+        assert client.post(f"{P}/orders/{o['id']}/decision", headers=h, json={"approve": True}).status_code == 200
+    assert client.get(f"{P}/orders/{o['id']}", headers=rohan).json()["status"] == "approved"
+    assert Decimal(client.get(f"{P}/projects/PRJ-002", headers=rohan).json()["money"]["committed"]) == committed0
+    # Received at the office: straight to the cost centre's expense, never the store
+    exp0, grni0 = _balance(client, amit, OVERHEADS), _balance(client, amit, GRNI)
+    lines = o["lines"]
+    g = client.post(f"{P}/orders/{o['id']}/receipts", headers=rohan, json={"location": "store", "challan_no": "KCW/WATER/1",
+                    "lines": [{"material_id": x["material_id"], "received": x["qty"]} for x in lines]})
+    assert g.status_code == 201, g.text
+    assert g.json()["location"] == "office"
+    assert _balance(client, amit, OVERHEADS) - exp0 == Decimal("3700") and _balance(client, amit, GRNI) - grni0 == Decimal("-3700")
+    assert not any(x["name"].startswith("Drinking water") for x in client.get(f"{P}/stock", headers=rohan).json()["store"])
+    reg = client.get(f"{P}/receipt-register", headers=rohan).json()
+    row = next(x for x in reg["receipts"] if x["id"] == g.json()["id"])
+    assert row["project"] is None and row["project_name"] == "Office and overheads: Administration"
+    assert client.get(f"{P}/receipts/{row['id']}/detail", headers=rohan).status_code == 200
+    # Billed 2 rupees a can above the order: the difference goes to the same expense, GRNI clears exactly
+    b = client.post(f"{P}/orders/{o['id']}/bills", headers=admin, json={
+        "reference": "KCW/INV/9001", "bill_date": _today(), "taxable": "3740", "gst": "607",
+        "lines": [{"material_id": lines[0]["material_id"], "qty": 20, "rate": "47"},
+                  {"material_id": lines[1]["material_id"], "qty": 10, "rate": "280"}]}).json()
+    assert b["status"] == "held"                      # rate above the order is held for the Finance head
+    # A company asset, typed without a request
+    a = client.post(f"{P}/general/orders", headers=rohan, json={
+        "charge_to": "asset", "vendor_id": v["id"], "charges": [],
+        "lines": [{"name": "Insulation resistance tester, 5 kV", "qty": 1, "rate": "48000", "gst_rate": "18", "hsn": "9030"}]})
+    assert a.status_code == 201 and a.json()["charge_label"] == "Company asset"
+    a = a.json()
+    client.post(f"{P}/orders/{a['id']}/submit", headers=rohan)
+    for h in (meera, amit, suresh):
+        client.post(f"{P}/orders/{a['id']}/decision", headers=h, json={"approve": True})
+    as0 = _balance(client, amit, ASSETS)
+    g2 = client.post(f"{P}/orders/{a['id']}/receipts", headers=rohan, json={"challan_no": "KCW/T/1",
+                     "lines": [{"material_id": a["lines"][0]["material_id"], "received": 1, "serials": "IRT-55012"}]})
+    assert g2.status_code == 201, g2.text
+    assert _balance(client, amit, ASSETS) - as0 == Decimal("48000")
+    over = client.get(f"{P}/overview", headers=rohan).json()
+    assert any(x["id"] == a["id"] and x["charge_label"] == "Company asset" for x in over["orders"])
+
+
+def _today():
+    import datetime as dt
+    return dt.date.today().isoformat()

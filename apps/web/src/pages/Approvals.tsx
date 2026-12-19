@@ -62,7 +62,7 @@ export default function Approvals() {
               {orders.map((x) => (
                 <li key={x.id}>
                   <div>
-                    <Link to={`/app/procurement/orders/${x.id}`}><strong>{x.number}: {x.vendor}</strong></Link> for {x.project} {x.project_name}
+                    <Link to={`/app/procurement/orders/${x.id}`}><strong>{x.number}: {x.vendor}</strong></Link> for {x.project ? `${x.project} ${x.project_name}` : x.charge_label}
                     <div className="muted">{inrCompact(x.taxable)} before GST · {x.summary} · from {x.created_by}{x.submitted_at && <>, {ago(x.submitted_at)}</>}</div>
                     {x.over_budget && <p className="bad-text">Above budget: check the rates before approving.</p>}
                   </div>
@@ -85,7 +85,7 @@ export default function Approvals() {
               {heldBills.map((b) => (
                 <li key={b.id}>
                   <div>
-                    <Link to={`/app/procurement/orders/${b.order_id}`}><strong>{b.vendor}: invoice {b.reference}</strong></Link> on {b.order_number} for {b.project}
+                    <Link to={`/app/procurement/orders/${b.order_id}`}><strong>{b.vendor}: invoice {b.reference}</strong></Link> on {b.order_number} for {b.project ?? b.charge_label}
                     <div className="muted">{inrCompact(b.taxable)} before GST · entered by {b.created_by}, {ago(b.created_at)}</div>
                     <ul className="change-list">{b.problems.map((p) => <li key={p} className="bad-text">{p}</li>)}</ul>
                   </div>
@@ -108,7 +108,7 @@ export default function Approvals() {
               {requests.map((x) => (
                 <li key={x.id}>
                   <div>
-                    <Link to={`/app/procurement/requests/${x.id}`}><strong>{x.number}</strong></Link> for <Link to={`/app/procurement/projects/${x.project}`}>{x.project} {x.project_name}</Link>
+                    <Link to={`/app/procurement/requests/${x.id}`}><strong>{x.number}</strong></Link> for {x.project ? <Link to={`/app/procurement/projects/${x.project}`}>{x.project} {x.project_name}</Link> : x.charge_label}
                     <div className="muted">{x.lines.map((l) => `${l.name}: ${l.qty} ${l.unit}`).join("; ")} · from {x.requested_by}, {ago(x.requested_at)}</div>
                     <p className="inbox-reason">“{x.reason}”</p>
                   </div>

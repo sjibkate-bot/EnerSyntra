@@ -557,9 +557,9 @@ def decide_request(s: Session, rid: Any, email: str, approve_it: bool, note: str
     s.execute(text("UPDATE material_requests SET status = :st, decided_by = :e, decided_as = :a, decided_at = now(), decision_note = :n "
                    "WHERE id = :i"),
               {"st": "approved" if approve_it else "rejected", "e": email, "a": acting, "n": note.strip()[:500] or None, "i": r.id})
-    if approve_it:
+    if approve_it and r.project_code:
         add_materials(s, r.project_code, r.lines, "request", email, r.id)
-    return project(s, r.project_code, email)
+    return project(s, r.project_code, email) if r.project_code else request_detail(s, r.id, email)
 
 
 def withdraw_request(s: Session, rid: Any, email: str) -> dict[str, Any]:
@@ -567,17 +567,22 @@ def withdraw_request(s: Session, rid: Any, email: str) -> dict[str, Any]:
     if r.requested_by != email:
         raise ProcError("Only the person who raised the request can withdraw it.", 403)
     s.execute(text("UPDATE material_requests SET status = 'withdrawn', decided_at = now() WHERE id = :i"), {"i": r.id})
-    return project(s, r.project_code, email)
+    return project(s, r.project_code, email) if r.project_code else request_detail(s, r.id, email)
 
 
 def requests(s: Session, code: str | None = None, status: str | None = None) -> list[dict[str, Any]]:
     names = _names(s)
     rows = s.execute(text(
-        "SELECT r.*, p.name AS project_name FROM material_requests r JOIN projects p ON p.code = r.project_code "
+        "SELECT r.*, p.name AS project_name, (SELECT o.number FROM purchase_orders o WHERE o.request_id = r.id AND o.status <> 'cancelled' "
+        "LIMIT 1) AS ordered_on FROM material_requests r LEFT JOIN projects p ON p.code = r.project_code "
         "WHERE (CAST(:c AS text) IS NULL OR r.project_code = :c) AND (CAST(:st AS text) IS NULL OR r.status = :st) "
         "ORDER BY r.requested_at DESC"), {"c": code, "st": status}).all()
+    from .general import charge_label
     return [{"id": str(r.id), "number": r.number, "project": r.project_code, "project_name": r.project_name, "lines": r.lines,
-             "value": _money(sum((Decimal(x["qty"]) * Decimal(x["budget_rate"]) for x in r.lines), Decimal(0))),
+             "charge_to": r.charge_to, "cost_centre": r.cost_centre,
+             "charge_label": None if r.charge_to == "project" else charge_label(r.charge_to, r.cost_centre),
+             "ordered_on": r.ordered_on,
+             "value": _money(sum((Decimal(x["qty"]) * Decimal(x.get("budget_rate") or 0) for x in r.lines), Decimal(0))),
              "reason": r.reason, "status": r.status, "status_label": REQUEST_LABELS[r.status],
              "requested_by": names.get(r.requested_by, r.requested_by), "requested_email": r.requested_by,
              "requested_at": r.requested_at.isoformat(), "decided_by": names.get(r.decided_by or "", r.decided_by),
@@ -587,10 +592,18 @@ def requests(s: Session, code: str | None = None, status: str | None = None) -> 
 
 def request_detail(s: Session, rid: Any, viewer: str) -> dict[str, Any]:
     """One request, what it added to the materials list, and the orders that have used those lines since."""
-    row = s.execute(text("SELECT project_code FROM material_requests WHERE id = :i"), {"i": rid}).first()
+    row = s.execute(text("SELECT project_code, charge_to FROM material_requests WHERE id = :i"), {"i": rid}).first()
     if not row:
         raise ProcError("Request not found.", 404)
     r = next(x for x in requests(s, row.project_code) if x["id"] == str(rid))
+    if row.charge_to != "project":
+        acting, _ = _approver(s, viewer)
+        used = [{"id": str(o.id), "number": o.number, "status": o.status, "status_label": STATUS_LABELS[o.status],
+                 "vendor": vendor(s, o.vendor_id)["name"], "lines": [{"name": x["name"], "qty": x["qty"], "unit": x["unit"]} for x in o.lines]}
+                for o in s.execute(text("SELECT * FROM purchase_orders WHERE request_id = :i AND status <> 'cancelled'"), {"i": rid})]
+        return {**r, "materials": [], "orders": used,
+                "can_decide": r["status"] == "pending" and bool(acting) and r["requested_email"] != viewer,
+                "can_withdraw": r["status"] == "pending" and r["requested_email"] == viewer}
     mats = s.execute(text("SELECT id, name, qty, unit FROM project_materials WHERE request_id = :i ORDER BY created_at"),
                      {"i": rid}).all()
     ids = [str(m.id) for m in mats]
@@ -814,14 +827,22 @@ def update_order(s: Session, oid: Any, body: dict[str, Any], email: str) -> dict
     r = _get_order(s, oid)
     if r.status != "draft":
         raise ProcError("Only a draft can be edited. Ask an approver to send it back if it needs to change.", 409)
-    v, lines = _check_lines(s, r.project_code, body.get("vendor_id", str(r.vendor_id)), body.get("lines") or r.lines, exclude_order=r.id,
-                            default_gst=Decimal(str(body.get("gst_rate") or r.gst_rate)))
+    if r.project_code:
+        v, lines = _check_lines(s, r.project_code, body.get("vendor_id", str(r.vendor_id)), body.get("lines") or r.lines,
+                                exclude_order=r.id, default_gst=Decimal(str(body.get("gst_rate") or r.gst_rate)))
+    else:
+        from .general import check_lines as general_lines
+        v, lines = general_lines(s, body.get("vendor_id", str(r.vendor_id)), body.get("lines") or r.lines,
+                                 Decimal(str(body.get("gst_rate") or r.gst_rate)))
     same_vendor = str(v.id) == str(r.vendor_id)
     # A different vendor brings its own payment terms unless the edit sets them.
     keep = {"payment_terms": r.payment_terms, "payment_days": r.payment_days,
             "charges": [{k: c[k] for k in ("kind", "label", "basis", "value")} for c in r.charges]} if same_vendor else {}
     f = _order_fields(s, {"gst_rate": r.gst_rate, "delivery_date": r.delivery_date.isoformat() if r.delivery_date else None,
-                          "deliver_to": r.deliver_to, "terms": r.terms, "note": r.note, **keep, **body})
+                          "deliver_to": r.deliver_to if r.project_code else "site", "terms": r.terms, "note": r.note, **keep,
+                          **{k: val for k, val in body.items() if r.project_code or k != "deliver_to"}})
+    if not r.project_code:
+        f["to"] = "office"
     _payment(v, f)
     f["gr"] = main_rate(lines, f["gr"])
     _lead_dates(s, v, lines, body.get("lines") or r.lines)
@@ -849,7 +870,11 @@ def submit_order(s: Session, oid: Any, email: str) -> dict[str, Any]:
     if r.status != "draft":
         raise ProcError("This order has already been sent for approval.", 409)
     # Checked again now: the vendor's approval or what is left may have changed since the draft was saved.
-    _check_lines(s, r.project_code, r.vendor_id, r.lines, exclude_order=r.id)
+    if r.project_code:
+        _check_lines(s, r.project_code, r.vendor_id, r.lines, exclude_order=r.id)
+    else:
+        from .general import check_lines as general_lines
+        general_lines(s, r.vendor_id, r.lines, r.gst_rate)
     pol = policy(s)
     try:
         chain = ap.plan(pol["steps"], approval_store.holders(s), email, _today())
@@ -896,9 +921,10 @@ def decide_order(s: Session, oid: Any, email: str, approve_it: bool, note: str) 
         if not any(x.status == "pending" for x in _steps(s, oid)):
             s.execute(text("UPDATE purchase_orders SET status = 'approved', approved_at = now(), updated_at = now() WHERE id = :i"), {"i": oid})
             # Ordered cost is now committed; it leaves the estimate to complete so the forecast does not count it twice.
-            s.execute(text("UPDATE projects SET committed_cost = committed_cost + :t, "
-                           "estimate_to_complete = greatest(estimate_to_complete - :t, 0) WHERE code = :c"),
-                      {"t": r.taxable, "c": r.project_code})
+            if r.project_code:
+                s.execute(text("UPDATE projects SET committed_cost = committed_cost + :t, "
+                               "estimate_to_complete = greatest(estimate_to_complete - :t, 0) WHERE code = :c"),
+                          {"t": r.taxable, "c": r.project_code})
     else:
         s.execute(text("UPDATE approval_steps SET status = 'returned', acted_by = :e, acted_as = :a, note = :n, acted_at = now() WHERE id = :i"),
                   {"i": step.id, "e": email, "a": as_, "n": note})
@@ -940,8 +966,9 @@ def close_order(s: Session, oid: Any, email: str, reason: str) -> dict[str, Any]
     s.execute(text("UPDATE purchase_orders SET status = 'closed', closed_lines = CAST(:l AS jsonb), closed_by = :e, closed_at = now(), "
                    "close_reason = :w, released_value = :v, updated_at = now() WHERE id = :i"),
               {"l": json.dumps(kept), "e": email, "w": why[:500], "v": released, "i": oid})
-    s.execute(text("UPDATE projects SET committed_cost = greatest(committed_cost - :t, 0), "
-                   "estimate_to_complete = estimate_to_complete + :t WHERE code = :c"), {"t": released, "c": r.project_code})
+    if r.project_code:
+        s.execute(text("UPDATE projects SET committed_cost = greatest(committed_cost - :t, 0), "
+                       "estimate_to_complete = estimate_to_complete + :t WHERE code = :c"), {"t": released, "c": r.project_code})
     return order(s, oid, email)
 
 
@@ -953,6 +980,10 @@ def _budget_check(s: Session, r: Any) -> dict[str, Any]:
         if diff > 0:
             over_lines.append({"name": x["name"], "rate": x["rate"], "budget_rate": x["budget_rate"], "over_by": _money(diff)})
     budget_lines = sum((Decimal(x["qty"]) * Decimal(x["budget_rate"]) for x in r.lines), Decimal(0))
+    if not r.project_code:
+        goods = r.goods_value if r.goods_value is not None else goods_value(r.lines)
+        return {"none": True, "budget_for_lines": _money(goods), "order_value": _money(goods), "charges": _money(r.charges_total),
+                "difference": "0.00", "over_lines": [], "project_budget": "0.00", "project_after": "0.00", "project_over_by": "0.00"}
     p = _project(s, r.project_code)
     waiting = Decimal(s.execute(text(
         "SELECT coalesce(sum(taxable), 0) FROM purchase_orders WHERE project_code = :c AND status = 'pending_approval' AND id <> :i"),
@@ -970,7 +1001,8 @@ def order(s: Session, oid: Any, viewer: str) -> dict[str, Any]:
     r = _get_order(s, oid)
     names = _names(s)
     v = vendor(s, r.vendor_id)
-    p = _project(s, r.project_code)
+    p = _project(s, r.project_code) if r.project_code else None
+    from .general import charge_label
     holders = approval_store.holders(s)
     steps = _steps(s, r.id) if r.submitted_at else []
     cur = next((x for x in steps if x.status == "pending"), None) if r.status == "pending_approval" else None
@@ -981,8 +1013,12 @@ def order(s: Session, oid: Any, viewer: str) -> dict[str, Any]:
     pol = policy(s)
     return {
         "id": str(r.id), "number": r.number, "status": r.status, "status_label": STATUS_LABELS[r.status],
-        "project": r.project_code, "project_name": p.name, "customer": p.customer, "city": p.city, "site_state": getattr(p, "site_state", None),
-        "vendor": v, "lines": [{**x, "category_label": cat_labels(s).get(x["category"], x["category"]),
+        "project": r.project_code, "project_name": p.name if p else None, "customer": p.customer if p else None,
+        "city": p.city if p else None, "site_state": getattr(p, "site_state", None) if p else None,
+        "charge_to": r.charge_to, "cost_centre": r.cost_centre,
+        "charge_label": None if p else charge_label(r.charge_to, r.cost_centre),
+        "request_id": str(r.request_id) if r.request_id else None,
+        "vendor": v, "lines": [{**x, "category_label": "Typed line" if x["category"] == "general" else cat_labels(s).get(x["category"], x["category"]),
                                 "gst_rate": f"{line_rate(x, r.gst_rate).normalize():f}", "hsn": x.get("hsn", ""),
                                 "amount": _money(Decimal(x["qty"]) * Decimal(x["rate"]))} for x in r.lines],
         "gst_summary": [{"rate": f"{rate.normalize():f}", "taxable": _money(v_), "gst": _money((v_ * rate / 100).quantize(CENT, ROUND_HALF_UP))}
@@ -1014,17 +1050,19 @@ def order(s: Session, oid: Any, viewer: str) -> dict[str, Any]:
 
 
 def orders(s: Session, code: str | None = None, status: str | None = None) -> list[dict[str, Any]]:
+    from .general import charge_label
     names = _names(s)
     rows = s.execute(text(
         "SELECT o.*, v.name AS vendor_name, p.name AS project_name, "
         "(SELECT a.duty FROM approval_steps a WHERE a.doc_type = 'purchase_order' AND a.doc_id = o.id AND a.status = 'pending' "
         " ORDER BY a.round DESC, a.seq LIMIT 1) AS waiting_duty "
-        "FROM purchase_orders o JOIN vendors v ON v.id = o.vendor_id JOIN projects p ON p.code = o.project_code "
+        "FROM purchase_orders o JOIN vendors v ON v.id = o.vendor_id LEFT JOIN projects p ON p.code = o.project_code "
         "WHERE (CAST(:c AS text) IS NULL OR o.project_code = :c) AND (CAST(:st AS text) IS NULL OR o.status = :st) "
         "ORDER BY o.created_at DESC"), {"c": code, "st": status}).all()
     return [{"id": str(r.id), "number": r.number, "status": r.status, "status_label": STATUS_LABELS[r.status],
              "waiting_for": ap.DUTIES[r.waiting_duty] if r.waiting_duty and r.status == "pending_approval" else None,
              "project": r.project_code, "project_name": r.project_name, "vendor": r.vendor_name, "vendor_id": str(r.vendor_id),
+             "charge_to": r.charge_to, "charge_label": None if r.project_code else charge_label(r.charge_to, r.cost_centre),
              "lines": len(r.lines), "summary": ", ".join(x["name"] for x in r.lines[:2]) + (f" and {len(r.lines) - 2} more" if len(r.lines) > 2 else ""),
              "taxable": _money(r.taxable), "total": _money(r.total), "returned": bool(r.return_note) and r.status == "draft",
              "delivery_date": r.delivery_date.isoformat() if r.delivery_date else None,

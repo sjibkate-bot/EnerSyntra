@@ -11,6 +11,7 @@ import {
   useItemMaster, useItems, useOverview, useProjectProcurement, useSite, useVendors,
 } from "../../lib/supply";
 import { LoadError, Loading } from "../Dashboard";
+import { ForWhat, GeneralOrderDialog, NewPurchase, forText } from "./General";
 
 const TABS = [
   { to: "/app/procurement", label: "Purchase orders" },
@@ -62,12 +63,13 @@ function OrdersTable({ rows, showProject = true }: { rows: OrderRow[]; showProje
   return (
     <div className="table-wrap">
       <table className="data">
-        <thead><tr><th>Order</th>{showProject && <th>Project</th>}<th>Vendor and lines</th><th>Status</th><th className="r">Before GST</th></tr></thead>
+        <thead><tr><th>Order</th>{showProject && <th>For</th>}<th>Vendor and lines</th><th>Status</th><th className="r">Before GST</th></tr></thead>
         <tbody>
           {rows.map((o) => (
             <tr key={o.id}>
               <td className="nowrap"><Link to={`/app/procurement/orders/${o.id}`}><strong>{o.number}</strong></Link><span className="sub">{ago(o.created_at)}</span></td>
-              {showProject && <td><Link to={`/app/procurement/projects/${o.project}`}>{o.project}</Link><span className="sub">{o.project_name}</span></td>}
+              {showProject && <td>{o.project ? <><Link to={`/app/procurement/projects/${o.project}`}>{o.project}</Link><span className="sub">{o.project_name}</span></>
+                : <span className="muted">{o.charge_label}</span>}</td>}
               <td>{o.vendor}<span className="sub">{o.summary}</span></td>
               <td><OrderStatusPill o={o} />{o.receipt && <span className="sub">{o.receipt === "full" ? "Fully received" : o.receipt === "partial" ? "Partly received" : "Not received yet"}</span>}</td>
               <td className="r num">{inr(o.taxable)}</td>
@@ -83,7 +85,9 @@ function OrdersTable({ rows, showProject = true }: { rows: OrderRow[]; showProje
 
 export function ProcurementOrders() {
   const q = useOverview();
+  const me = useMe().data;
   const [filter, setFilter] = useState<"open" | "all">("open");
+  const [adding, setAdding] = useState(false);
   if (q.isLoading) return <Loading />;
   if (q.error || !q.data) return <LoadError message={(q.error as Error)?.message ?? ""} />;
   const { orders, requests, policy } = q.data;
@@ -93,13 +97,14 @@ export function ProcurementOrders() {
   const shown = filter === "open" ? orders.filter((o) => o.status === "draft" || o.status === "pending_approval") : orders;
   const sum = (rows: OrderRow[]) => rows.reduce((t, o) => t + Number(o.taxable), 0);
   return (
-    <Shell title="Procurement" summary={`Orders are raised from each project's materials list. ${policy.describe}.`}
-           action={<Link className="btn btn-primary" to="/app/procurement/projects">New order from a project</Link>}>
+    <Shell title="Procurement" summary={`Project orders come from each project's materials list; office items and company assets are ordered directly. ${policy.describe}.`}
+           action={me && allows(me, "supply", "edit") ? <button className="btn btn-primary" onClick={() => setAdding(true)}>New purchase order</button> : undefined}>
+      {adding && <NewPurchase kind="order" canOrder onClose={() => setAdding(false)} />}
       <section className="panel kpis" aria-label="Key figures">
         <Kpi label="Waiting for approval" value={inrCompact(sum(waiting))} sub={`${waiting.length} orders`} />
         <Kpi label="Drafts" value={inrCompact(sum(drafts))} sub={`${drafts.length} orders, ${drafts.filter((d) => d.returned).length} sent back`} />
         <Kpi label="Approved" value={inrCompact(sum(approved))} sub={`${approved.length} orders, counted as committed`} />
-        <Kpi label="Requests waiting" value={String(requests.filter((r) => r.status === "pending").length)} sub="For material beyond the list" />
+        <Kpi label="Requests waiting" value={String(requests.filter((r) => r.status === "pending").length)} sub="For the Purchase head" />
       </section>
       <section className="panel" aria-labelledby="po-h">
         <div className="panel-head">
@@ -200,8 +205,8 @@ function RequestList({ rows, canDecide, me, onDecide, onWithdraw }: {
       {rows.map((r) => (
         <li key={r.id}>
           <div>
-            <Link to={`/app/procurement/requests/${r.id}`}><strong>{r.number}</strong></Link> · <Link to={`/app/procurement/projects/${r.project}`}>{r.project}</Link> {r.project_name}
-            <div className="muted">{r.lines.map((l) => `${l.name}: ${l.qty} ${l.unit}`).join("; ")} · about {inr(r.value)} at standard cost</div>
+            <Link to={`/app/procurement/requests/${r.id}`}><strong>{r.number}</strong></Link> · <ForWhat x={r} />
+            <div className="muted">{r.lines.map((l) => `${l.name}: ${l.qty} ${l.unit}`).join("; ")}{Number(r.value) > 0 ? ` · about ${inr(r.value)}` : ""}{r.ordered_on ? ` · ordered on ${r.ordered_on}` : ""}</div>
             <p className="inbox-reason">“{r.reason}”</p>
             <div className="muted">Raised by {r.requested_by}, {ago(r.requested_at)}
               {r.decided_by && <> · {r.status_label} by {r.decided_by}{r.decided_as === "delegate" ? " (standing in)" : ""}{r.decision_note ? `: ${r.decision_note}` : ""}</>}</div>
@@ -228,14 +233,14 @@ function RequestDecision({ req, approve, onClose, onDone }: { req: MaterialReque
     mutationFn: () => api(`/api/supply/requests/${req.id}/decision`, { method: "POST", body: JSON.stringify({ approve, note }) }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["supply"] }); qc.invalidateQueries({ queryKey: ["approvals"] });
-      onDone(approve ? `${req.number} approved: its lines are now on the ${req.project} materials list.` : `${req.number} returned.`);
+      onDone(approve ? (req.project ? `${req.number} approved: its lines are now on the ${req.project} materials list.` : `${req.number} approved: Purchase can now order it.`) : `${req.number} returned.`);
     },
     onError: (e) => setError(errorText(e)),
   });
   return (
     <Dialog title={`${approve ? "Approve" : "Return"} request ${req.number}`} onClose={onClose}>
       <form onSubmit={(e) => { e.preventDefault(); m.mutate(); }} noValidate>
-        <p>{req.lines.map((l) => `${l.name}: ${l.qty} ${l.unit}`).join("; ")} for {req.project}. About {inr(req.value)} at standard cost.</p>
+        <p>{req.lines.map((l) => `${l.name}: ${l.qty} ${l.unit}`).join("; ")} for {forText(req)}.{Number(req.value) > 0 ? ` About ${inr(req.value)}.` : ""}</p>
         <p className="inbox-reason">“{req.reason}”</p>
         <label className="field"><span className="field-label">{approve ? "Note (optional)" : "Why it is returned"}{!approve && <span className="req" aria-label="required"> *</span>}</span>
           <textarea className="full" rows={3} value={note} onChange={(e) => setNote(e.target.value)} />
@@ -264,13 +269,16 @@ export function ProcurementRequests() {
   const [deciding, setDeciding] = useState<{ req: MaterialRequest; approve: boolean } | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const withdraw = useWithdraw(setNotice);
+  const [adding, setAdding] = useState(false);
   if (q.isLoading || !me) return <Loading />;
   if (q.error || !q.data) return <LoadError message={(q.error as Error)?.message ?? ""} />;
   return (
-    <Shell title="Procurement" summary={`Material beyond a project's bill of materials is asked for here. The ${q.data.vendor_approver} approves; approved lines join the project's list.`}>
+    <Shell title="Procurement" summary={`Ask here for office items, a company asset, or material beyond a project's bill of materials. The ${q.data.vendor_approver} approves; Purchase then orders it.`}
+           action={<button className="btn btn-primary" onClick={() => setAdding(true)}>New request</button>}>
+      {adding && <NewPurchase kind="request" canOrder={false} onClose={() => setAdding(false)} />}
       <Notice text={notice} onClose={() => setNotice(null)} />
       <section className="panel" aria-labelledby="rq-h">
-        <div className="panel-head"><h2 id="rq-h">Requests for more material</h2><span className="aside">Raise one from a project's page</span></div>
+        <div className="panel-head"><h2 id="rq-h">Requests</h2></div>
         <div className="panel-body">
           <RequestList rows={q.data.requests} canDecide={q.data.can_approve_vendors} me={me.email}
                        onDecide={(req, approve) => setDeciding({ req, approve })} onWithdraw={(r) => withdraw.mutate(r)} />
@@ -286,6 +294,7 @@ export function RequestPage() {
   const me = useMe().data;
   const q = useQuery({ queryKey: ["supply", "request", id], queryFn: () => api<RequestDetail>(`/api/supply/requests/${id}`) });
   const [deciding, setDeciding] = useState<boolean | null>(null);
+  const [ordering, setOrdering] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const withdraw = useWithdraw(setNotice);
   if (q.isLoading || !me) return <Loading />;
@@ -297,11 +306,13 @@ export function RequestPage() {
         <div>
           <p className="crumbs"><Link to="/app/procurement/requests">Requests</Link> / {r.number}</p>
           <h1>Request {r.number}</h1>
-          <p>For <Link to={`/app/procurement/projects/${r.project}`}>{r.project} {r.project_name}</Link> · raised by {r.requested_by}, {date(r.requested_at)}</p>
+          <p>For <ForWhat x={r} /> · raised by {r.requested_by}, {date(r.requested_at)}</p>
         </div>
         <div className="head-actions">
           <span className={REQUEST_PILL[r.status]}>{r.status_label}</span>
           {r.can_withdraw && <button className="btn btn-ghost" onClick={() => withdraw.mutate(r)}>Withdraw</button>}
+          {!r.project && r.status === "approved" && r.orders.length === 0 && allows(me, "supply", "edit") &&
+            <button className="btn btn-primary" onClick={() => setOrdering(true)}>Raise purchase order</button>}
           {r.can_decide && <>
             <button className="btn btn-ghost" onClick={() => setDeciding(false)}>Return</button>
             <button className="btn btn-primary" onClick={() => setDeciding(true)}>Approve</button>
@@ -310,14 +321,14 @@ export function RequestPage() {
       </div>
       <Notice text={notice} onClose={() => setNotice(null)} />
       <section className="panel" aria-labelledby="rd-h">
-        <div className="panel-head"><h2 id="rd-h">What is asked for</h2><span className="aside">About {inr(r.value)} at standard cost</span></div>
+        <div className="panel-head"><h2 id="rd-h">What is asked for</h2>{Number(r.value) > 0 && <span className="aside">About {inr(r.value)}{r.project ? " at standard cost" : ", estimated"}</span>}</div>
         <div className="panel-body">
           <div className="table-wrap">
             <table className="data">
-              <thead><tr><th>Item</th><th className="r">Quantity</th><th className="r">Standard rate</th><th className="r">Value</th></tr></thead>
+              <thead><tr><th>Item</th><th className="r">Quantity</th><th className="r">{r.project ? "Standard rate" : "Estimated rate"}</th><th className="r">Value</th></tr></thead>
               <tbody>{r.lines.map((l, i) => (
-                <tr key={i}><td>{l.name}<span className="sub">{l.item_code}</span></td><td className="r num nowrap">{l.qty} {l.unit}</td>
-                  <td className="r num">{inr(l.budget_rate)}</td><td className="r num">{inr(Number(l.qty) * Number(l.budget_rate))}</td></tr>
+                <tr key={i}><td>{l.name}{l.item_code && <span className="sub">{l.item_code}</span>}</td><td className="r num nowrap">{l.qty} {l.unit}</td>
+                  <td className="r num">{Number(l.budget_rate) ? inr(l.budget_rate) : "–"}</td><td className="r num">{Number(l.budget_rate) ? inr(Number(l.qty) * Number(l.budget_rate)) : "–"}</td></tr>
               ))}</tbody>
             </table>
           </div>
@@ -329,7 +340,7 @@ export function RequestPage() {
         <section className="panel" aria-labelledby="ro-h">
           <div className="panel-head"><h2 id="ro-h">Ordered against it</h2></div>
           <div className="panel-body">
-            {r.orders.length === 0 ? <p className="empty">Not ordered yet. The lines are on {r.project}'s materials list, ready for an order.</p> : (
+            {r.orders.length === 0 ? <p className="empty">{r.project ? `Not ordered yet. The lines are on ${r.project}'s materials list, ready for an order.` : "Not ordered yet. Purchase raises the order from this page."}</p> : (
               <ul className="inbox">{r.orders.map((o) => (
                 <li key={o.id}><div><Link to={`/app/procurement/orders/${o.id}`}><strong>{o.number}</strong></Link> · {o.vendor}
                   <div className="muted">{o.lines.map((l) => `${l.name}: ${l.qty} ${l.unit}`).join("; ")}</div></div>
@@ -339,6 +350,7 @@ export function RequestPage() {
           </div>
         </section>
       )}
+      {ordering && <GeneralOrderDialog initial="overhead" request={r} onClose={() => setOrdering(false)} />}
       {deciding !== null && <RequestDecision req={r} approve={deciding} onClose={() => setDeciding(null)} onDone={(m) => { setDeciding(null); setNotice(m); }} />}
     </div>
   );

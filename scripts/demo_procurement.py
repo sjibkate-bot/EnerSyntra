@@ -57,6 +57,12 @@ VENDORS: list[dict[str, Any]] = [
      "msme_category": "medium", "udyam_number": "UDYAM-MH-20-0103345",
      "payment_terms": "20% advance with the order; balance within 30 days of each delivery.",
      "bank": ("Shakti Mounting Structures Pvt Ltd", "HDFC Bank", "50200041237718", "HDFC0000913", "Ambad, Nashik")},
+    {"name": "Sahyadri Office Supplies", "contact_name": "Vaishali Kale", "phone": "98500 41762", "email": "orders@sahyadrioffice.example",
+     "address": "Shop 4, Kothrud, Pune", "city": "Pune", "payment_days": 15,
+     "supplies": [{"category": "consumable", "makes": [], "lead_days": 2}], "approve": True,
+     "charge_terms": [{"kind": "freight", "basis": "included"}], "gstin": "27ABMPK4417C1Z6",
+     "payment_terms": "Full payment within 15 days of delivery.",
+     "bank": ("Sahyadri Office Supplies", "Cosmos Co-operative Bank", "0451002318874", "COSB0000045", "Kothrud, Pune")},
     {"name": "Patil Electricals", "contact_name": "Sachin Patil", "phone": "98220 64410", "email": "patil.electricals@example.com",
      "address": "Bhosari, Pune", "city": "Pune", "payment_days": 15,
      "supplies": [{"category": "service", "makes": []}, {"category": "bos", "makes": []}], "approve": True, "gstin": "27ABCPP4410D1Z6",
@@ -224,3 +230,36 @@ def seed_receiving(s: Session) -> None:
                                         "lines": [{"material_id": mid, "qty": 140, "rate": "4150"}]}, FINANCE_HEAD)
     stores.issue(s, who(PURCHASE), {"project": "PRJ-005", "issued_on": today, "note": "Second lot to site for the east block",
                                     "lines": [{"item_code": "STR-RCC", "qty": 100}]}, PURCHASE)
+
+
+def seed_general(s: Session) -> None:
+    """Purchases not for a project: drinking water and paper for the head office (approved, ordered, received) and a request
+    for an insulation tester for the service team (waiting for the Purchase head)."""
+    from enersynvra.api.finance import _poster
+    from enersynvra.supply import general
+
+    tid = s.execute(text("SELECT current_setting('app.tenant_id')")).scalar_one()
+
+    def who(email: str) -> Any:
+        r = s.execute(text("SELECT id, email, full_name, role FROM users WHERE email = :e"), {"e": email}).one()
+        return _poster(s, Principal(r[0], tid, r[1], r[2], r[3]))
+
+    today = dt.date.today().isoformat()
+    water = [{"name": "Drinking water, 20 litre can", "unit": "can", "qty": 40, "rate": "40", "gst_rate": "18", "hsn": "2201"},
+             {"name": "A4 paper, 75 gsm, 500 sheets", "unit": "ream", "qty": 20, "rate": "290", "gst_rate": "12", "hsn": "4802"}]
+    req = general.raise_request(s, {"charge_to": "overhead", "cost_centre": "Head office", "lines": water,
+                                    "reason": "Drinking water and printer paper for the head office for January."}, "service@iniksa.com")
+    proc.decide_request(s, req["id"], PURCHASE_HEAD, True, "")
+    vid = s.execute(text("SELECT id FROM vendors WHERE name = 'Sahyadri Office Supplies'")).scalar_one()
+    o = general.create_order(s, {"request_id": req["id"], "vendor_id": str(vid), "note": "Usual monthly order; same rates as December.",
+                                 "lines": [{**water[0], "rate": "38"}, {**water[1], "rate": "285"}]}, PURCHASE)
+    proc.submit_order(s, o["id"], PURCHASE)
+    for approver in (PURCHASE_HEAD, FINANCE_HEAD, "owner@iniksa.com"):
+        proc.decide_order(s, o["id"], approver, True, "")
+    stores.record_receipt(s, who(PURCHASE), o["id"], {"received_on": today, "challan_no": "SOS/2612/088",
+                                                      "lines": [{"material_id": x["material_id"], "received": x["qty"]} for x in o["lines"]]},
+                          PURCHASE)
+    general.raise_request(s, {"charge_to": "asset", "cost_centre": "Service and O&M",
+                              "reason": "The service team's insulation tester failed calibration; needed for AMC visits.",
+                              "lines": [{"name": "Insulation resistance tester, 5 kV", "unit": "nos", "qty": 1, "rate": "48000",
+                                         "gst_rate": "18", "hsn": "9030"}]}, "service@iniksa.com")

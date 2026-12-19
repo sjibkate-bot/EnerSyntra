@@ -9,6 +9,7 @@ import { CATEGORY_LABEL, Charge, Order, useOrder, useReceiving } from "../../lib
 import { LoadError, Loading } from "../Dashboard";
 import { ChargesEditor, DraftLine, LineEditor, Notice, OrderStatusPill, errorText } from "./ProcurementPages";
 import { ReceivingPanel } from "./Receiving";
+import { GLine, GeneralLines } from "./General";
 
 export default function OrderDetail() {
   const { id = "" } = useParams();
@@ -26,9 +27,10 @@ export default function OrderDetail() {
     <div className="page">
       <div className="page-head">
         <div>
-          <p className="crumbs"><Link to="/app/procurement">Procurement</Link> / <Link to={`/app/procurement/projects/${o.project}`}>{o.project}</Link> / {o.number}</p>
+          <p className="crumbs"><Link to="/app/procurement">Procurement</Link> / {o.project ? <Link to={`/app/procurement/projects/${o.project}`}>{o.project}</Link> : "Not for a project"} / {o.number}</p>
           <h1>Purchase order {o.number}</h1>
-          <p>{o.vendor.name} · for {o.project} {o.project_name} ({o.customer}) · raised by {o.created_by}, {ago(o.created_at)}</p>
+          <p>{o.vendor.name} · for {o.project ? `${o.project} ${o.project_name} (${o.customer})` : o.charge_label}
+            {o.request_id && <> · from <Link to={`/app/procurement/requests/${o.request_id}`}>its request</Link></>} · raised by {o.created_by}, {ago(o.created_at)}</p>
         </div>
         <div className="head-actions">
           <OrderStatusPill o={{ ...o, waiting_for: o.approval.current_label, returned: !!o.return_note }} />
@@ -45,11 +47,26 @@ export default function OrderDetail() {
       {o.closed && (
         <div className="notice" role="status"><span>
           {o.closed.short ? "Closed short" : "Closed with nothing received"} by {o.closed.by}{o.closed.at ? `, ${date(o.closed.at)}` : ""}: “{o.closed.reason}”.
-          {" "}{inr(o.closed.released)} went back to {o.project}'s budget and the open quantities to its <Link to={`/app/procurement/projects/${o.project}`}>materials list</Link>, ready to order from another vendor.
+          {o.project ? <>{" "}{inr(o.closed.released)} went back to {o.project}'s budget and the open quantities to its <Link to={`/app/procurement/projects/${o.project}`}>materials list</Link>, ready to order from another vendor.</>
+            : <>{" "}{inr(o.closed.released)} is no longer committed.</>}
         </span></div>
       )}
 
       <div className="grid-2 po-grid">
+        {b.none ? (
+        <section className="panel" aria-labelledby="bud-h">
+          <div className="panel-head"><h2 id="bud-h">What it is for</h2></div>
+          <div className="panel-body">
+            <p><strong>{o.charge_label}</strong></p>
+            <dl className="po-total">
+              <dt>Goods on this order</dt><dd>{inr2(b.order_value)}</dd>
+              {Number(b.charges) > 0 && <><dt>Freight and other charges</dt><dd>{inr2(b.charges)}</dd></>}
+            </dl>
+            <p className="fine">{o.charge_to === "asset" ? "Recorded as a company asset when received." : "Charged to the cost centre's office expenses when received."} Not part of any project's budget; delivered to the office.</p>
+            {o.note && <p className="inbox-reason">Note for approvers: “{o.note}”</p>}
+          </div>
+        </section>
+        ) : (
         <section className="panel" aria-labelledby="bud-h">
           <div className="panel-head"><h2 id="bud-h">Against the budget</h2></div>
           <div className="panel-body">
@@ -70,6 +87,7 @@ export default function OrderDetail() {
             {o.note && <p className="inbox-reason">Note for approvers: “{o.note}”</p>}
           </div>
         </section>
+        )}
         <section className="panel" aria-labelledby="ap-h">
           <div className="panel-head"><h2 id="ap-h">Approval</h2></div>
           <div className="panel-body">
@@ -120,7 +138,7 @@ function OrderLines({ o }: { o: Order }) {
                 <td>{l.name}<span className="sub">{l.category_label}{l.hsn ? ` · HSN ${l.hsn}` : ""}{l.promised_on ? ` · promised by ${date(l.promised_on)}` : ""}</span></td>
                 <td>{l.make || <span className="muted">Any</span>}</td>
                 <td className="r num nowrap">{l.qty} {l.unit}</td>
-                <td className={`r num${Number(l.rate) > Number(l.budget_rate) ? " bad-text" : ""}`}>{inr2(l.rate)}<span className="sub">budget {inr(l.budget_rate)}</span></td>
+                <td className={`r num${Number(l.rate) > Number(l.budget_rate) ? " bad-text" : ""}`}>{inr2(l.rate)}{o.project && <span className="sub">budget {inr(l.budget_rate)}</span>}</td>
                 <td className="r num">{l.gst_rate}%</td>
                 <td className="r num">{inr2(l.amount)}</td>
               </tr>
@@ -147,6 +165,9 @@ function DraftEditor({ o, onSaved }: { o: Order; onSaved: (m: string) => void })
   const vendors = o.vendors ?? [];
   const [vendorId, setVendorId] = useState(o.vendor.id);
   const [lines, setLines] = useState<DraftLine[]>([]);
+  const general = !o.project;
+  const [glines, setGlines] = useState<GLine[]>(o.lines.map((l) => ({ material_id: l.material_id, item_code: l.item_code ?? null, name: l.name, unit: l.unit,
+    qty: l.qty, rate: l.rate, gst_rate: l.gst_rate, hsn: l.hsn ?? "" })));
   const [charges, setCharges] = useState<Charge[]>(o.charges.map((c) => ({ kind: c.kind, label: c.label, basis: c.basis, value: c.value })));
   const [promised, setPromised] = useState<Record<string, string>>(Object.fromEntries(o.lines.map((l) => [l.material_id, l.promised_on ?? ""])));
   // Only dates someone set count as agreed; untouched lines keep following the lead time.
@@ -160,9 +181,14 @@ function DraftEditor({ o, onSaved }: { o: Order; onSaved: (m: string) => void })
   const vendor = vendors.find((v) => v.id === vendorId) ?? (vendorId === o.vendor.id ? o.vendor : undefined);
   // Lines on this draft count as available to it again while editing.
   const materials = o.materials ?? [];
-  const chosen = lines.filter((l) => l.on);
+  const chosen = general
+    ? glines.filter((l) => l.name.trim()).map((l) => ({ material_id: l.material_id ?? "", qty: l.qty, rate: l.rate, make: "", on: true }))
+    : lines.filter((l) => l.on);
   const body = () => JSON.stringify({ vendor_id: vendorId, ...f, delivery_date: f.delivery_date || null, charges,
-    lines: chosen.map((l) => ({ ...l, promised_on: touched.has(l.material_id) ? promised[l.material_id] || null : null })),
+    lines: general
+      ? glines.filter((l) => l.name.trim()).map((l) => ({ ...l, item_code: l.item_code || undefined,
+        promised_on: l.material_id && touched.has(l.material_id) ? promised[l.material_id] || null : null }))
+      : chosen.map((l) => ({ ...l, promised_on: touched.has(l.material_id) ? promised[l.material_id] || null : null })),
     payment_days: f.payment_days === "" ? null : Number(f.payment_days) });
   // Choosing another vendor brings that vendor's payment terms, which can then be changed for this order.
   const pickVendor = (id: string) => {
@@ -208,19 +234,21 @@ function DraftEditor({ o, onSaved }: { o: Order; onSaved: (m: string) => void })
           </label>
           <label className="field"><span className="field-label">Deliver by</span>
             <input type="date" value={f.delivery_date} onChange={(e) => setF({ ...f, delivery_date: e.target.value })} /></label>
+          {general ? <div className="field"><span className="field-label">Deliver to</span><span>The office</span></div> : (
           <label className="field"><span className="field-label">Deliver to</span>
             <select value={f.deliver_to} onChange={(e) => setF({ ...f, deliver_to: e.target.value as "site" | "store" })}>
               <option value="site">Project site</option><option value="store">Our store</option>
-            </select></label>
+            </select></label>)}
           <div className="field"><span className="field-label">GST</span><span className="field-hint">Each line at its item's rate, from the item master.</span></div>
         </div>
-        <div style={{ marginTop: 18 }}><LineEditor materials={materials} vendor={vendor} lines={lines} setLines={setLines} /></div>
+        <div style={{ marginTop: 18 }}>{general ? <GeneralLines lines={glines} setLines={setGlines} />
+          : <LineEditor materials={materials} vendor={vendor} lines={lines} setLines={setLines} />}</div>
         <p className="muted">{chosen.length} {chosen.length === 1 ? "line" : "lines"} · goods {inr2(taxable)} before GST · GST at each item's rate when saved</p>
         {chosen.length > 0 && (
           <div className="promised">
             <h3 className="vd-section">Promised delivery</h3>
             <p className="field-hint">Suggested from the vendor's lead time, or the item's. Change it to what the vendor has committed.</p>
-            {chosen.map((l) => {
+            {chosen.filter((l) => l.material_id).map((l) => {
               const m = materials.find((x) => x.id === l.material_id);
               const line = o.lines.find((x) => x.material_id === l.material_id);
               return (
@@ -265,7 +293,7 @@ function Decision({ o, approve, onClose, onDone }: { o: Order; approve: boolean;
     mutationFn: () => api<Order>(`/api/supply/orders/${o.id}/decision`, { method: "POST", body: JSON.stringify({ approve, note }) }),
     onSuccess: (r) => {
       qc.invalidateQueries({ queryKey: ["supply"] }); qc.invalidateQueries({ queryKey: ["approvals"] });
-      onDone(!approve ? `${o.number} sent back to Purchase.` : r.status === "approved" ? `${o.number} approved. It is now committed on ${o.project} and can be printed.` : `Approved. Waiting for the ${r.approval.current_label} next.`);
+      onDone(!approve ? `${o.number} sent back to Purchase.` : r.status === "approved" ? (o.project ? `${o.number} approved. It is now committed on ${o.project} and can be printed.` : `${o.number} approved. It can now be printed and sent to the vendor.`) : `Approved. Waiting for the ${r.approval.current_label} next.`);
     },
     onError: (e) => setError(errorText(e)),
   });
@@ -273,7 +301,7 @@ function Decision({ o, approve, onClose, onDone }: { o: Order; approve: boolean;
   return (
     <Dialog title={`${approve ? "Approve" : "Send back"} ${o.number}`} onClose={onClose}>
       <form onSubmit={(e) => { e.preventDefault(); m.mutate(); }} noValidate>
-        <p>{o.vendor.name}: {inr2(o.taxable)} before GST, {inr2(o.total)} with GST, for {o.project}.</p>
+        <p>{o.vendor.name}: {inr2(o.taxable)} before GST, {inr2(o.total)} with GST, for {o.project ?? o.charge_label}.</p>
         {over && approve && <p className="bad-text">Some rates are above budget{Number(o.budget.project_over_by) > 0 ? " and the project would go over its budget" : ""}.</p>}
         <label className="field"><span className="field-label">{approve ? "Note (optional)" : "What should change"}{!approve && <span className="req" aria-label="required"> *</span>}</span>
           <textarea className="full" rows={3} value={note} onChange={(e) => setNote(e.target.value)} />
@@ -306,7 +334,7 @@ function CloseOrder({ o, onClose, onDone }: { o: Order; onClose: () => void; onD
       <form onSubmit={(e) => { e.preventDefault(); m.mutate(); }} noValidate>
         <p>{received
           ? "Part of this order has arrived. What was received stays on the order and can still be billed; the rest is closed."
-          : "Nothing has been received on this order, so all of it is closed."} The open quantities go back to {o.project}'s materials list and their value back to its budget, so they can be ordered from another vendor.</p>
+          : "Nothing has been received on this order, so all of it is closed."}{o.project ? ` The open quantities go back to ${o.project}'s materials list and their value back to its budget, so they can be ordered from another vendor.` : " The rest is no longer committed and can be ordered from another vendor."}</p>
         {lines.length > 0 && (
           <div className="table-wrap">
             <table className="data">

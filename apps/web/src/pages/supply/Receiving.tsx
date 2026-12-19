@@ -96,7 +96,7 @@ export function ReceiptList({ rows, showOrder = false }: { rows: Receipt[]; show
       {rows.map((g) => (
         <li key={g.id}>
           <div>
-            <Link to={`/app/procurement/receipts/${g.id}`}><strong>{g.number}</strong></Link> · {date(g.received_on)} · at the {g.location === "site" ? `${g.project} site` : "store"}
+            <Link to={`/app/procurement/receipts/${g.id}`}><strong>{g.number}</strong></Link> · {date(g.received_on)} · {g.location === "site" ? `at the ${g.project} site` : g.location === "office" ? "at the office" : "at the store"}
             {showOrder && <> · <Link to={`/app/procurement/orders/${g.order_id}`}>{g.order_number}</Link> {g.vendor}</>}
             <div className="muted">Challan {g.challan_no}{g.vehicle_no && `, vehicle ${g.vehicle_no}`} · {inr(g.value)} accepted at landed cost · by {g.created_by}</div>
             <div className="muted">{g.lines.map((l) => `${l.name}: ${l.accepted} ${l.unit} accepted${Number(l.rejected) ? `, ${l.rejected} rejected (${l.reject_reason})` : ""}`).join("; ")}</div>
@@ -137,7 +137,7 @@ export function BillList({ rows, canCancel, onDecide, showOrder = false }: {
             {b.bill_number && <div className="muted">In Finance as {b.bill_number}{b.status === "released" && b.decided_by ? `; released by ${b.decided_by}: “${b.decision_note}”` : ""}</div>}
             {b.price_difference && Number(b.price_difference) !== 0 && (
               <div className={Number(b.price_difference) > 0 ? "bad-text" : "good-text"}>
-                {Number(b.price_difference) > 0 ? "Over" : "Under"} the order value of {inr2(b.order_value ?? "0")} by {inr2(Math.abs(Number(b.price_difference)))}, {Number(b.price_difference) > 0 ? "charged to" : "credited to"} {b.project ?? "the project"}
+                {Number(b.price_difference) > 0 ? "Over" : "Under"} the order value of {inr2(b.order_value ?? "0")} by {inr2(Math.abs(Number(b.price_difference)))}, {Number(b.price_difference) > 0 ? "charged to" : "credited to"} {b.project ?? b.charge_label ?? "the project"}
               </div>
             )}
             {b.status === "cancelled" && <div className="muted">Cancelled by {b.decided_by}: “{b.decision_note}”</div>}
@@ -163,7 +163,7 @@ function ReceiveDialog({ order, r, onClose, onDone }: { order: Order; r: Receivi
     mutationFn: () => api<Receipt>(`/api/supply/orders/${order.id}/receipts`, {
       method: "POST", body: JSON.stringify({ ...f, lines: Object.entries(lines).map(([material_id, x]) => ({ material_id, ...x })) }),
     }),
-    onSuccess: (g) => { invalidate(qc); onDone(`${g.number} recorded: ${inr(g.value)} accepted${g.location === "site" ? ` and charged to ${g.project}` : " into the store"}.`); },
+    onSuccess: (g) => { invalidate(qc); onDone(`${g.number} recorded: ${inr(g.value)} accepted${g.location === "site" ? ` and charged to ${g.project}` : g.location === "office" ? ` at the office, ${order.charge_to === "asset" ? "as a company asset" : `charged to ${order.cost_centre}`}` : " into the store"}.`); },
     onError: (e) => setError(errorText(e)),
   });
   const set = (id: string, k: string, v: string) => setLines({ ...lines, [id]: { ...lines[id], [k]: v } });
@@ -171,10 +171,11 @@ function ReceiveDialog({ order, r, onClose, onDone }: { order: Order; r: Receivi
     <Dialog title={`Goods received against ${order.number}`} onClose={onClose} wide>
       <form onSubmit={(e) => { e.preventDefault(); setError(null); m.mutate(); }} noValidate>
         <div className="form-grid">
+          {order.project ? (
           <label className="field"><span className="field-label">Received at</span>
             <select value={f.location} onChange={(e) => setF({ ...f, location: e.target.value as "site" | "store" })}>
               <option value="site">{order.project} site (charged to the project now)</option><option value="store">Our store (into stock)</option>
-            </select></label>
+            </select></label>) : <div className="field"><span className="field-label">Received at</span><span>The office ({order.charge_label})</span></div>}
           <label className="field"><span className="field-label">Date received</span>
             <input type="date" max={today()} value={f.received_on} onChange={(e) => setF({ ...f, received_on: e.target.value })} /></label>
           <label className="field"><span className="field-label">Delivery challan number<span className="req" aria-label="required"> *</span></span>

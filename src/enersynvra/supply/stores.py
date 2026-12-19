@@ -138,8 +138,9 @@ def record_receipt(s: Session, poster: docs.Poster, oid: Any, body: dict[str, An
     on = _date(body.get("received_on") or _today().isoformat(), "Date received")
     if o.approved_at and on < o.approved_at.date():
         raise ProcError("The goods cannot be received before the order was approved.")
-    location = body.get("location") or o.deliver_to
-    if location not in ("site", "store"):
+    general = o.project_code is None
+    location = "office" if general else (body.get("location") or o.deliver_to)
+    if location not in ("site", "store", "office"):
         raise ProcError("Received at the site or the store.")
     challan = " ".join(str(body.get("challan_no") or "").split())[:40]
     if not challan:
@@ -180,7 +181,7 @@ def record_receipt(s: Session, poster: docs.Poster, oid: Any, body: dict[str, An
         if dup:
             raise ProcError(f"{x['name']}: serial number {sorted(dup)[0]} is entered twice.")
         seen_serials.update(serials)
-        if serials:
+        if serials and not general:
             hit = s.execute(text("SELECT ref_number, sn FROM stock_moves, jsonb_array_elements_text(serials) sn "
                                  "WHERE kind = 'receipt' AND sn = ANY(:sns) LIMIT 1"), {"sns": serials}).first()
             if hit:
@@ -207,10 +208,17 @@ def record_receipt(s: Session, poster: docs.Poster, oid: Any, body: dict[str, An
         by_class[cls] = by_class.get(cls, Decimal(0)) + v
         if to_project(x):
             issued_class[cls] = issued_class.get(cls, Decimal(0)) + v
-    warehouse = STORE if location == "store" else f"SITE-{o.project_code}"
-    dims = {"project": o.project_code, "warehouse": warehouse}
-    jid = _post(poster, f"GRN-{gid}", "GRN_POSTED", on, number, "value", by_class, {"document_type": "PO"}, dims)
-    iid = _post(poster, f"GRN-{gid}-SITE", "MATERIAL_ISSUED", on, number, "cost", issued_class, {}, dims) if issued_class else None
+    if general:
+        # Office and overheads go to the cost centre's expense, assets to the asset account; nothing enters the store.
+        doc_type = "PO_OVERHEAD" if o.charge_to == "overhead" else "PO_ASSET"
+        gdims = {"cost_centre": o.cost_centre} if o.cost_centre else {}
+        jid = _post(poster, f"GRN-{gid}", "GRN_POSTED", on, number, "value", {"OTHER": value}, {"document_type": doc_type}, gdims)
+        iid = None
+    else:
+        warehouse = STORE if location == "store" else f"SITE-{o.project_code}"
+        dims = {"project": o.project_code, "warehouse": warehouse}
+        jid = _post(poster, f"GRN-{gid}", "GRN_POSTED", on, number, "value", by_class, {"document_type": "PO"}, dims)
+        iid = _post(poster, f"GRN-{gid}-SITE", "MATERIAL_ISSUED", on, number, "cost", issued_class, {}, dims) if issued_class else None
     s.execute(text(
         "INSERT INTO goods_receipts (id, tenant_id, number, order_id, project_code, vendor_id, location, received_on, challan_no, vehicle_no, "
         "lines, value, note, journal_id, issue_journal_id, created_by) VALUES (:id, current_setting('app.tenant_id')::uuid, :n, :o, :c, :v, "
@@ -219,7 +227,7 @@ def record_receipt(s: Session, poster: docs.Poster, oid: Any, body: dict[str, An
          "veh": " ".join(str(body.get("vehicle_no") or "").split())[:20], "l": json.dumps(lines), "val": value,
          "nt": " ".join(str(body.get("note") or "").split())[:1000], "j": jid, "ij": iid, "e": email})
     for x in lines:
-        if Decimal(x["accepted"]) == 0:
+        if Decimal(x["accepted"]) == 0 or general:
             continue
         _move(s, o.project_code if to_project(x) else STORE, x, Decimal(x["accepted"]),
               (Decimal(x["accepted"]) * Decimal(x["landed_rate"])).quantize(CENT, ROUND_HALF_UP), "receipt", "goods_receipt", gid, number,
@@ -237,9 +245,16 @@ def _move(s: Session, location: str, x: dict[str, Any], qty: Decimal, value: Dec
          "rt": ref_type, "ri": ref_id, "rn": ref_number, "fp": for_project, "sn": json.dumps(serials), "e": email})
 
 
+def _charge_label(r: Any) -> str | None:
+    from .general import charge_label
+    if getattr(r, "project_code", None) or not getattr(r, "charge_to", None):
+        return None
+    return charge_label(r.charge_to, r.cost_centre)
+
+
 def _receipt_row(r: Any, names: dict[str, str], labels: dict[str, str]) -> dict[str, Any]:
     return {"id": str(r.id), "number": r.number, "order_id": str(r.order_id), "order_number": getattr(r, "order_number", None),
-            "project": r.project_code, "vendor": getattr(r, "vendor_name", None), "location": r.location,
+            "project": r.project_code, "charge_label": _charge_label(r), "vendor": getattr(r, "vendor_name", None), "location": r.location,
             "received_on": r.received_on.isoformat(), "challan_no": r.challan_no, "vehicle_no": r.vehicle_no,
             "lines": [{**x, "category_label": labels.get(x["category"], x["category"])} for x in r.lines],
             "value": _money(r.value), "note": r.note, "posted": bool(r.journal_id),
@@ -248,7 +263,7 @@ def _receipt_row(r: Any, names: dict[str, str], labels: dict[str, str]) -> dict[
 
 
 def receipt(s: Session, gid: Any) -> dict[str, Any]:
-    r = s.execute(text("SELECT g.*, o.number AS order_number, v.name AS vendor_name FROM goods_receipts g "
+    r = s.execute(text("SELECT g.*, o.number AS order_number, o.charge_to, o.cost_centre, v.name AS vendor_name FROM goods_receipts g "
                        "JOIN purchase_orders o ON o.id = g.order_id JOIN vendors v ON v.id = g.vendor_id WHERE g.id = :i"), {"i": gid}).first()
     if not r:
         raise ProcError("Goods receipt not found.", 404)
@@ -258,7 +273,8 @@ def receipt(s: Session, gid: Any) -> dict[str, Any]:
 def receipts(s: Session, order_id: Any = None, project: str | None = None) -> list[dict[str, Any]]:
     names = _names(s)
     rows = s.execute(text(
-        "SELECT g.*, o.number AS order_number, v.name AS vendor_name FROM goods_receipts g JOIN purchase_orders o ON o.id = g.order_id "
+        "SELECT g.*, o.number AS order_number, o.charge_to, o.cost_centre, v.name AS vendor_name FROM goods_receipts g "
+        "JOIN purchase_orders o ON o.id = g.order_id "
         "JOIN vendors v ON v.id = g.vendor_id WHERE (CAST(:o AS uuid) IS NULL OR g.order_id = CAST(:o AS uuid)) "
         "AND (CAST(:p AS text) IS NULL OR g.project_code = :p) ORDER BY g.received_on DESC, g.number DESC"),
         {"o": str(order_id) if order_id else None, "p": project}).all()
@@ -450,6 +466,9 @@ def _post_bill(s: Session, poster: docs.Poster, o: Any, ref: str, on: dt.date, t
 
     def post_difference() -> str:
         try:
+            if o.project_code is None:
+                return poster.post(f"PPV-{key}", "PURCHASE_PRICE_DIFFERENCE", on, o.number, {"difference": diff},
+                                   {"charge_to": o.charge_to}, {"cost_centre": o.cost_centre} if o.cost_centre else {})
             return poster.post(f"PPV-{key}", "PURCHASE_PRICE_DIFFERENCE", on, o.number, {"difference": diff}, {},
                                {"project": o.project_code})
         except docs.FinanceError as e:
@@ -563,7 +582,8 @@ def cancel(s: Session, mid: Any, email: str, note: str) -> dict[str, Any]:
 
 def _match_row(r: Any, names: dict[str, str], viewer: str, can_release: bool) -> dict[str, Any]:
     return {"id": str(r.id), "order_id": str(r.order_id), "order_number": getattr(r, "order_number", None),
-            "project": getattr(r, "project_code", None), "vendor": getattr(r, "vendor_name", None), "reference": r.reference,
+            "project": getattr(r, "project_code", None), "charge_label": _charge_label(r), "vendor": getattr(r, "vendor_name", None),
+            "reference": r.reference,
             "bill_date": r.bill_date.isoformat(), "lines": r.lines, "gst_rate": f"{r.gst_rate.normalize():f}", "taxable": _money(r.taxable),
             "gst": _money(r.gst), "total": _money(r.taxable + r.gst), "problems": r.problems, "status": r.status,
             "status_label": MATCH_LABELS[r.status], "bill_number": getattr(r, "bill_numbers", None) or getattr(r, "bill_number", None),
@@ -574,7 +594,7 @@ def _match_row(r: Any, names: dict[str, str], viewer: str, can_release: bool) ->
             "can_release": r.status == "held" and can_release and r.created_by != viewer}
 
 
-_MATCH_SQL = ("SELECT m.*, o.number AS order_number, o.project_code, v.name AS vendor_name, f.number AS bill_number, "
+_MATCH_SQL = ("SELECT m.*, o.number AS order_number, o.project_code, o.charge_to, o.cost_centre, v.name AS vendor_name, f.number AS bill_number, "
               "(SELECT string_agg(fd.number, ', ' ORDER BY fd.number) FROM finance_documents fd WHERE fd.id::text IN "
               " (SELECT jsonb_array_elements_text(m.bill_ids))) AS bill_numbers FROM bill_matches m "
               "JOIN purchase_orders o ON o.id = m.order_id JOIN vendors v ON v.id = m.vendor_id "
@@ -649,8 +669,8 @@ def _billed_by_receipt(s: Session, order_ids: list[Any]) -> dict[tuple[str, str]
 def receipt_register(s: Session, f: dict[str, Any]) -> list[dict[str, Any]]:
     names = _names(s)
     rows = s.execute(text(
-        "SELECT g.*, o.number AS order_number, v.name AS vendor_name, p.name AS project_name FROM goods_receipts g "
-        "JOIN purchase_orders o ON o.id = g.order_id JOIN vendors v ON v.id = g.vendor_id JOIN projects p ON p.code = g.project_code "
+        "SELECT g.*, o.number AS order_number, o.charge_to, o.cost_centre, v.name AS vendor_name, p.name AS project_name FROM goods_receipts g "
+        "JOIN purchase_orders o ON o.id = g.order_id JOIN vendors v ON v.id = g.vendor_id LEFT JOIN projects p ON p.code = g.project_code "
         "WHERE (CAST(:fr AS date) IS NULL OR g.received_on >= CAST(:fr AS date)) AND (CAST(:to AS date) IS NULL OR g.received_on <= CAST(:to AS date)) "
         "AND (CAST(:v AS uuid) IS NULL OR g.vendor_id = CAST(:v AS uuid)) AND (CAST(:p AS text) IS NULL OR g.project_code = :p) "
         "AND (CAST(:loc AS text) IS NULL OR g.location = :loc) ORDER BY g.received_on DESC, g.number DESC"),
@@ -658,6 +678,12 @@ def receipt_register(s: Session, f: dict[str, Any]) -> list[dict[str, Any]]:
          "loc": f.get("location") or None}).all()
     billed = _billed_by_receipt(s, list({r.order_id for r in rows}))
     labels = cat_labels(s)
+    from .general import charge_label
+    charge = {str(o.id): charge_label(o.charge_to, o.cost_centre) for o in s.execute(text(
+        "SELECT id, charge_to, cost_centre FROM purchase_orders WHERE project_code IS NULL"))}
+
+    def general_label(oid: Any) -> str:
+        return charge.get(str(oid), "")
     out = []
     for r in rows:
         row = _receipt_row(r, names, labels)
@@ -667,7 +693,7 @@ def receipt_register(s: Session, f: dict[str, Any]) -> list[dict[str, Any]]:
             x["billed"] = _qty(b)
             x["unbilled"] = _qty(Decimal(x["accepted"]) - b)
             unbilled += (Decimal(x["accepted"]) - b) * Decimal(x.get("landed_rate") or x["rate"])
-        row.update({"project_name": r.project_name, "unbilled_value": _money(unbilled.quantize(CENT, ROUND_HALF_UP)),
+        row.update({"project_name": r.project_name or general_label(r.order_id), "unbilled_value": _money(unbilled.quantize(CENT, ROUND_HALF_UP)),
                     "bill_state": "billed" if unbilled <= 0 else ("none" if unbilled >= r.value else "partly"),
                     "accepted_qty": _qty(sum((Decimal(x["accepted"]) for x in row["lines"]), Decimal(0))),
                     "rejected_qty": _qty(sum((Decimal(x["rejected"]) for x in row["lines"]), Decimal(0)))})
@@ -684,6 +710,8 @@ def receipt_detail(s: Session, gid: Any) -> dict[str, Any]:
     r = s.execute(text("SELECT journal_id, issue_journal_id, order_id FROM goods_receipts WHERE id = :i"), {"i": gid}).one()
     row = next((x for x in receipt_register(s, {}) if x["id"] == g["id"]), g)
     journals = [j for j in (r.journal_id or "").split(",") + (r.issue_journal_id or "").split(",") if j]
+    if not g["project"]:
+        return {**row, "journals": journals, "customer": None, "city": None}
     p = s.execute(text("SELECT p.name, pa.name AS customer, p.city FROM projects p JOIN parties pa ON pa.id = p.party_id WHERE p.code = :c"),
                   {"c": g["project"]}).one()
     return {**row, "journals": journals, "project_name": p.name, "customer": p.customer, "city": p.city}
