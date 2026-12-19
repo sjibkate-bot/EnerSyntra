@@ -49,20 +49,20 @@ export default function PurchaseOrderPrint() {
       </section>
       <section>
         <table className="pp-table">
-          <thead><tr><th>#</th><th>Description</th><th>Make</th><th className="r">Quantity</th><th className="r">Rate (₹)</th><th className="r">Amount (₹)</th></tr></thead>
+          <thead><tr><th>#</th><th>Description</th><th>HSN</th><th>Make</th><th className="r">Quantity</th><th className="r">Rate (₹)</th><th className="r">GST</th><th className="r">Amount (₹)</th></tr></thead>
           <tbody>
             {o.lines.map((l, i) => (
               <tr key={l.material_id}>
                 <td>{i + 1}</td><td>{l.name}{l.item_code && <span className="pp-line-text pp-small">{l.item_code}</span>}</td>
-                <td>{l.make || "As agreed"}</td><td className="r">{l.qty} {l.unit}</td>
-                <td className="r">{inr2(l.rate).replace("₹", "")}</td><td className="r">{inr2(l.amount).replace("₹", "")}</td>
+                <td>{l.hsn}</td><td>{l.make || "As agreed"}</td><td className="r">{l.qty} {l.unit}</td>
+                <td className="r">{inr2(l.rate).replace("₹", "")}</td><td className="r">{l.gst_rate}%</td><td className="r">{inr2(l.amount).replace("₹", "")}</td>
               </tr>
             ))}
           </tbody>
           <tfoot>
-            <tr><td colSpan={5}>Total before GST</td><td className="r">{inr2(o.taxable)}</td></tr>
-            <tr><td colSpan={5}>GST at {o.gst_rate}%</td><td className="r">{inr2(o.gst)}</td></tr>
-            <tr className="pp-grand"><td colSpan={5}>Order total</td><td className="r">{inr2(o.total)}</td></tr>
+            <tr><td colSpan={7}>Total before GST</td><td className="r">{inr2(o.taxable)}</td></tr>
+            {o.gst_summary.map((g) => <tr key={g.rate}><td colSpan={7}>GST at {g.rate}% on {inr2(g.taxable)}</td><td className="r">{inr2(g.gst)}</td></tr>)}
+            <tr className="pp-grand"><td colSpan={7}>Order total</td><td className="r">{inr2(o.total)}</td></tr>
           </tfoot>
         </table>
       </section>

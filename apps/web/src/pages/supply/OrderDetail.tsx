@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Dialog } from "../../components/Dialog";
@@ -102,14 +102,15 @@ function OrderLines({ o }: { o: Order }) {
         <span className="aside">Deliver to the {o.deliver_to}{o.delivery_date ? ` by ${date(o.delivery_date)}` : ""}</span></div>
       <div className="panel-body table-wrap">
         <table className="data">
-          <thead><tr><th>Item</th><th>Make</th><th className="r">Quantity</th><th className="r">Rate</th><th className="r">Amount</th></tr></thead>
+          <thead><tr><th>Item</th><th>Make</th><th className="r">Quantity</th><th className="r">Rate</th><th className="r">GST</th><th className="r">Amount</th></tr></thead>
           <tbody>
             {o.lines.map((l) => (
               <tr key={l.material_id}>
-                <td>{l.name}<span className="sub">{l.category_label}</span></td>
+                <td>{l.name}<span className="sub">{l.category_label}{l.hsn ? ` · HSN ${l.hsn}` : ""}</span></td>
                 <td>{l.make || <span className="muted">Any</span>}</td>
                 <td className="r num nowrap">{l.qty} {l.unit}</td>
                 <td className={`r num${Number(l.rate) > Number(l.budget_rate) ? " bad-text" : ""}`}>{inr2(l.rate)}<span className="sub">budget {inr(l.budget_rate)}</span></td>
+                <td className="r num">{l.gst_rate}%</td>
                 <td className="r num">{inr2(l.amount)}</td>
               </tr>
             ))}
@@ -117,7 +118,7 @@ function OrderLines({ o }: { o: Order }) {
         </table>
         <dl className="po-total">
           <dt>Before GST</dt><dd>{inr2(o.taxable)}</dd>
-          <dt>GST at {o.gst_rate}%</dt><dd>{inr2(o.gst)}</dd>
+          {o.gst_summary.map((g) => <Fragment key={g.rate}><dt>GST at {g.rate}% on {inr2(g.taxable)}</dt><dd>{inr2(g.gst)}</dd></Fragment>)}
           <dt className="grand">Total</dt><dd className="grand">{inr2(o.total)}</dd>
         </dl>
         <p className="fine">Payment: {o.payment_terms}{o.payment_days != null ? ` (${o.payment_days} days)` : ""}</p>
@@ -187,11 +188,10 @@ function DraftEditor({ o, onSaved }: { o: Order; onSaved: (m: string) => void })
             <select value={f.deliver_to} onChange={(e) => setF({ ...f, deliver_to: e.target.value as "site" | "store" })}>
               <option value="site">Project site</option><option value="store">Our store</option>
             </select></label>
-          <label className="field"><span className="field-label">GST rate (%)</span>
-            <input inputMode="decimal" value={f.gst_rate} onChange={(e) => setF({ ...f, gst_rate: e.target.value })} /></label>
+          <div className="field"><span className="field-label">GST</span><span className="field-hint">Each line at its item's rate, from the item master.</span></div>
         </div>
         <div style={{ marginTop: 18 }}><LineEditor materials={materials} vendor={vendor} lines={lines} setLines={setLines} /></div>
-        <p className="muted">{chosen.length} {chosen.length === 1 ? "line" : "lines"} · {inr2(taxable)} before GST · {inr2(taxable * (1 + Number(f.gst_rate || 0) / 100))} with GST</p>
+        <p className="muted">{chosen.length} {chosen.length === 1 ? "line" : "lines"} · {inr2(taxable)} before GST · GST at each item's rate when saved</p>
         <div className="form-grid">
           <label className="field"><span className="field-label">Payment days</span>
             <input inputMode="numeric" value={f.payment_days} onChange={(e) => setF({ ...f, payment_days: e.target.value })} />

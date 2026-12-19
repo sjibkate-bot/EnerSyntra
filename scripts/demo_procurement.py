@@ -96,7 +96,8 @@ ITEM_DETAILS = {
     "INV-60": ("850440", "Volta Grid, Sunline"), "INV-110": ("850440", "Volta Grid, Sunline"),
     "STR-RCC": ("730890", "Shakti"), "STR-MS": ("730890", "Shakti"), "CBL-DC4": ("854449", ""), "CBL-AC": ("854449", ""),
     "DCDB": ("853710", ""), "ACDB": ("853710", ""), "EARTH-KIT": ("853690", ""), "LA": ("853540", ""), "MON-LOG": ("903289", ""),
-    "SVC-INSTALL": ("995461", ""),
+    "SVC-INSTALL": ("995461", ""), "INV-10": ("850440", "Volta Grid, Sunline"), "INV-30": ("850440", "Volta Grid, Sunline"),
+    "STR-GM": ("730890", "Shakti"), "NET-METER": ("902830", ""),
 }
 NEW_ITEMS = [  # code, name, category, type, unit, cost, hsn, serials, reorder, lead days, makes
     ("PMP-CF-5", "Centrifugal pump, 5 HP, cast iron", "pump", "stock", "nos", "42000", "841370", True, "2", 21, "Kirloskar, CRI"),

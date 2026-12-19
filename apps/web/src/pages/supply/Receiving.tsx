@@ -129,7 +129,7 @@ export function BillList({ rows, canCancel, onDecide, showOrder = false }: {
       {rows.map((b) => (
         <li key={b.id}>
           <div>
-            <strong>Invoice {b.reference}</strong> · {date(b.bill_date)} · {inr2(b.taxable)} before GST ({b.gst_rate}%)
+            <strong>Invoice {b.reference}</strong> · {date(b.bill_date)} · {inr2(b.taxable)} before GST, {inr2(b.gst)} GST
             {showOrder && <> · <Link to={`/app/procurement/orders/${b.order_id}`}>{b.order_number}</Link> {b.vendor}</>}
             <div className="muted">{b.lines.map((l) => `${l.name}: ${l.qty} ${l.unit} at ${inr2(l.rate)}`).join("; ")} · entered by {b.created_by}, {ago(b.created_at)}</div>
             {b.problems.length > 0 && <ul className="change-list">{b.problems.map((p) => <li key={p} className="bad-text">{p}</li>)}</ul>}
@@ -224,12 +224,14 @@ type Check = { lines: { name: string; amount: string; problems: string[] }[]; ta
 function BillDialog({ order, r, onClose, onDone }: { order: Order; r: Receiving; onClose: () => void; onDone: (m: string) => void }) {
   const qc = useQueryClient();
   const open = r.lines.filter((l) => Number(l.to_bill) > 0);
-  const [f, setF] = useState({ reference: "", bill_date: today(), taxable: "", gst_rate: order.gst_rate });
+  const [f, setF] = useState({ reference: "", bill_date: today(), taxable: "", gst: "" });
+  const rateOf = Object.fromEntries(order.lines.map((l) => [l.material_id, Number(l.gst_rate)]));
   const [lines, setLines] = useState(Object.fromEntries(open.map((l) => [l.material_id, { qty: l.to_bill, rate: l.rate }])));
   const [check, setCheck] = useState<Check | null>(null);
   const [error, setError] = useState<string | null>(null);
   const body = () => JSON.stringify({ ...f, lines: Object.entries(lines).map(([material_id, x]) => ({ material_id, ...x })) });
   const sum = Object.values(lines).reduce((t, x) => t + Number(x.qty || 0) * Number(x.rate || 0), 0);
+  const expectedGst = Object.entries(lines).reduce((t, [id, x]) => t + Number(x.qty || 0) * Number(x.rate || 0) * (rateOf[id] ?? 0) / 100, 0);
   const runCheck = useMutation({
     mutationFn: () => api<Check>(`/api/supply/orders/${order.id}/bills/check`, { method: "POST", body: body() }),
     onSuccess: (c) => { setCheck(c); setError(null); }, onError: (e) => setError(errorText(e)),
@@ -251,8 +253,9 @@ function BillDialog({ order, r, onClose, onDone }: { order: Order; r: Receiving;
             <input type="date" max={today()} value={f.bill_date} onChange={(e) => setF({ ...f, bill_date: e.target.value })} /></label>
           <label className="field"><span className="field-label">Total before GST on the invoice<span className="req" aria-label="required"> *</span></span>
             <input inputMode="decimal" value={f.taxable} placeholder={sum ? String(sum) : ""} onChange={(e) => setF({ ...f, taxable: e.target.value })} /></label>
-          <label className="field"><span className="field-label">GST rate on the invoice (%)</span>
-            <input inputMode="decimal" value={f.gst_rate} onChange={(e) => setF({ ...f, gst_rate: e.target.value })} /></label>
+          <label className="field"><span className="field-label">GST on the invoice (₹)<span className="req" aria-label="required"> *</span></span>
+            <input inputMode="decimal" value={f.gst} placeholder={expectedGst ? expectedGst.toFixed(2) : ""} onChange={(e) => { setF({ ...f, gst: e.target.value }); setCheck(null); }} />
+            <span className="field-hint">At the items' rates it should be {inr2(expectedGst)}.</span></label>
         </div>
         <div className="table-wrap">
           <table className="data order-lines">
@@ -262,7 +265,7 @@ function BillDialog({ order, r, onClose, onDone }: { order: Order; r: Receiving;
                 const x = lines[l.material_id];
                 return (
                   <tr key={l.material_id}>
-                    <td>{l.name}<span className="sub">Order rate {inr2(l.rate)}</span></td>
+                    <td>{l.name}<span className="sub">Order rate {inr2(l.rate)} · GST {rateOf[l.material_id]}%</span></td>
                     <td className="r num">{l.to_bill} {l.unit}</td>
                     <td className="r"><input className="num-in" aria-label={`Quantity billed for ${l.name}`} inputMode="decimal" value={x.qty}
                                              onChange={(e) => { setLines({ ...lines, [l.material_id]: { ...x, qty: e.target.value } }); setCheck(null); }} /></td>
@@ -281,7 +284,7 @@ function BillDialog({ order, r, onClose, onDone }: { order: Order; r: Receiving;
               <ul className="change-list">{check.problems.map((p) => <li key={p}>{p}</li>)}</ul></div>)}
         {error && <div className="form-error" role="alert">{error}</div>}
         <div className="form-actions">
-          <button className="btn btn-ghost" type="button" disabled={runCheck.isPending || !f.taxable} onClick={() => runCheck.mutate()}>Check against the order</button>
+          <button className="btn btn-ghost" type="button" disabled={runCheck.isPending || !f.taxable || !f.gst} onClick={() => runCheck.mutate()}>Check against the order</button>
           <button className="btn btn-primary" type="submit" disabled={save.isPending || !check}>{check && !check.matches ? "Save and hold" : "Save and send to Finance"}</button>
           <button className="btn btn-ghost" type="button" onClick={onClose}>Cancel</button>
         </div>

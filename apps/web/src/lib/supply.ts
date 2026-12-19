@@ -2,7 +2,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { api } from "./api";
 
-export type Category = "module" | "inverter" | "structure" | "cable" | "bos" | "battery" | "service";
+export type Category = string;
 export type Supply = { category: Category; makes: string[]; label?: string };
 export type MsmeCategory = "micro" | "small" | "medium";
 export type DocFile = { id: string; filename: string; uploaded_at: string };
@@ -42,7 +42,7 @@ export type MaterialRequest = {
 };
 export type OrderLine = {
   material_id: string; item_code: string | null; name: string; category: Category; category_label: string; unit: string;
-  make: string; qty: string; rate: string; budget_rate: string; amount: string;
+  make: string; qty: string; rate: string; budget_rate: string; amount: string; hsn: string; gst_rate: string;
 };
 export type Step = {
   seq: number; duty: string; label: string; status: "pending" | "approved" | "returned" | "cancelled"; holder: string | null;
@@ -52,7 +52,7 @@ export type Order = {
   id: string; number: string; status: OrderStatus; status_label: string; project: string; project_name: string; customer: string;
   city: string; site_state: string | null; vendor: Vendor; lines: OrderLine[]; gst_rate: string; taxable: string; gst: string;
   total: string; delivery_date: string | null; deliver_to: "site" | "store"; terms: string; note: string; return_note: string | null;
-  payment_terms: string; payment_days: number | null;
+  payment_terms: string; payment_days: number | null; gst_summary: { rate: string; taxable: string; gst: string }[];
   created_by: string; created_email: string; created_at: string; submitted_by: string | null; submitted_at: string | null;
   approved_at: string | null;
   budget: {
@@ -134,3 +134,23 @@ export const useBills = () =>
   useQuery({ queryKey: ["supply", "bills"], queryFn: () => api<{ bills: BillMatch[]; releaser: string; can_release: boolean }>("/api/supply/bills") });
 export const useSite = (code: string) =>
   useQuery({ queryKey: ["supply", "site", code], queryFn: () => api<{ at_site: SiteLine[]; receipts: Receipt[]; issues: Issue[] }>(`/api/supply/projects/${code}/site`) });
+
+// ---- item master ----
+export type ItemType = "stock" | "consumable" | "service";
+export type ItemCategory = { key: string; label: string; industry: string; default_type: ItemType; serial_default: boolean; standard: boolean };
+export type MasterItem = {
+  code: string; name: string; description: string; spec: string; category: string; category_label: string; industry: string;
+  industry_label: string; item_type: ItemType; type_label: string; unit: string; purchase_unit: string; purchase_factor: string;
+  hsn: string; gst_rate: string; unit_cost: string; serial_tracked: boolean; reorder_level: string; lead_time_days: number;
+  makes: string[]; make: string; watt_peak: number; ac_kw: string; area_m2: string; active: boolean; in_store: string;
+  below_reorder: boolean; last_rates: { rate: string; order: string; vendor: string; on: string | null }[]; updated_at: string;
+  changes?: { action: string; changes: Record<string, [unknown, unknown]>; by: string; at: string }[]; in_use?: boolean;
+};
+export type ItemMaster = {
+  items: MasterItem[]; categories: ItemCategory[]; industries: Record<string, string>; types: Record<ItemType, string>;
+  type_help: Record<ItemType, string>; gst_rates: string[];
+};
+export const useItemMaster = (retired: boolean) =>
+  useQuery({ queryKey: ["supply", "item-master", retired], queryFn: () => api<ItemMaster>(`/api/supply/item-master${retired ? "?retired=true" : ""}`) });
+export const useMasterItem = (code: string | null) =>
+  useQuery({ queryKey: ["supply", "item", code], queryFn: () => api<MasterItem>(`/api/supply/item-master/${encodeURIComponent(code ?? "")}`), enabled: !!code });

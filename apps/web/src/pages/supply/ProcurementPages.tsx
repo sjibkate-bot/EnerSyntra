@@ -8,7 +8,7 @@ import { allows, useMe } from "../../lib/access";
 import { ago, date, inr, inr2, inrCompact, stageLabel } from "../../lib/format";
 import {
   CATEGORY_LABEL, Category, Material, MaterialRequest, Money, Order, OrderRow, REQUEST_PILL, STATUS_PILL, Supply, Vendor,
-  useItems, useOverview, useProjectProcurement, useSite, useVendors,
+  useItemMaster, useItems, useOverview, useProjectProcurement, useSite, useVendors,
 } from "../../lib/supply";
 import { LoadError, Loading } from "../Dashboard";
 
@@ -19,6 +19,7 @@ const TABS = [
   { to: "/app/procurement/stock", label: "Stock" },
   { to: "/app/procurement/bills", label: "Bills" },
   { to: "/app/procurement/vendors", label: "Vendors" },
+  { to: "/app/procurement/items", label: "Items" },
 ];
 
 function Shell({ title, summary, action, children }: { title: string; summary: string; action?: ReactNode; children: ReactNode }) {
@@ -547,20 +548,30 @@ type DraftLine = { material_id: string; qty: string; rate: string; make: string;
 export function LineEditor({ materials, vendor, lines, setLines }: {
   materials: Material[]; vendor: Vendor | undefined; lines: DraftLine[]; setLines: (l: DraftLine[]) => void;
 }) {
+  const master = useItemMaster(false);
+  const gst = Object.fromEntries((master.data?.items ?? []).map((i) => [i.code, i.gst_rate]));
+  const itemMakes = Object.fromEntries((master.data?.items ?? []).map((i) => [i.code, i.makes]));
   if (!vendor) return <p className="muted">Choose a vendor to see the lines they can supply.</p>;
-  const makes = Object.fromEntries(vendor.supplies.map((x) => [x.category, x.makes]));
+  const vendorMakes = Object.fromEntries(vendor.supplies.map((x) => [x.category, x.makes]));
+  // Both must allow a make: the vendor's approved makes for the category and the item's approved makes.
+  const makesFor = (m: Material): string[] => {
+    const v = vendorMakes[m.category] ?? [], it = itemMakes[m.item_code ?? ""] ?? [];
+    if (v.length && it.length) return v.filter((x) => it.some((y) => y.toLowerCase() === x.toLowerCase()));
+    return v.length ? v : it;
+  };
+  const makes = vendorMakes;
   const rows = materials.filter((m) => m.category in makes && (Number(m.left) > 0 || lines.some((l) => l.material_id === m.id && l.on)));
   if (rows.length === 0) return <p className="muted">Nothing left on this project's list that {vendor.name} is approved to supply.</p>;
-  const get = (m: Material) => lines.find((l) => l.material_id === m.id) ?? { material_id: m.id, qty: m.left, rate: m.budget_rate, make: makes[m.category]?.length === 1 ? makes[m.category][0] : "", on: false };
+  const get = (m: Material) => lines.find((l) => l.material_id === m.id) ?? { material_id: m.id, qty: m.left, rate: m.budget_rate, make: makesFor(m).length === 1 ? makesFor(m)[0] : "", on: false };
   const put = (n: DraftLine) => setLines([...lines.filter((l) => l.material_id !== n.material_id), n]);
   return (
     <div className="table-wrap">
       <table className="data order-lines">
-        <thead><tr><th><span className="sr-only">Include</span></th><th>Item</th><th>Make</th><th className="r">Quantity</th><th className="r">Rate before GST</th><th className="r">Amount</th></tr></thead>
+        <thead><tr><th><span className="sr-only">Include</span></th><th>Item</th><th>Make</th><th className="r">Quantity</th><th className="r">Rate before GST</th><th className="r">GST</th><th className="r">Amount</th></tr></thead>
         <tbody>
           {rows.map((m) => {
             const l = get(m);
-            const list = makes[m.category] as string[];
+            const list = makesFor(m);
             const over = l.on && Number(l.rate) > Number(m.budget_rate);
             return (
               <tr key={m.id} className={l.on ? undefined : "row-off"}>
@@ -574,6 +585,7 @@ export function LineEditor({ materials, vendor, lines, setLines }: {
                 <td className="r"><input className="num-in" aria-label={`Quantity of ${m.name}`} inputMode="decimal" value={l.qty} disabled={!l.on} onChange={(e) => put({ ...l, qty: e.target.value })} /></td>
                 <td className="r"><input className={`num-in${over ? " warn-in" : ""}`} aria-label={`Rate for ${m.name}`} inputMode="decimal" value={l.rate} disabled={!l.on} onChange={(e) => put({ ...l, rate: e.target.value })} />
                   {over && <span className="sub bad-text">Above budget</span>}</td>
+                <td className="r num">{gst[m.item_code ?? ""] ? `${gst[m.item_code ?? ""]}%` : "–"}</td>
                 <td className="r num">{l.on ? inr(Number(l.qty || 0) * Number(l.rate || 0)) : ""}</td>
               </tr>
             );
