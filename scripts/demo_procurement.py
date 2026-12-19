@@ -90,7 +90,46 @@ def _line(s: Session, code: str, item: str, qty: int, rate: str, make: str = "")
     return {"material_id": str(mid), "qty": qty, "rate": rate, "make": make}
 
 
+# HSN codes are typical headings for these goods, for the demo only; the company's CA confirms codes and rates.
+ITEM_DETAILS = {
+    "MOD-545": ("854143", "Aditya Solar, Bharat PV"), "MOD-580": ("854143", "Aditya Solar, Bharat PV"),
+    "INV-60": ("850440", "Volta Grid, Sunline"), "INV-110": ("850440", "Volta Grid, Sunline"),
+    "STR-RCC": ("730890", "Shakti"), "STR-MS": ("730890", "Shakti"), "CBL-DC4": ("854449", ""), "CBL-AC": ("854449", ""),
+    "DCDB": ("853710", ""), "ACDB": ("853710", ""), "EARTH-KIT": ("853690", ""), "LA": ("853540", ""), "MON-LOG": ("903289", ""),
+    "SVC-INSTALL": ("995461", ""),
+}
+NEW_ITEMS = [  # code, name, category, type, unit, cost, hsn, serials, reorder, lead days, makes
+    ("PMP-CF-5", "Centrifugal pump, 5 HP, cast iron", "pump", "stock", "nos", "42000", "841370", True, "2", 21, "Kirloskar, CRI"),
+    ("BLW-TL-10", "Twin lobe air blower, 10 HP", "blower", "stock", "nos", "168000", "841459", True, "0", 35, "Everest, Kay"),
+    ("MEM-RO-8040", "RO membrane element, 8 inch, brackish water", "membrane", "stock", "nos", "38500", "842129", True, "4", 28, ""),
+    ("TNK-FRP-5K", "FRP storage tank, 5,000 litres", "tank", "stock", "nos", "61000", "392510", False, "0", 14, ""),
+    ("CHEM-ANTISC", "Antiscalant for RO, 25 kg can", "chemical", "consumable", "kg", "310", "382499", False, "0", 7, ""),
+    ("MDA-SAND", "Graded silica sand filter media", "filter_media", "stock", "kg", "18", "250510", False, "500", 10, ""),
+    ("ENC-MS-800", "MS panel enclosure 800 x 600 x 300, IP55", "enclosure", "stock", "nos", "14500", "853890", False, "2", 10, ""),
+    ("MCCB-250", "MCCB 250 A, 4 pole, 36 kA", "switchgear", "stock", "nos", "21800", "853620", False, "3", 14, "L&T, Schneider"),
+    ("PLC-CPU-14", "PLC CPU, 14 inputs and 10 outputs", "plc_drive", "stock", "nos", "28900", "853710", True, "1", 21, ""),
+]
+
+
+def enrich_items(s: Session) -> None:
+    import json as _json
+    for code, (hsn, makes) in ITEM_DETAILS.items():
+        s.execute(text("UPDATE items SET hsn = :h, makes = CAST(:m AS jsonb) WHERE code = :c"),
+                  {"h": hsn, "m": _json.dumps([m.strip() for m in makes.split(",") if m.strip()]), "c": code})
+    s.execute(text("UPDATE items SET item_type = 'service' WHERE category = 'service'"))
+    s.execute(text("UPDATE items SET serial_tracked = true WHERE category IN ('inverter', 'battery')"))
+    s.execute(text("UPDATE items SET purchase_unit = 'drum', purchase_factor = 100 WHERE code IN ('CBL-DC4', 'CBL-AC')"))
+    s.execute(text("UPDATE items SET reorder_level = 50, lead_time_days = 10 WHERE code = 'STR-RCC'"))
+    s.execute(text("UPDATE items SET lead_time_days = 21 WHERE category IN ('module', 'inverter')"))
+    from enersynvra.supply import items as im
+    for code, name, cat, typ, unit, cost, hsn, serial, reorder, lead, makes in NEW_ITEMS:
+        im.create(s, {"code": code, "name": name, "category": cat, "item_type": typ, "unit": unit, "unit_cost": cost, "hsn": hsn,
+                      "gst_rate": "18", "serial_tracked": serial, "reorder_level": reorder, "lead_time_days": lead, "makes": makes},
+                  PURCHASE)
+
+
 def seed_procurement(s: Session) -> None:
+    enrich_items(s)
     for v in VENDORS:
         vid = s.execute(text("SELECT id FROM vendors WHERE name = :n"), {"n": v["name"]}).scalar()
         body = {k: v.get(k) for k in ("name", "contact_name", "phone", "email", "address", "city", "payment_days", "supplies", "gstin",

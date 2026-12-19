@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any, Callable, TypeVar
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Response, UploadFile
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 from sqlalchemy.orm import Session
@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 from ..platform import access, approval_store
 from ..platform.auth import Principal
 from ..supply import procurement as proc
+from ..supply import items as im
 from ..supply import stores
 from .deps import UserContext, require_access, require_admin, signed_in, tenant_db, user_context
 
@@ -47,7 +48,7 @@ def overview(user: Principal = Depends(VIEW), s: Session = Depends(tenant_db)) -
     acting, who = proc._approver(s, user.email)
     return {"projects": proc.projects(s), "orders": proc.orders(s), "requests": proc.requests(s),
             "policy": {**proc.policy(s), "describe": proc.describe_policy(proc.policy(s))},
-            "categories": proc.CATEGORIES, "vendor_approver": who, "can_approve_vendors": bool(acting)}
+            "categories": proc.cat_labels(s), "vendor_approver": who, "can_approve_vendors": bool(acting)}
 
 
 # ---- vendors ------------------------------------------------------------------------------------------
@@ -60,7 +61,7 @@ def _full_bank(ctx: UserContext) -> bool:
 @router.get("/vendors")
 def list_vendors(user: Principal = Depends(VIEW), ctx: UserContext = Depends(user_context), s: Session = Depends(tenant_db)) -> dict[str, Any]:
     acting, who = proc._approver(s, user.email)
-    return {"vendors": proc.vendors(s, _full_bank(ctx)), "categories": proc.CATEGORIES, "approver": who, "can_approve": bool(acting),
+    return {"vendors": proc.vendors(s, _full_bank(ctx)), "categories": proc.cat_labels(s), "approver": who, "can_approve": bool(acting),
             "msme_max_days": proc.MSME_MAX_DAYS}
 
 
@@ -90,6 +91,86 @@ def approve_vendor(vid: UUID, user: Principal = Depends(VIEW), s: Session = Depe
 def items(_: Principal = Depends(_can_see_project), s: Session = Depends(tenant_db)) -> list[dict[str, Any]]:
     return [{"code": r.code, "name": r.name, "category": r.category, "unit": r.unit, "unit_cost": str(r.unit_cost)}
             for r in s.execute(text("SELECT code, name, category, unit, unit_cost FROM items WHERE active ORDER BY category, code"))]
+
+
+# ---- item master ------------------------------------------------------------------------------------------------
+
+@router.get("/item-master")
+def item_master(retired: bool = False, _: Principal = Depends(VIEW), s: Session = Depends(tenant_db)) -> dict[str, Any]:
+    return {"items": im.items(s, include_retired=retired), "categories": list(im.categories(s).values()),
+            "industries": im.INDUSTRIES, "types": im.TYPES, "type_help": im.TYPE_HELP,
+            "gst_rates": [f"{r.normalize():f}" for r in im.GST_RATES]}
+
+
+@router.get("/item-master/{code}")
+def get_item(code: str, _: Principal = Depends(VIEW), s: Session = Depends(tenant_db)) -> dict[str, Any]:
+    return _run(lambda: im.item(s, code))
+
+
+@router.post("/item-master", status_code=201)
+def create_item(body: dict[str, Any], user: Principal = Depends(EDIT), s: Session = Depends(tenant_db)) -> dict[str, Any]:
+    return _run(lambda: im.create(s, body, user.email))
+
+
+@router.put("/item-master/{code}")
+def update_item(code: str, body: dict[str, Any], user: Principal = Depends(EDIT), s: Session = Depends(tenant_db)) -> dict[str, Any]:
+    return _run(lambda: im.update(s, code, body, user.email))
+
+
+@router.post("/item-master/{code}/retire")
+def retire_item(code: str, user: Principal = Depends(EDIT), s: Session = Depends(tenant_db)) -> dict[str, Any]:
+    return _run(lambda: im.set_active(s, code, False, user.email))
+
+
+@router.post("/item-master/{code}/restore")
+def restore_item(code: str, user: Principal = Depends(EDIT), s: Session = Depends(tenant_db)) -> dict[str, Any]:
+    return _run(lambda: im.set_active(s, code, True, user.email))
+
+
+@router.post("/item-categories", status_code=201)
+def add_category(body: dict[str, Any], user: Principal = Depends(EDIT), s: Session = Depends(tenant_db)) -> dict[str, Any]:
+    return _run(lambda: im.add_category(s, body, user.email))
+
+
+@router.post("/item-master-import")
+async def import_items(file: UploadFile, apply: bool = False, user: Principal = Depends(EDIT), s: Session = Depends(tenant_db)) -> dict[str, Any]:
+    data = await file.read(5 * 1024 * 1024 + 1)
+    if len(data) > 5 * 1024 * 1024:
+        raise HTTPException(413, "The file is larger than 5 MB.")
+    return _run(lambda: im.import_rows(s, data, file.filename or "", user.email, apply))
+
+
+def _xlsx(rows: list[list[Any]], name: str) -> Response:
+    import io
+
+    from openpyxl import Workbook  # type: ignore[import-untyped]
+    from openpyxl.styles import Font  # type: ignore[import-untyped]
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Items"
+    for r in rows:
+        ws.append(r)
+    for c in ws[1]:
+        c.font = Font(bold=True)
+    for col in ws.columns:
+        ws.column_dimensions[col[0].column_letter].width = max(12, min(40, max(len(str(c.value or "")) for c in col) + 2))
+    buf = io.BytesIO()
+    wb.save(buf)
+    return Response(buf.getvalue(), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+
+@router.get("/item-master-export")
+def export_items(_: Principal = Depends(VIEW), s: Session = Depends(tenant_db)) -> Response:
+    return _xlsx(im.export_rows(s), "Items.xlsx")
+
+
+@router.get("/item-master-template")
+def item_template(_: Principal = Depends(VIEW), s: Session = Depends(tenant_db)) -> Response:
+    head = [label for _, label in im.COLUMNS]
+    example = ["PMP-CF-5", "Centrifugal pump, 5 HP, cast iron", "Pumps", "Stocked", "nos", "", "1", "841370", "18", "42000", "Yes", "2",
+               "21", "Kirloskar, CRI", "Example row: replace it with your items"]
+    return _xlsx([head, example], "Item import template.xlsx")
 
 
 # ---- projects and requests ------------------------------------------------------------------------------

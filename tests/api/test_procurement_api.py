@@ -221,6 +221,8 @@ def test_vendor_onboarding_details_documents_and_terms(client):
     # The vendor's payment terms come onto a new order; a different vendor brings its own; MSME limit holds on the order.
     mat = _material(client, rohan, "PRJ-002", "STR-MS")
     r = client.post(f"{P}/projects/PRJ-002/orders", headers=rohan, json={"vendor_id": vid, "lines": [{"material_id": mat["id"], "qty": 10, "rate": "2100"}]})
+    assert r.status_code == 422 and "approved makes for this item are Shakti" in r.text      # item master's approved makes
+    r = client.post(f"{P}/projects/PRJ-002/orders", headers=rohan, json={"vendor_id": vid, "lines": [{"material_id": mat["id"], "qty": 10, "rate": "2100", "make": "Shakti"}]})
     o = r.json()
     assert o["payment_terms"] == "Full payment within 30 days of delivery." and o["payment_days"] == 30
     r = client.put(f"{P}/orders/{o['id']}", headers=rohan, json={"payment_days": 60})
@@ -348,3 +350,96 @@ def test_bill_below_order_rate_credits_the_project(client):
                                                                    "gst_rate": "18", "lines": [{"material_id": mid, "qty": 6, "rate": "7300"}]}).json()
     assert r["status"] == "matched" and r["price_difference"] == "-1200.00"
     assert _balance(client, amit, GRNI) == grni0 and _balance(client, amit, WIP) - wip0 == Decimal("-1200")
+
+
+def test_item_master(client):
+    rohan, arjun = login(client, "purchase@iniksa.com"), login(client, "service@iniksa.com")
+    m = client.get(f"{P}/item-master", headers=arjun).json()
+    cats = {c["key"]: c for c in m["categories"]}
+    assert {"pump", "membrane", "switchgear", "module"} <= set(cats) and cats["membrane"]["industry"] == "water"
+    assert any(i["code"] == "PMP-CF-5" and i["serial_tracked"] for i in m["items"])
+    new = {"code": "uv-55", "name": "UV steriliser, 55 W", "category": "pump", "unit": "nos", "hsn": "842121", "gst_rate": "18",
+           "unit_cost": "9800", "makes": "Alfaa, Alfaa ,Kent"}
+    assert client.post(f"{P}/item-master", headers=arjun, json=new).status_code == 403
+    assert "category" in client.post(f"{P}/item-master", headers=rohan, json={**new, "category": "nope"}).text
+    assert "HSN" in client.post(f"{P}/item-master", headers=rohan, json={**new, "hsn": "84"}).text
+    assert "GST rate" in client.post(f"{P}/item-master", headers=rohan, json={**new, "gst_rate": "15"}).text
+    cat = client.post(f"{P}/item-categories", headers=rohan, json={"label": "UV systems", "industry": "water", "serial_default": True}).json()
+    assert cat["key"] == "uv_systems"
+    assert client.post(f"{P}/item-categories", headers=rohan, json={"label": "uv systems", "industry": "water"}).status_code == 409
+    r = client.post(f"{P}/item-master", headers=rohan, json={**new, "category": "uv_systems"})
+    assert r.status_code == 201
+    it = r.json()
+    assert it["code"] == "UV-55" and it["makes"] == ["Alfaa", "Kent"] and it["serial_tracked"] and it["type_label"] == "Stocked"
+    assert client.post(f"{P}/item-master", headers=rohan, json=new).status_code == 409
+    r = client.put(f"{P}/item-master/UV-55", headers=rohan, json={"gst_rate": "12", "unit_cost": "9500"}).json()
+    ch = r["changes"][0]
+    assert ch["action"] == "changed" and ch["changes"]["gst_rate"] == ["18", "12"] and ch["changes"]["unit_cost"] == ["9800", "9500"]
+    # A consumable is never serial tracked or reordered.
+    r = client.put(f"{P}/item-master/UV-55", headers=rohan, json={"item_type": "consumable"}).json()
+    assert not r["serial_tracked"]
+    assert client.post(f"{P}/item-master/UV-55/retire", headers=rohan).json()["active"] is False
+    assert not any(i["code"] == "UV-55" for i in client.get(f"{P}/item-master", headers=rohan).json()["items"])
+    assert any(i["code"] == "UV-55" for i in client.get(f"{P}/item-master?retired=true", headers=rohan).json()["items"])
+    # Used items keep their category.
+    r = client.put(f"{P}/item-master/STR-MS", headers=rohan, json={"category": "tank"})
+    assert r.status_code == 422 and "cannot change" in r.text
+    # Last purchase rates come from approved orders.
+    assert client.get(f"{P}/item-master/STR-RCC", headers=rohan).json()["last_rates"][0]["rate"] == "4100.00"
+
+
+def test_item_import_and_export(client):
+    import io
+
+    from openpyxl import Workbook, load_workbook
+    rohan = login(client, "purchase@iniksa.com")
+    r = client.get(f"{P}/item-master-export", headers=rohan)
+    assert r.status_code == 200 and load_workbook(io.BytesIO(r.content)).active["A1"].value == "Item code"
+    wb = Workbook()
+    ws = wb.active
+    ws.append(["Item code", "Name", "Category", "Type", "Unit", "HSN or SAC", "GST %", "Standard cost", "Serial numbers"])
+    ws.append(["VLV-BF-100", "Butterfly valve, 100 mm", "Pipes, valves and fittings", "Stocked", "nos", "848180", "18", "3400", "No"])
+    ws.append(["CHEM-NAOCL", "Sodium hypochlorite, 10%", "chemical", "consumable", "kg", "282890", "18", "28", ""])
+    ws.append(["BAD-1", "Bad row", "nothing", "", "nos", "", "18", "1", ""])
+    buf = io.BytesIO()
+    wb.save(buf)
+    files = {"file": ("items.xlsx", buf.getvalue(), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")}
+    r = client.post(f"{P}/item-master-import", headers=rohan, files=files).json()
+    assert r["creates"] == 2 and r["problems"][0]["row"] == 4 and not r["applied"]
+    assert not any(i["code"] == "VLV-BF-100" for i in client.get(f"{P}/item-master", headers=rohan).json()["items"])
+    assert client.post(f"{P}/item-master-import?apply=true", headers=rohan, files=files).status_code == 422
+    ws.delete_rows(4)
+    buf = io.BytesIO()
+    wb.save(buf)
+    files = {"file": ("items.xlsx", buf.getvalue(), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")}
+    r = client.post(f"{P}/item-master-import?apply=true", headers=rohan, files=files).json()
+    assert r["applied"] and r["creates"] == 2
+    got = {i["code"]: i for i in client.get(f"{P}/item-master", headers=rohan).json()["items"]}
+    assert got["CHEM-NAOCL"]["item_type"] == "consumable" and got["VLV-BF-100"]["category"] == "piping"
+
+
+def test_mixed_gst_rates_on_order_and_bill(client):
+    rohan, meera, amit, suresh, admin = (login(client, e) for e in ("purchase@iniksa.com", "projects@iniksa.com", "finance@iniksa.com",
+                                                                    "owner@iniksa.com", "demo@iniksa.com"))
+    client.put(f"{P}/item-master/LA", headers=rohan, json={"gst_rate": "12"})
+    la, dcdb = _material(client, rohan, "PRJ-002", "LA"), _material(client, rohan, "PRJ-002", "DCDB")
+    patil = _vendor(client, rohan, "Patil Electricals")
+    o = client.post(f"{P}/projects/PRJ-002/orders", headers=rohan, json={"vendor_id": patil["id"], "lines": [
+        {"material_id": la["id"], "qty": 2, "rate": "12500"}, {"material_id": dcdb["id"], "qty": 3, "rate": "18000"}]}).json()
+    assert o["taxable"] == "79000.00" and o["gst"] == "12720.00" and o["gst_rate"] == "18"
+    assert [(g["rate"], g["gst"]) for g in o["gst_summary"]] == [("12", "3000.00"), ("18", "9720.00")]
+    assert {x["name"]: x["hsn"] for x in o["lines"]}["Lightning arrester, ESE type"] == "853540"
+    client.post(f"{P}/orders/{o['id']}/submit", headers=rohan)
+    for h in (meera, amit, suresh):
+        client.post(f"{P}/orders/{o['id']}/decision", headers=h, json={"approve": True})
+    client.post(f"{P}/orders/{o['id']}/receipts", headers=rohan, json={"location": "site", "challan_no": "PE/40", "lines": [
+        {"material_id": la["id"], "received": 2}, {"material_id": dcdb["id"], "received": 3}]})
+    bill = {"reference": "PE/INV/90", "bill_date": "2026-12-02", "taxable": "79000", "lines": [
+        {"material_id": la["id"], "qty": 2, "rate": "12500"}, {"material_id": dcdb["id"], "qty": 3, "rate": "18000"}]}
+    chk = client.post(f"{P}/orders/{o['id']}/bills/check", headers=admin, json={**bill, "gst_rate": "18"}).json()
+    assert "different GST rates" in chk["problems"][0]
+    chk = client.post(f"{P}/orders/{o['id']}/bills/check", headers=admin, json={**bill, "gst": "14220"}).json()
+    assert "should be ₹12720.00" in chk["problems"][0]
+    r = client.post(f"{P}/orders/{o['id']}/bills", headers=admin, json={**bill, "gst": "12720"}).json()
+    assert r["status"] == "matched" and r["bill_number"].count("BILL-") == 2          # one Finance bill per GST rate
+    client.put(f"{P}/item-master/LA", headers=rohan, json={"gst_rate": "18"})

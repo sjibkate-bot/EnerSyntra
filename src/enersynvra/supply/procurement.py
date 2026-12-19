@@ -27,10 +27,15 @@ from ..platform import approval_store, tenant_config
 from ..platform import approvals as ap
 from ..platform.numbering import next_number
 
-CATEGORIES = {
-    "module": "Modules", "inverter": "Inverters", "structure": "Mounting structures", "cable": "Cables",
-    "bos": "Balance of system", "battery": "Batteries", "service": "Services and installation",
-}
+def cat_labels(s: Session) -> dict[str, str]:
+    """Item categories: the standard set plus the company's own (see items.py)."""
+    from .items import labels
+    return labels(s)
+
+
+def _standard_labels() -> dict[str, str]:
+    from .items import STANDARD
+    return {k: v[0] for k, v in STANDARD.items()}
 POLICY_KEY = "procurement.policy"
 DEFAULT_TERMS = ("Prices are firm until delivery. Deliver with a tax invoice, delivery challan and test certificates. "
                  "Serial numbers of modules and inverters to be listed on the challan. Payment as per agreed terms after "
@@ -108,15 +113,15 @@ def save_policy(s: Session, value: dict[str, Any], by: str) -> None:
 
 # ---- vendors --------------------------------------------------------------------------------------
 
-def _clean_supplies(raw: Any) -> list[dict[str, Any]]:
+def _clean_supplies(raw: Any, cats: dict[str, str]) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     seen = set()
     for x in raw or []:
         cat = str(x.get("category", ""))
-        if cat not in CATEGORIES:
+        if cat not in cats:
             raise ProcError("Choose what the vendor supplies from the list.")
         if cat in seen:
-            raise ProcError(f"{CATEGORIES[cat]} is listed twice for this vendor.")
+            raise ProcError(f"{cats[cat]} is listed twice for this vendor.")
         seen.add(cat)
         makes: list[str] = []
         for m in x.get("makes") or []:
@@ -190,10 +195,13 @@ def vendors(s: Session, full_bank: bool = False) -> list[dict[str, Any]]:
                             "WHERE entity_type = 'vendor' AND deleted_at IS NULL")):
         docs.setdefault(str(d.entity_id), {}).setdefault(d.category, []).append(
             {"id": str(d.id), "filename": d.filename, "uploaded_at": d.uploaded_at.isoformat()})
-    return [_vendor(r, names, docs.get(str(r.id), {}), full_bank) for r in rows]
+    labels = cat_labels(s)
+    return [_vendor(r, names, docs.get(str(r.id), {}), full_bank, labels) for r in rows]
 
 
-def _vendor(r: Any, names: dict[str, str], docs: dict[str, list[dict[str, Any]]], full_bank: bool) -> dict[str, Any]:
+def _vendor(r: Any, names: dict[str, str], docs: dict[str, list[dict[str, Any]]], full_bank: bool,
+            labels: dict[str, str] | None = None) -> dict[str, Any]:
+    labels = labels or _standard_labels()
     supplies = r.supplies or []
     required = _required(r)
     return {"id": str(r.id), "name": r.name, "gstin": r.gstin, "city": r.city, "category": r.category,
@@ -204,7 +212,7 @@ def _vendor(r: Any, names: dict[str, str], docs: dict[str, list[dict[str, Any]]]
             "msme_protected": msme_protected(r.msme_category, r.msme_trader),
             "bank": {"account_name": r.bank_account_name, "bank_name": r.bank_name, "ifsc": r.bank_ifsc, "branch": r.bank_branch,
                      "account_number": r.bank_account_number if full_bank else _mask(r.bank_account_number), "masked": not full_bank},
-            "supplies": [{**x, "label": CATEGORIES.get(x["category"], x["category"])} for x in supplies],
+            "supplies": [{**x, "label": labels.get(x["category"], x["category"])} for x in supplies],
             "documents": [{"category": c, "label": DOC_LABELS[c], "required": c in required, "files": docs.get(c, [])}
                           for c in DOC_LABELS] + [{"category": "other", "label": "Other documents", "required": False,
                                                    "files": docs.get("other", [])}],
@@ -223,7 +231,7 @@ def vendor(s: Session, vid: Any, full_bank: bool = False) -> dict[str, Any]:
     r = s.execute(text("SELECT * FROM vendors WHERE id = :i"), {"i": vid}).first()
     if not r:
         raise ProcError("Vendor not found.", 404)
-    return _vendor(r, _names(s), _docs(s, vid), full_bank)
+    return _vendor(r, _names(s), _docs(s, vid), full_bank, cat_labels(s))
 
 
 PAN_RE = re.compile(r"^[A-Z]{5}[0-9]{4}[A-Z]$")
@@ -287,10 +295,11 @@ def save_vendor(s: Session, vid: Any | None, body: dict[str, Any], email: str, f
         raise ProcError("The bank account number should be 6 to 18 digits.")
     if ifsc and not IFSC_RE.match(ifsc):
         raise ProcError("The IFSC does not look right: 11 characters, like HDFC0001234.")
-    supplies = _clean_supplies(body.get("supplies"))
+    cats = cat_labels(s)
+    supplies = _clean_supplies(body.get("supplies"), cats)
     if not supplies:
         raise ProcError("Choose at least one thing this vendor supplies.")
-    vals = {"n": name, "g": gstin, "c": _text(body, "city", 80), "cat": CATEGORIES[supplies[0]["category"]], "d": days,
+    vals = {"n": name, "g": gstin, "c": _text(body, "city", 80), "cat": cats[supplies[0]["category"]], "d": days,
             "cn": _text(body, "contact_name", 80), "ph": _text(body, "phone", 30), "em": email_v[:120],
             "ad": _text(body, "address", 300), "su": json.dumps(supplies), "pan": pan, "mc": msme, "ud": udyam, "tr": trader,
             "pt": str(body.get("payment_terms") or "").strip()[:500], "ban": _text(body, "bank_account_name", 120),
@@ -398,7 +407,7 @@ def ensure_materials(s: Session, code: str, by: str) -> None:
     if not bom:
         return
     lines = [{"item_code": b.get("code"), "name": b["name"], "category": b["category"], "unit": b["unit"], "qty": b["qty"],
-              "budget_rate": b["unit_cost"]} for b in bom if b.get("category") in CATEGORIES and Decimal(str(b["qty"])) > 0]
+              "budget_rate": b["unit_cost"]} for b in bom if b.get("category") in cat_labels(s) and Decimal(str(b["qty"])) > 0]
     add_materials(s, code, lines, "bom", by)
 
 
@@ -429,11 +438,12 @@ def materials(s: Session, code: str, exclude_order: Any = None) -> list[dict[str
                             "jsonb_array_elements(g.lines) l WHERE g.project_code = :c"), {"c": code}):
         received[g.mid] = received.get(g.mid, Decimal(0)) + g.q
     out = []
+    labels = cat_labels(s)
     for r in rows:
         u = used.get(str(r.id), {"ordered": Decimal(0), "in_progress": Decimal(0), "ordered_value": Decimal(0)})
         left = r.qty - u["ordered"] - u["in_progress"]
         out.append({"id": str(r.id), "seq": r.seq, "item_code": r.item_code, "name": r.name, "category": r.category,
-                    "category_label": CATEGORIES[r.category], "unit": r.unit, "qty": _qty(r.qty), "budget_rate": _money(r.budget_rate),
+                    "category_label": labels.get(r.category, r.category), "unit": r.unit, "qty": _qty(r.qty), "budget_rate": _money(r.budget_rate),
                     "budget": _money(r.qty * r.budget_rate), "source": r.source, "request_number": r.request_number,
                     "ordered": _qty(u["ordered"]), "in_progress": _qty(u["in_progress"]), "left": _qty(max(left, Decimal(0))),
                     "ordered_value": _money(u["ordered_value"]), "received": _qty(received.get(str(r.id), Decimal(0)))})
@@ -531,7 +541,8 @@ def _get_order(s: Session, oid: Any) -> Any:
     return r
 
 
-def _check_lines(s: Session, code: str, vendor_id: Any, raw: list[dict[str, Any]], exclude_order: Any = None) -> tuple[Any, list[dict[str, Any]]]:
+def _check_lines(s: Session, code: str, vendor_id: Any, raw: list[dict[str, Any]], exclude_order: Any = None,
+                 default_gst: Decimal = Decimal(18)) -> tuple[Any, list[dict[str, Any]]]:
     """Lines as they will be saved. Refuses an unapproved vendor, a make the vendor is not approved for, and more than is left."""
     v = s.execute(text("SELECT * FROM vendors WHERE id = :i"), {"i": vendor_id}).first()
     if not v:
@@ -540,6 +551,8 @@ def _check_lines(s: Session, code: str, vendor_id: Any, raw: list[dict[str, Any]
         raise ProcError(f"{v.name} is not an approved vendor yet. The Purchase head approves vendors in Procurement, Vendors.")
     supplies = {x["category"]: x.get("makes") or [] for x in (v.supplies or [])}
     mats = {m["id"]: m for m in materials(s, code, exclude_order)}
+    from .items import lookup
+    master = lookup(s, [m["item_code"] for m in mats.values() if m["item_code"]])
     out, seen = [], set()
     for i, x in enumerate(raw or [], 1):
         m = mats.get(str(x.get("material_id") or ""))
@@ -564,24 +577,51 @@ def _check_lines(s: Session, code: str, vendor_id: Any, raw: list[dict[str, Any]
             raise ProcError(f"{m['name']}: only {m['left']} {m['unit']} is left to order on this project. "
                             "Raise a request for anything beyond the materials list.")
         rate = _num(x.get("rate"), f"{m['name']}: rate", allow_zero=True)
+        it = master.get(m["item_code"] or "")
+        if it is not None and it.makes:
+            ok = next((a for a in it.makes if a.lower() == make.lower()), None) if make else None
+            if not ok:
+                raise ProcError(f"{m['name']}: the approved makes for this item are {', '.join(it.makes)}"
+                                + (f", not {make}." if make else ". Choose one."))
         out.append({"material_id": m["id"], "item_code": m["item_code"], "name": m["name"], "category": m["category"],
-                    "unit": m["unit"], "make": make, "qty": _qty(qty), "rate": _money(rate), "budget_rate": m["budget_rate"]})
+                    "unit": m["unit"], "make": make, "qty": _qty(qty), "rate": _money(rate), "budget_rate": m["budget_rate"],
+                    "hsn": it.hsn if it is not None else "", "gst_rate": f"{(it.gst_rate if it is not None else default_gst).normalize():f}"})
     if not out:
         raise ProcError("Add at least one line to the order.")
     return v, out
 
 
+def line_rate(x: dict[str, Any], default: Decimal) -> Decimal:
+    return Decimal(x["gst_rate"]) if x.get("gst_rate") not in (None, "") else default
+
+
+def gst_groups(lines: list[dict[str, Any]], default: Decimal) -> dict[Decimal, Decimal]:
+    """Value before GST by GST rate, as the lines' items set it."""
+    out: dict[Decimal, Decimal] = {}
+    for x in lines:
+        r = line_rate(x, default)
+        out[r] = out.get(r, Decimal(0)) + Decimal(x["qty"]) * Decimal(x["rate"])
+    return {r: v.quantize(CENT, ROUND_HALF_UP) for r, v in out.items()}
+
+
+def main_rate(lines: list[dict[str, Any]], default: Decimal) -> Decimal:
+    """The GST rate of the largest part of the order by value (also the rate for freight and other charges)."""
+    g = gst_groups(lines, default)
+    return max(g, key=lambda r: g[r]) if g else default
+
+
 def _totals(lines: list[dict[str, Any]], gst_rate: Decimal) -> tuple[Decimal, Decimal, Decimal]:
-    taxable = sum((Decimal(x["qty"]) * Decimal(x["rate"]) for x in lines), Decimal(0)).quantize(CENT, ROUND_HALF_UP)
-    gst = (taxable * gst_rate / 100).quantize(CENT, ROUND_HALF_UP)
+    groups = gst_groups(lines, gst_rate)
+    taxable = sum(groups.values(), Decimal(0))
+    gst = sum(((v * r / 100).quantize(CENT, ROUND_HALF_UP) for r, v in groups.items()), Decimal(0))
     return taxable, gst, taxable + gst
 
 
 def _order_fields(s: Session, body: dict[str, Any]) -> dict[str, Any]:
     pol = policy(s)
     rate = _num(body.get("gst_rate", pol["gst_rate"]), "GST rate", allow_zero=True)
-    if rate > 28:
-        raise ProcError("GST rate: 28% at most.")
+    if rate > 40:
+        raise ProcError("GST rate: 40% at most.")
     when = body.get("delivery_date")
     try:
         delivery = dt.date.fromisoformat(when) if when else None
@@ -617,8 +657,9 @@ def create_order(s: Session, code: str, body: dict[str, Any], email: str) -> dic
     p = _project(s, code)
     if p.stage == "handed_over":
         raise ProcError("This project is handed over: material for it is no longer bought here.")
-    v, lines = _check_lines(s, code, body.get("vendor_id"), body.get("lines") or [])
     f = _order_fields(s, body)
+    v, lines = _check_lines(s, code, body.get("vendor_id"), body.get("lines") or [], default_gst=f["gr"])
+    f["gr"] = main_rate(lines, f["gr"])
     _payment(v, f)
     taxable, gst, total = _totals(lines, f["gr"])
     number = next_number(s, "PO")
@@ -634,13 +675,15 @@ def update_order(s: Session, oid: Any, body: dict[str, Any], email: str) -> dict
     r = _get_order(s, oid)
     if r.status != "draft":
         raise ProcError("Only a draft can be edited. Ask an approver to send it back if it needs to change.", 409)
-    v, lines = _check_lines(s, r.project_code, body.get("vendor_id", str(r.vendor_id)), body.get("lines") or r.lines, exclude_order=r.id)
+    v, lines = _check_lines(s, r.project_code, body.get("vendor_id", str(r.vendor_id)), body.get("lines") or r.lines, exclude_order=r.id,
+                            default_gst=Decimal(str(body.get("gst_rate") or r.gst_rate)))
     same_vendor = str(v.id) == str(r.vendor_id)
     # A different vendor brings its own payment terms unless the edit sets them.
     keep = {"payment_terms": r.payment_terms, "payment_days": r.payment_days} if same_vendor else {}
     f = _order_fields(s, {"gst_rate": r.gst_rate, "delivery_date": r.delivery_date.isoformat() if r.delivery_date else None,
                           "deliver_to": r.deliver_to, "terms": r.terms, "note": r.note, **keep, **body})
     _payment(v, f)
+    f["gr"] = main_rate(lines, f["gr"])
     taxable, gst, total = _totals(lines, f["gr"])
     s.execute(text(
         "UPDATE purchase_orders SET vendor_id = :v, lines = CAST(:l AS jsonb), gst_rate = :gr, taxable = :t, gst = :g, total = :tot, "
@@ -766,8 +809,11 @@ def order(s: Session, oid: Any, viewer: str) -> dict[str, Any]:
     return {
         "id": str(r.id), "number": r.number, "status": r.status, "status_label": STATUS_LABELS[r.status],
         "project": r.project_code, "project_name": p.name, "customer": p.customer, "city": p.city, "site_state": getattr(p, "site_state", None),
-        "vendor": v, "lines": [{**x, "category_label": CATEGORIES.get(x["category"], x["category"]),
+        "vendor": v, "lines": [{**x, "category_label": cat_labels(s).get(x["category"], x["category"]),
+                                "gst_rate": f"{line_rate(x, r.gst_rate).normalize():f}", "hsn": x.get("hsn", ""),
                                 "amount": _money(Decimal(x["qty"]) * Decimal(x["rate"]))} for x in r.lines],
+        "gst_summary": [{"rate": f"{rate.normalize():f}", "taxable": _money(v_), "gst": _money((v_ * rate / 100).quantize(CENT, ROUND_HALF_UP))}
+                        for rate, v_ in sorted(gst_groups(r.lines, r.gst_rate).items())],
         "gst_rate": f"{r.gst_rate.normalize():f}", "taxable": _money(r.taxable), "gst": _money(r.gst), "total": _money(r.total),
         "delivery_date": r.delivery_date.isoformat() if r.delivery_date else None, "deliver_to": r.deliver_to,
         "terms": r.terms, "note": r.note, "return_note": r.return_note,
