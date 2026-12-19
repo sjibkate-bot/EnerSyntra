@@ -828,6 +828,22 @@ def grni_ageing(s: Session, as_of: str | None = None) -> dict[str, Any]:
         rows.append({**o, "value": _money(o["value"]), "age_days": age, "bucket": b,
                      "held_bill": _money(held[o["order_id"]]) if o["order_id"] in held else None})
     total = sum(buckets.values(), Decimal(0))
-    books = -sum(_gl(s, [fs.mapping(s).accounts["grni"]], by_warehouse=False).values(), Decimal(0))
+    grni = fs.mapping(s).accounts["grni"]
+    books = -sum(_gl(s, [grni], by_warehouse=False).values(), Decimal(0))
+    # Journals from the purchase order flow: receipts, price differences, and Finance bills recorded from bill matches.
+    flow_ids: set[str] = set()
+    for r in s.execute(text("SELECT journal_id FROM goods_receipts WHERE journal_id IS NOT NULL")):
+        flow_ids.update(j for j in r.journal_id.split(",") if j)
+    for r in s.execute(text("SELECT difference_journal_id FROM bill_matches WHERE difference_journal_id IS NOT NULL")):
+        flow_ids.update(j for j in r.difference_journal_id.split(",") if j)
+    for r in s.execute(text("SELECT f.journal_id FROM finance_documents f WHERE f.id::text IN "
+                            "(SELECT jsonb_array_elements_text(bill_ids) FROM bill_matches)")):
+        if r.journal_id:
+            flow_ids.add(r.journal_id)
+    flow = -Decimal(s.execute(text(
+        "SELECT coalesce(sum(CASE WHEN side = 'debit' THEN amount ELSE -amount END), 0) FROM journal_lines "
+        "WHERE account = :a AND journal_id = ANY(:j)"), {"a": grni, "j": list(flow_ids)}).scalar_one())
+    outside = books - flow
     return {"as_of": day.isoformat(), "rows": rows, "buckets": {k: _money(v) for k, v in buckets.items()}, "total": _money(total),
-            "books": _money(books), "difference": _money(books - total), "ok": books == total}
+            "books": _money(books), "books_orders": _money(flow), "outside_orders": _money(outside),
+            "difference": _money(flow - total), "ok": flow == total}
