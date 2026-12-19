@@ -149,6 +149,12 @@ def rules(mapping: dict[str, str] | None = None, version: int = 1) -> list[Posti
             RuleLine(DR, acc("wip"), "cost", "Panels to project"),
             RuleLine(CR, acc("inventory_panels"), "cost", "Panels issued"),
         ], selectors={"item_class": "SOLAR_PANEL"}, required_dimensions=frozenset({"project", "warehouse"})),
+        rule("AP-PRICE-DIFF", "PURCHASE_PRICE_DIFFERENCE", [
+            RuleLine(DR, acc("wip"), "difference", "Bill above (below) order value, to project"),
+            RuleLine(CR, acc("grni"), "difference", "GRNI back to order value"),
+        ], required_dimensions=frozenset({"project"}),
+            description="A supplier bill that differs from the order value of the goods received: the difference is the "
+                        "project's cost, and goods received not billed clears at exactly what the receipt put there"),
         rule("PRJ-ACCRUAL", "PROJECT_COST_ACCRUED", [
             RuleLine(DR, acc("wip"), "amount", "Labour / subcontract"),
             RuleLine(CR, acc("accrued"), "amount", "Accrued"),

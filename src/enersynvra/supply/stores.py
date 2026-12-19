@@ -340,7 +340,8 @@ def check_bill(s: Session, oid: Any, body: dict[str, Any]) -> dict[str, Any]:
             line_problems.append(f"{x['name']}: rate ₹{_money(rate)} is above the order rate ₹{x['rate']}")
         problems += line_problems
         lines.append({"material_id": x["material_id"], "name": x["name"], "unit": x["unit"], "qty": _qty(qty), "rate": _money(rate),
-                      "order_rate": x["rate"], "receivable": _qty(receivable), "amount": _money(qty * rate), "problems": line_problems})
+                      "order_rate": x["rate"], "receivable": _qty(receivable), "covered": _qty(min(qty, receivable)),
+                      "amount": _money(qty * rate), "problems": line_problems})
     if not lines:
         raise ProcError("Enter the quantity billed on at least one line.")
     total = sum((Decimal(x["qty"]) * Decimal(x["rate"]) for x in lines), Decimal(0)).quantize(CENT, ROUND_HALF_UP)
@@ -348,17 +349,45 @@ def check_bill(s: Session, oid: Any, body: dict[str, Any]) -> dict[str, Any]:
         problems.append(f"The bill's total before GST (₹{_money(stated)}) does not add up to its lines (₹{_money(total)})")
     if gst_rate != o.gst_rate:
         problems.append(f"GST on the bill is {gst_rate.normalize():f}%, on the order {o.gst_rate.normalize():f}%")
+    order_value = order_value_of(lines)
     return {"lines": lines, "taxable": _money(stated), "gst_rate": f"{gst_rate.normalize():f}",
-            "gst": _money((stated * gst_rate / 100).quantize(CENT, ROUND_HALF_UP)), "problems": problems, "matches": not problems}
+            "gst": _money((stated * gst_rate / 100).quantize(CENT, ROUND_HALF_UP)), "problems": problems, "matches": not problems,
+            "order_value": _money(order_value), "price_difference": _money(stated - order_value)}
 
 
-def _post_bill(s: Session, poster: docs.Poster, o: Any, ref: str, on: dt.date, taxable: Decimal, gst_rate: Decimal) -> Any:
+def order_value_of(lines: list[dict[str, Any]]) -> Decimal:
+    """What the receipts put into goods received not billed for these bill lines: the quantity received (at most what is
+    billed) at the order rate."""
+    def covered(x: dict[str, Any]) -> Decimal:
+        return Decimal(x["covered"]) if "covered" in x else min(Decimal(x["qty"]), Decimal(x["receivable"]))
+    return sum((covered(x) * Decimal(x["order_rate"]) for x in lines), Decimal(0)).quantize(CENT, ROUND_HALF_UP)
+
+
+def _post_bill(s: Session, poster: docs.Poster, o: Any, ref: str, on: dt.date, taxable: Decimal, gst_rate: Decimal,
+               order_value: Decimal, key: str) -> tuple[Any, Decimal, str | None]:
+    """Record the bill in Finance. Goods received not billed clears at the order value of what was received; any
+    difference (rate above or below the order, or quantity billed beyond what was received) is the project's cost."""
+    diff = (taxable - order_value).quantize(CENT, ROUND_HALF_UP)
+    diff_jid = None
+
+    def post_difference() -> str:
+        try:
+            return poster.post(f"PPV-{key}", "PURCHASE_PRICE_DIFFERENCE", on, o.number, {"difference": diff}, {},
+                               {"project": o.project_code})
+        except docs.FinanceError as e:
+            raise ProcError(e.message) from None
+
+    if diff > 0:     # raise goods received not billed first, so the bill can clear it
+        diff_jid = post_difference()
     try:
-        return docs.record_bill(s, poster, vendor_id=o.vendor_id, kind="goods", project=o.project_code,
-                                description=f"{o.number}: goods as received", taxable=taxable, gst_rate=gst_rate, tds=None, on=on,
-                                due=on + dt.timedelta(days=int(o.payment_days if o.payment_days is not None else 30)), reference=ref)
+        bill_id = docs.record_bill(s, poster, vendor_id=o.vendor_id, kind="goods", project=o.project_code,
+                                   description=f"{o.number}: goods as received", taxable=taxable, gst_rate=gst_rate, tds=None, on=on,
+                                   due=on + dt.timedelta(days=int(o.payment_days if o.payment_days is not None else 30)), reference=ref)
     except docs.FinanceError as e:
         raise ProcError(e.message) from None
+    if diff < 0:
+        diff_jid = post_difference()
+    return bill_id, diff, diff_jid
 
 
 def match_bill(s: Session, poster: docs.Poster, oid: Any, body: dict[str, Any], email: str) -> dict[str, Any]:
@@ -374,14 +403,18 @@ def match_bill(s: Session, poster: docs.Poster, oid: Any, body: dict[str, Any], 
     on = _date(body.get("bill_date"), "Invoice date")
     chk = check_bill(s, oid, body)
     status = "matched" if chk["matches"] else "held"
-    bill_id = _post_bill(s, poster, o, ref, on, Decimal(chk["taxable"]), Decimal(chk["gst_rate"])) if status == "matched" else None
-    mid: Any = s.execute(text(
-        "INSERT INTO bill_matches (tenant_id, order_id, vendor_id, reference, bill_date, lines, gst_rate, taxable, gst, problems, status, "
-        "bill_id, created_by) VALUES (current_setting('app.tenant_id')::uuid, :o, :v, :r, :d, CAST(:l AS jsonb), :gr, :t, :g, "
-        "CAST(:p AS jsonb), :st, :b, :e) RETURNING id"),
-        {"o": o.id, "v": o.vendor_id, "r": ref, "d": on, "l": json.dumps(chk["lines"]), "gr": Decimal(chk["gst_rate"]),
+    mid: Any = s.execute(text("SELECT gen_random_uuid()")).scalar_one()
+    bill_id, diff, diff_jid = (None, None, None)
+    if status == "matched":
+        bill_id, diff, diff_jid = _post_bill(s, poster, o, ref, on, Decimal(chk["taxable"]), Decimal(chk["gst_rate"]),
+                                             Decimal(chk["order_value"]), str(mid))
+    s.execute(text(
+        "INSERT INTO bill_matches (id, tenant_id, order_id, vendor_id, reference, bill_date, lines, gst_rate, taxable, gst, problems, status, "
+        "bill_id, order_value, price_difference, difference_journal_id, created_by) VALUES (:id, current_setting('app.tenant_id')::uuid, "
+        ":o, :v, :r, :d, CAST(:l AS jsonb), :gr, :t, :g, CAST(:p AS jsonb), :st, :b, :ov, :pd, :dj, :e)"),
+        {"id": mid, "o": o.id, "v": o.vendor_id, "r": ref, "d": on, "l": json.dumps(chk["lines"]), "gr": Decimal(chk["gst_rate"]),
          "t": Decimal(chk["taxable"]), "g": Decimal(chk["gst"]), "p": json.dumps(chk["problems"]), "st": status, "b": bill_id,
-         "e": email}).scalar_one()
+         "ov": Decimal(chk["order_value"]), "pd": diff, "dj": diff_jid, "e": email})
     return match(s, mid, email)
 
 
@@ -404,9 +437,11 @@ def release(s: Session, poster: docs.Poster, mid: Any, email: str, note: str) ->
     if len(note.strip()) < 5:
         raise ProcError("Say why the bill can be paid although it does not match, for the record.")
     o = _order(s, m.order_id)
-    bill_id = _post_bill(s, poster, o, m.reference, m.bill_date, m.taxable, m.gst_rate)
+    order_value = m.order_value if m.order_value is not None else order_value_of(m.lines)
+    bill_id, diff, diff_jid = _post_bill(s, poster, o, m.reference, m.bill_date, m.taxable, m.gst_rate, order_value, str(mid))
     s.execute(text("UPDATE bill_matches SET status = 'released', bill_id = :b, decided_by = :e, decided_as = :a, decided_at = now(), "
-                   "decision_note = :n WHERE id = :i"), {"b": bill_id, "e": email, "a": acting, "n": note.strip()[:500], "i": mid})
+                   "decision_note = :n, order_value = :ov, price_difference = :pd, difference_journal_id = :dj WHERE id = :i"),
+              {"b": bill_id, "e": email, "a": acting, "n": note.strip()[:500], "ov": order_value, "pd": diff, "dj": diff_jid, "i": mid})
     return match(s, mid, email)
 
 
@@ -425,6 +460,8 @@ def _match_row(r: Any, names: dict[str, str], viewer: str, can_release: bool) ->
             "bill_date": r.bill_date.isoformat(), "lines": r.lines, "gst_rate": f"{r.gst_rate.normalize():f}", "taxable": _money(r.taxable),
             "gst": _money(r.gst), "total": _money(r.taxable + r.gst), "problems": r.problems, "status": r.status,
             "status_label": MATCH_LABELS[r.status], "bill_number": getattr(r, "bill_number", None),
+            "order_value": _money(r.order_value) if r.order_value is not None else None,
+            "price_difference": _money(r.price_difference) if r.price_difference is not None else None,
             "created_by": names.get(r.created_by, r.created_by), "created_email": r.created_by, "created_at": r.created_at.isoformat(),
             "decided_by": names.get(r.decided_by or "", r.decided_by), "decided_as": r.decided_as, "decision_note": r.decision_note,
             "can_release": r.status == "held" and can_release and r.created_by != viewer}

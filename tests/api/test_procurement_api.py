@@ -294,10 +294,20 @@ def test_serial_numbers(client):
     assert "already received" in r.text
 
 
+def _balance(client, h, account):
+    rows = client.get("/api/finance/trial-balance", headers=h).json()["rows"]
+    return Decimal({r["account"]: r["balance"] for r in rows}.get(account, "0"))
+
+
+GRNI, WIP = "210200", "131000"
+
+
 def test_three_way_match(client):
     rohan, amit, admin = login(client, "purchase@iniksa.com"), login(client, "finance@iniksa.com"), login(client, "demo@iniksa.com")
     oid, mid = _approved_order(client, "CBL-AC", "Konkan Cables and Wires", 100, "950", "Polycab")
+    grni0 = _balance(client, amit, GRNI)
     client.post(f"{P}/orders/{oid}/receipts", headers=rohan, json={"location": "site", "challan_no": "KCW/900", "lines": [{"material_id": mid, "received": 60}]})
+    assert _balance(client, amit, GRNI) - grni0 == Decimal("-57000")       # liability: credit balance shown negative
     url = f"{P}/orders/{oid}/bills"
     bill = {"reference": "KCW/INV/5501", "bill_date": "2026-12-01", "taxable": "38000", "gst_rate": "18",
             "lines": [{"material_id": mid, "qty": 40, "rate": "950"}]}
@@ -305,7 +315,7 @@ def test_three_way_match(client):
     chk = client.post(f"{url}/check", headers=admin, json={**bill, "taxable": "39000"}).json()
     assert not chk["matches"] and "does not add up" in chk["problems"][0]
     r = client.post(url, headers=admin, json=bill).json()
-    assert r["status"] == "matched" and r["bill_number"]
+    assert r["status"] == "matched" and r["bill_number"] and r["price_difference"] == "0.00"
     assert client.post(url, headers=admin, json=bill).status_code == 409          # same supplier invoice twice
     over = {"reference": "KCW/INV/5502", "bill_date": "2026-12-02", "taxable": "29400", "gst_rate": "12",
             "lines": [{"material_id": mid, "qty": 30, "rate": "980"}]}
@@ -314,11 +324,27 @@ def test_three_way_match(client):
     assert any(b["id"] == r["id"] for b in client.get("/api/approvals", headers=amit).json()["held_bills"])
     assert client.post(f"{P}/bills/{r['id']}/release", headers=rohan, json={"note": "fine by me"}).status_code == 403
     assert client.post(f"{P}/bills/{r['id']}/release", headers=amit, json={"note": "x"}).status_code == 422
+    wip0 = _balance(client, amit, WIP)
     rel = client.post(f"{P}/bills/{r['id']}/release", headers=amit, json={"note": "Agreed price rise; supplier to send a debit note."}).json()
     assert rel["status"] == "released" and rel["bill_number"] and rel["decided_by"] == "Amit Deshpande"
+    # 30 billed at 980 but only 20 left received at 950: 19,000 clears goods received not billed, 10,400 is project cost.
+    assert rel["order_value"] == "19000.00" and rel["price_difference"] == "10400.00"
+    assert _balance(client, amit, WIP) - wip0 == Decimal("10400")
+    assert _balance(client, amit, GRNI) == grni0                          # receipts 57,000 cleared exactly by the two bills
     d = client.get(f"{P}/orders/{oid}/receiving", headers=rohan).json()["lines"][0]
     assert d["billed"] == "70" and d["to_bill"] == "0"
     third = {**over, "reference": "KCW/INV/5503", "lines": [{"material_id": mid, "qty": 5, "rate": "950"}], "taxable": "4750", "gst_rate": "18"}
     r = client.post(url, headers=admin, json=third).json()
     assert r["status"] == "held" and "only 0 accepted" in r["problems"][0]
     assert client.post(f"{P}/bills/{r['id']}/cancel", headers=rohan, json={"note": "Supplier to send a corrected invoice."}).json()["status"] == "cancelled"
+
+
+def test_bill_below_order_rate_credits_the_project(client):
+    rohan, amit, admin = login(client, "purchase@iniksa.com"), login(client, "finance@iniksa.com"), login(client, "demo@iniksa.com")
+    oid, mid = _approved_order(client, "EARTH-KIT", "Patil Electricals", 6, "7500")
+    grni0, wip0 = _balance(client, amit, GRNI), _balance(client, amit, WIP)
+    client.post(f"{P}/orders/{oid}/receipts", headers=rohan, json={"location": "store", "challan_no": "PE/31", "lines": [{"material_id": mid, "received": 6}]})
+    r = client.post(f"{P}/orders/{oid}/bills", headers=admin, json={"reference": "PE/INV/77", "bill_date": "2026-12-01", "taxable": "43800",
+                                                                   "gst_rate": "18", "lines": [{"material_id": mid, "qty": 6, "rate": "7300"}]}).json()
+    assert r["status"] == "matched" and r["price_difference"] == "-1200.00"
+    assert _balance(client, amit, GRNI) == grni0 and _balance(client, amit, WIP) - wip0 == Decimal("-1200")

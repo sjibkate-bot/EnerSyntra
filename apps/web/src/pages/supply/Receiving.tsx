@@ -134,6 +134,11 @@ export function BillList({ rows, canCancel, onDecide, showOrder = false }: {
             <div className="muted">{b.lines.map((l) => `${l.name}: ${l.qty} ${l.unit} at ${inr2(l.rate)}`).join("; ")} · entered by {b.created_by}, {ago(b.created_at)}</div>
             {b.problems.length > 0 && <ul className="change-list">{b.problems.map((p) => <li key={p} className="bad-text">{p}</li>)}</ul>}
             {b.bill_number && <div className="muted">In Finance as {b.bill_number}{b.status === "released" && b.decided_by ? `; released by ${b.decided_by}: “${b.decision_note}”` : ""}</div>}
+            {b.price_difference && Number(b.price_difference) !== 0 && (
+              <div className={Number(b.price_difference) > 0 ? "bad-text" : "good-text"}>
+                {Number(b.price_difference) > 0 ? "Over" : "Under"} the order value of {inr2(b.order_value ?? "0")} by {inr2(Math.abs(Number(b.price_difference)))}, {Number(b.price_difference) > 0 ? "charged to" : "credited to"} {b.project ?? "the project"}
+              </div>
+            )}
             {b.status === "cancelled" && <div className="muted">Cancelled by {b.decided_by}: “{b.decision_note}”</div>}
           </div>
           <div className="inbox-act">

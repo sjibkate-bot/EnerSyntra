@@ -110,6 +110,7 @@ export type BillMatch = {
   id: string; order_id: string; order_number: string | null; project: string | null; vendor: string | null; reference: string;
   bill_date: string; lines: MatchLine[]; gst_rate: string; taxable: string; gst: string; total: string; problems: string[];
   status: "matched" | "held" | "released" | "cancelled"; status_label: string; bill_number: string | null; created_by: string;
+  order_value: string | null; price_difference: string | null;
   created_email: string; created_at: string; decided_by: string | null; decided_as: string | null; decision_note: string | null;
   can_release: boolean;
 };
