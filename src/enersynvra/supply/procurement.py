@@ -47,6 +47,45 @@ CENT = Decimal("0.01")
 MILLI = Decimal("0.001")
 
 
+CHARGE_KINDS = {"freight": "Freight", "packing": "Packing and forwarding", "insurance": "Transit insurance",
+                "loading": "Loading and unloading", "other": "Other charges"}
+CHARGE_BASES = {"amount": "Amount", "percent": "% of goods value", "included": "Included in rates", "paid_by_us": "Paid by us separately"}
+
+
+def clean_charges(raw: Any) -> list[dict[str, Any]]:
+    """Charges on an order or a vendor's usual terms. 'Included' and 'paid by us' carry no amount on the order: the first
+    means the supplier may not bill it; the second means a transporter bills us separately."""
+    out: list[dict[str, Any]] = []
+    for x in raw or []:
+        kind = str(x.get("kind") or "")
+        if kind not in CHARGE_KINDS:
+            raise ProcError("Choose the kind of charge: freight, packing, insurance, loading or other.")
+        basis = str(x.get("basis") or "amount")
+        if basis not in CHARGE_BASES:
+            raise ProcError("Choose how the charge applies: an amount, a percentage, included in rates, or paid by us.")
+        label = " ".join(str(x.get("label") or "").split())[:60] or CHARGE_KINDS[kind]
+        if kind == "other" and label == CHARGE_KINDS["other"] and basis in ("amount", "percent"):
+            raise ProcError("Name the other charge, for example crane hire.")
+        value = Decimal(0)
+        if basis in ("amount", "percent"):
+            value = _num(x.get("value"), f"{label}: {'amount' if basis == 'amount' else 'percentage'}", allow_zero=True)
+            if basis == "percent" and value > 25:
+                raise ProcError(f"{label}: {value}% of the goods value looks too high; 25% at most.")
+        if any(c["kind"] == kind and c["label"].lower() == label.lower() for c in out):
+            raise ProcError(f"{label} is listed twice.")
+        out.append({"kind": kind, "label": label, "basis": basis, "value": f"{value.normalize():f}"})
+    return out
+
+
+def priced_charges(charges: list[dict[str, Any]], goods: Decimal) -> list[dict[str, Any]]:
+    out = []
+    for c in charges:
+        v = Decimal(c["value"])
+        amt = v if c["basis"] == "amount" else (goods * v / 100) if c["basis"] == "percent" else Decimal(0)
+        out.append({**c, "amount": _money(amt.quantize(CENT, ROUND_HALF_UP)), "basis_label": CHARGE_BASES[c["basis"]]})
+    return out
+
+
 class ProcError(Exception):
     def __init__(self, message: str, status: int = 422) -> None:
         super().__init__(message)
@@ -128,7 +167,13 @@ def _clean_supplies(raw: Any, cats: dict[str, str]) -> list[dict[str, Any]]:
             m = " ".join(str(m).split())[:60]
             if m and m.lower() not in {y.lower() for y in makes}:
                 makes.append(m)
-        out.append({"category": cat, "makes": makes})
+        try:
+            lead = int(x.get("lead_days") or 0)
+        except (TypeError, ValueError):
+            raise ProcError(f"{cats[cat]}: lead time in whole days.") from None
+        if not 0 <= lead <= 365:
+            raise ProcError(f"{cats[cat]}: lead time 0 to 365 days.")
+        out.append({"category": cat, "makes": makes, "lead_days": lead})
     return out
 
 
@@ -206,6 +251,7 @@ def _vendor(r: Any, names: dict[str, str], docs: dict[str, list[dict[str, Any]]]
     required = _required(r)
     return {"id": str(r.id), "name": r.name, "gstin": r.gstin, "city": r.city, "category": r.category,
             "payment_days": r.payment_days, "payment_terms": r.payment_terms or default_terms(r.payment_days),
+            "charge_terms": [{**c, "kind_label": CHARGE_KINDS[c["kind"]], "basis_label": CHARGE_BASES[c["basis"]]} for c in (r.charge_terms or [])],
             "contact_name": r.contact_name, "phone": r.phone, "email": r.email, "address": r.address,
             "pan": r.pan, "msme_category": r.msme_category, "msme_label": MSME_LABELS.get(r.msme_category or ""),
             "udyam_number": r.udyam_number, "msme_trader": r.msme_trader,
@@ -303,7 +349,9 @@ def save_vendor(s: Session, vid: Any | None, body: dict[str, Any], email: str, f
             "cn": _text(body, "contact_name", 80), "ph": _text(body, "phone", 30), "em": email_v[:120],
             "ad": _text(body, "address", 300), "su": json.dumps(supplies), "pan": pan, "mc": msme, "ud": udyam, "tr": trader,
             "pt": str(body.get("payment_terms") or "").strip()[:500], "ban": _text(body, "bank_account_name", 120),
-            "bn": _text(body, "bank_name", 80), "acc": acc, "ifsc": ifsc, "br": _text(body, "bank_branch", 80)}
+            "bn": _text(body, "bank_name", 80), "acc": acc, "ifsc": ifsc, "br": _text(body, "bank_branch", 80),
+            "cht": json.dumps(clean_charges(body.get("charge_terms") if body.get("charge_terms") is not None
+                                            else (old.charge_terms if old is not None else [])))}
     dup = s.execute(text("SELECT id FROM vendors WHERE lower(name) = lower(:n) AND (CAST(:i AS uuid) IS NULL OR id <> CAST(:i AS uuid))"),
                     {"n": name, "i": str(vid) if vid else None}).first()
     if dup:
@@ -311,13 +359,13 @@ def save_vendor(s: Session, vid: Any | None, body: dict[str, Any], email: str, f
     cols = ("name = :n, gstin = :g, city = :c, category = :cat, payment_days = :d, contact_name = :cn, phone = :ph, email = :em, "
             "address = :ad, supplies = CAST(:su AS jsonb), pan = :pan, msme_category = :mc, udyam_number = :ud, msme_trader = :tr, "
             "payment_terms = :pt, bank_account_name = :ban, bank_name = :bn, bank_account_number = :acc, bank_ifsc = :ifsc, "
-            "bank_branch = :br, updated_at = now()")
+            "bank_branch = :br, charge_terms = CAST(:cht AS jsonb), updated_at = now()")
     if old is None:
         new_id: Any = s.execute(text(
             "INSERT INTO vendors (tenant_id, name, gstin, city, category, payment_days, contact_name, phone, email, address, supplies, "
             "pan, msme_category, udyam_number, msme_trader, payment_terms, bank_account_name, bank_name, bank_account_number, bank_ifsc, "
-            "bank_branch) VALUES (current_setting('app.tenant_id')::uuid, :n, :g, :c, :cat, :d, :cn, :ph, :em, :ad, CAST(:su AS jsonb), "
-            ":pan, :mc, :ud, :tr, :pt, :ban, :bn, :acc, :ifsc, :br) RETURNING id"), vals).scalar_one()
+            "bank_branch, charge_terms) VALUES (current_setting('app.tenant_id')::uuid, :n, :g, :c, :cat, :d, :cn, :ph, :em, :ad, "
+            "CAST(:su AS jsonb), :pan, :mc, :ud, :tr, :pt, :ban, :bn, :acc, :ifsc, :br, CAST(:cht AS jsonb)) RETURNING id"), vals).scalar_one()
         return vendor(s, new_id, full_bank)
     # What the Purchase head approved: what they supply, tax identity and where we pay them. Changing any of it needs approval
     # again; a changed bank account is how payment-diversion fraud works.
@@ -337,7 +385,7 @@ def save_vendor(s: Session, vid: Any | None, body: dict[str, Any], email: str, f
     return out
 
 
-def _supply_key(supplies: list[dict[str, Any]]) -> set[tuple[str, str]]:
+def _supply_key(supplies: Any) -> set[tuple[str, str]]:
     return {(x["category"], m.lower()) for x in supplies for m in (x.get("makes") or ["*"])}
 
 
@@ -610,11 +658,33 @@ def main_rate(lines: list[dict[str, Any]], default: Decimal) -> Decimal:
     return max(g, key=lambda r: g[r]) if g else default
 
 
-def _totals(lines: list[dict[str, Any]], gst_rate: Decimal) -> tuple[Decimal, Decimal, Decimal]:
+def _totals(lines: list[dict[str, Any]], gst_rate: Decimal, charges_total: Decimal = Decimal(0)) -> tuple[Decimal, Decimal, Decimal]:
+    """Charges billed by the supplier are part of the supply of the goods, so they take the GST rate of the main goods."""
     groups = gst_groups(lines, gst_rate)
+    if charges_total:
+        main = main_rate(lines, gst_rate)
+        groups[main] = groups.get(main, Decimal(0)) + charges_total
     taxable = sum(groups.values(), Decimal(0))
     gst = sum(((v * r / 100).quantize(CENT, ROUND_HALF_UP) for r, v in groups.items()), Decimal(0))
     return taxable, gst, taxable + gst
+
+
+def _with_charges(r: Any) -> dict[Decimal, Decimal]:
+    g = gst_groups(r.lines, r.gst_rate)
+    if r.charges_total:
+        main = main_rate(r.lines, r.gst_rate)
+        g[main] = g.get(main, Decimal(0)) + r.charges_total
+    return g
+
+
+def goods_value(lines: list[dict[str, Any]]) -> Decimal:
+    return sum((Decimal(x["qty"]) * Decimal(x["rate"]) for x in lines), Decimal(0)).quantize(CENT, ROUND_HALF_UP)
+
+
+def landed_factor(r: Any) -> Decimal:
+    """How much each rupee of goods carries once the order's charges are spread across the lines by value."""
+    goods = r.goods_value if getattr(r, "goods_value", None) else goods_value(r.lines)
+    return (Decimal(1) + Decimal(r.charges_total or 0) / goods) if goods else Decimal(1)
 
 
 def _order_fields(s: Session, body: dict[str, Any]) -> dict[str, Any]:
@@ -639,7 +709,17 @@ def _order_fields(s: Session, body: dict[str, Any]) -> dict[str, Any]:
         raise ProcError("Deliver to the site or the store.")
     terms = str(body.get("terms") if body.get("terms") is not None else pol["terms"]).strip()[:2000]
     return {"gr": rate, "dd": delivery, "to": to, "tm": terms, "nt": " ".join(str(body.get("note", "")).split())[:1000],
-            "pt": str(body.get("payment_terms") or "").strip()[:500], "pd": pdays}
+            "pt": str(body.get("payment_terms") or "").strip()[:500], "pd": pdays,
+            "ch": clean_charges(body.get("charges")) if body.get("charges") is not None else None}
+
+
+def _charges(v: Any, f: dict[str, Any], lines: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], Decimal, Decimal]:
+    """The order's charges (the vendor's usual terms unless the order sets them), priced on the goods value."""
+    if f["ch"] is None:
+        f["ch"] = v.charge_terms or []
+    goods = goods_value(lines)
+    priced = priced_charges(f["ch"], goods)
+    return priced, goods, sum((Decimal(c["amount"]) for c in priced), Decimal(0))
 
 
 def _payment(v: Any, f: dict[str, Any]) -> None:
@@ -653,6 +733,30 @@ def _payment(v: Any, f: dict[str, Any]) -> None:
                         "(MSMED Act section 15). Set payment days to 45 or less.")
 
 
+def _lead_dates(s: Session, v: Any, lines: list[dict[str, Any]], raw: list[dict[str, Any]]) -> None:
+    """Each line's promised date: as entered, else today plus the vendor's lead time for the category, else the item's."""
+    from .items import lookup
+    master = lookup(s, [x["item_code"] for x in lines if x.get("item_code")])
+    lead_by_cat = {x["category"]: int(x.get("lead_days") or 0) for x in (v.supplies or [])}
+    given = {str(x.get("material_id")): x.get("promised_on") for x in raw}
+    for x in lines:
+        when = given.get(x["material_id"])
+        if when:
+            try:
+                d = dt.date.fromisoformat(str(when))
+            except ValueError:
+                raise ProcError(f"{x['name']}: choose the promised date.") from None
+            if d < _today():
+                raise ProcError(f"{x['name']}: the promised date cannot be in the past.")
+            x["promised_on"] = d.isoformat()
+            x["lead_from"] = "agreed"
+            continue
+        it = master.get(x.get("item_code") or "")
+        days = lead_by_cat.get(x["category"]) or (it.lead_time_days if it is not None else 0)
+        x["promised_on"] = (_today() + dt.timedelta(days=days)).isoformat() if days else None
+        x["lead_from"] = "vendor" if lead_by_cat.get(x["category"]) else ("item" if days else None)
+
+
 def create_order(s: Session, code: str, body: dict[str, Any], email: str) -> dict[str, Any]:
     p = _project(s, code)
     if p.stage == "handed_over":
@@ -661,13 +765,17 @@ def create_order(s: Session, code: str, body: dict[str, Any], email: str) -> dic
     v, lines = _check_lines(s, code, body.get("vendor_id"), body.get("lines") or [], default_gst=f["gr"])
     f["gr"] = main_rate(lines, f["gr"])
     _payment(v, f)
-    taxable, gst, total = _totals(lines, f["gr"])
+    _lead_dates(s, v, lines, body.get("lines") or [])
+    priced, goods, ch_total = _charges(v, f, lines)
+    taxable, gst, total = _totals(lines, f["gr"], ch_total)
     number = next_number(s, "PO")
     oid: Any = s.execute(text(
         "INSERT INTO purchase_orders (tenant_id, number, project_code, vendor_id, lines, gst_rate, taxable, gst, total, delivery_date, "
-        "deliver_to, terms, note, payment_terms, payment_days, created_by) VALUES (current_setting('app.tenant_id')::uuid, :n, :c, :v, "
-        "CAST(:l AS jsonb), :gr, :t, :g, :tot, :dd, :to, :tm, :nt, :pt, :pd, :e) RETURNING id"),
-        {"n": number, "c": code, "v": v.id, "l": json.dumps(lines), "t": taxable, "g": gst, "tot": total, "e": email, **f}).scalar_one()
+        "deliver_to, terms, note, payment_terms, payment_days, charges, goods_value, charges_total, created_by) VALUES "
+        "(current_setting('app.tenant_id')::uuid, :n, :c, :v, CAST(:l AS jsonb), :gr, :t, :g, :tot, :dd, :to, :tm, :nt, :pt, :pd, "
+        "CAST(:chj AS jsonb), :gv, :ct, :e) RETURNING id"),
+        {"n": number, "c": code, "v": v.id, "l": json.dumps(lines), "t": taxable, "g": gst, "tot": total, "e": email,
+         "chj": json.dumps(priced), "gv": goods, "ct": ch_total, **{k: val for k, val in f.items() if k != "ch"}}).scalar_one()
     return order(s, oid, email)
 
 
@@ -679,17 +787,22 @@ def update_order(s: Session, oid: Any, body: dict[str, Any], email: str) -> dict
                             default_gst=Decimal(str(body.get("gst_rate") or r.gst_rate)))
     same_vendor = str(v.id) == str(r.vendor_id)
     # A different vendor brings its own payment terms unless the edit sets them.
-    keep = {"payment_terms": r.payment_terms, "payment_days": r.payment_days} if same_vendor else {}
+    keep = {"payment_terms": r.payment_terms, "payment_days": r.payment_days,
+            "charges": [{k: c[k] for k in ("kind", "label", "basis", "value")} for c in r.charges]} if same_vendor else {}
     f = _order_fields(s, {"gst_rate": r.gst_rate, "delivery_date": r.delivery_date.isoformat() if r.delivery_date else None,
                           "deliver_to": r.deliver_to, "terms": r.terms, "note": r.note, **keep, **body})
     _payment(v, f)
     f["gr"] = main_rate(lines, f["gr"])
-    taxable, gst, total = _totals(lines, f["gr"])
+    _lead_dates(s, v, lines, body.get("lines") or r.lines)
+    priced, goods, ch_total = _charges(v, f, lines)
+    taxable, gst, total = _totals(lines, f["gr"], ch_total)
+    f.pop("ch")
     s.execute(text(
         "UPDATE purchase_orders SET vendor_id = :v, lines = CAST(:l AS jsonb), gst_rate = :gr, taxable = :t, gst = :g, total = :tot, "
-        "delivery_date = :dd, deliver_to = :to, terms = :tm, note = :nt, payment_terms = :pt, payment_days = :pd, updated_at = now() "
-        "WHERE id = :i"),
-        {"i": r.id, "v": v.id, "l": json.dumps(lines), "t": taxable, "g": gst, "tot": total, **f})
+        "delivery_date = :dd, deliver_to = :to, terms = :tm, note = :nt, payment_terms = :pt, payment_days = :pd, "
+        "charges = CAST(:chj AS jsonb), goods_value = :gv, charges_total = :ct, updated_at = now() WHERE id = :i"),
+        {"i": r.id, "v": v.id, "l": json.dumps(lines), "t": taxable, "g": gst, "tot": total, "chj": json.dumps(priced), "gv": goods,
+         "ct": ch_total, **f})
     return order(s, oid, email)
 
 
@@ -787,8 +900,9 @@ def _budget_check(s: Session, r: Any) -> dict[str, Any]:
         {"c": r.project_code, "i": r.id}).scalar_one())
     counted = Decimal(0) if r.status == "approved" else r.taxable
     after = p.actual_cost + p.committed_cost + waiting + counted
-    return {"budget_for_lines": _money(budget_lines), "order_value": _money(r.taxable),
-            "difference": _money(r.taxable - budget_lines), "over_lines": over_lines,
+    goods = r.goods_value if r.goods_value is not None else goods_value(r.lines)
+    return {"budget_for_lines": _money(budget_lines), "order_value": _money(goods), "charges": _money(r.charges_total),
+            "difference": _money(goods - budget_lines), "over_lines": over_lines,
             "project_budget": _money(p.budget_cost), "project_after": _money(after),
             "project_over_by": _money(max(after - p.budget_cost, Decimal(0)))}
 
@@ -813,7 +927,9 @@ def order(s: Session, oid: Any, viewer: str) -> dict[str, Any]:
                                 "gst_rate": f"{line_rate(x, r.gst_rate).normalize():f}", "hsn": x.get("hsn", ""),
                                 "amount": _money(Decimal(x["qty"]) * Decimal(x["rate"]))} for x in r.lines],
         "gst_summary": [{"rate": f"{rate.normalize():f}", "taxable": _money(v_), "gst": _money((v_ * rate / 100).quantize(CENT, ROUND_HALF_UP))}
-                        for rate, v_ in sorted(gst_groups(r.lines, r.gst_rate).items())],
+                        for rate, v_ in sorted(_with_charges(r).items())],
+        "charges": [{**c, "kind_label": CHARGE_KINDS[c["kind"]], "basis_label": CHARGE_BASES[c["basis"]]} for c in r.charges],
+        "goods_value": _money(r.goods_value if r.goods_value is not None else goods_value(r.lines)), "charges_total": _money(r.charges_total),
         "gst_rate": f"{r.gst_rate.normalize():f}", "taxable": _money(r.taxable), "gst": _money(r.gst), "total": _money(r.total),
         "delivery_date": r.delivery_date.isoformat() if r.delivery_date else None, "deliver_to": r.deliver_to,
         "terms": r.terms, "note": r.note, "return_note": r.return_note,

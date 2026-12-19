@@ -39,18 +39,21 @@ def specimen_pdf(title: str, lines: list[str]) -> bytes:
 VENDORS: list[dict[str, Any]] = [
     {"name": "Suryadeep Modules Pvt Ltd", "contact_name": "Nikhil Shah", "phone": "98250 41188", "email": "sales@suryadeep.example",
      "address": "Plot 22, Sachin GIDC, Surat", "city": "Surat", "payment_days": 30,
-     "supplies": [{"category": "module", "makes": ["Aditya Solar", "Bharat PV"]}], "approve": True,
+     "supplies": [{"category": "module", "makes": ["Aditya Solar", "Bharat PV"], "lead_days": 21}], "approve": True,
+     "charge_terms": [{"kind": "freight", "basis": "percent", "value": "1.5"}, {"kind": "insurance", "basis": "included"}],
      "gstin": "24AAKCS6614R1Z8", "payment_terms": "10% advance with the order; balance within 30 days of delivery and inspection.",
      "bank": ("Suryadeep Modules Pvt Ltd", "Kotak Mahindra Bank", "4511829930", "KKBK0002561", "Sachin, Surat")},
     {"name": "Konkan Cables and Wires", "contact_name": "Prakash Sawant", "phone": "98200 73314", "email": "orders@konkancables.example",
      "address": "Wagle Estate, Thane", "city": "Thane", "payment_days": 45,
-     "supplies": [{"category": "cable", "makes": []}], "approve": True, "gstin": "27AAFFK2287P1Z3",
+     "supplies": [{"category": "cable", "makes": [], "lead_days": 7}], "approve": True,
+     "charge_terms": [{"kind": "freight", "basis": "paid_by_us"}], "gstin": "27AAFFK2287P1Z3",
      "msme_category": "small", "udyam_number": "UDYAM-MH-33-0048812",
      "payment_terms": "Full payment within 45 days of delivery (MSME: small enterprise).",
      "bank": ("Konkan Cables and Wires", "Bank of Maharashtra", "60341127788", "MAHB0001187", "Wagle Estate, Thane")},
     {"name": "Shakti Mounting Structures", "contact_name": "Ganesh Pawar", "phone": "97650 22019", "email": "ganesh@shaktimounts.example",
      "address": "Ambad MIDC, Nashik", "city": "Nashik", "payment_days": 30,
-     "supplies": [{"category": "structure", "makes": ["Shakti"]}], "approve": True, "gstin": "27AAQCS9931H1Z1",
+     "supplies": [{"category": "structure", "makes": ["Shakti"], "lead_days": 10}], "approve": True,
+     "charge_terms": [{"kind": "freight", "basis": "included"}, {"kind": "loading", "basis": "included"}], "gstin": "27AAQCS9931H1Z1",
      "msme_category": "medium", "udyam_number": "UDYAM-MH-20-0103345",
      "payment_terms": "20% advance with the order; balance within 30 days of each delivery.",
      "bank": ("Shakti Mounting Structures Pvt Ltd", "HDFC Bank", "50200041237718", "HDFC0000913", "Ambad, Nashik")},
@@ -62,7 +65,8 @@ VENDORS: list[dict[str, Any]] = [
      "bank": ("Patil Electricals", "Janata Sahakari Bank", "021120100004471", "JSBP0000021", "Bhosari, Pune")},
     {"name": "Deccan Power Electronics", "contact_name": "Farhan Qureshi", "phone": "99230 18877", "email": "farhan@deccanpe.example",
      "address": "Kharadi, Pune", "city": "Pune", "payment_days": 30,
-     "supplies": [{"category": "inverter", "makes": ["Volta Grid", "Sunline"]}, {"category": "bos", "makes": []}], "approve": True,
+     "supplies": [{"category": "inverter", "makes": ["Volta Grid", "Sunline"], "lead_days": 28}, {"category": "bos", "makes": [], "lead_days": 14}], "approve": True,
+     "charge_terms": [{"kind": "freight", "basis": "amount", "value": "6000"}, {"kind": "insurance", "basis": "percent", "value": "0.5"}],
      "gstin": "27AAHCD5528K1ZQ", "payment_terms": "30% advance with the order; balance before dispatch.",
      "bank": ("Deccan Power Electronics Pvt Ltd", "ICICI Bank", "039805004417", "ICIC0000398", "Kharadi, Pune")},
     {"name": "Nashik Earthing Solutions", "contact_name": "Amol Jadhav", "phone": "98903 55120", "email": "",
@@ -134,7 +138,7 @@ def seed_procurement(s: Session) -> None:
     for v in VENDORS:
         vid = s.execute(text("SELECT id FROM vendors WHERE name = :n"), {"n": v["name"]}).scalar()
         body = {k: v.get(k) for k in ("name", "contact_name", "phone", "email", "address", "city", "payment_days", "supplies", "gstin",
-                                      "msme_category", "udyam_number", "payment_terms")}
+                                      "msme_category", "udyam_number", "payment_terms", "charge_terms")}
         name, bank, acc, ifsc, branch = v["bank"]
         body.update({"bank_account_name": name, "bank_name": bank, "bank_account_number": acc, "bank_ifsc": ifsc, "bank_branch": branch})
         out = proc.save_vendor(s, vid, body, PURCHASE)

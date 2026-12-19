@@ -27,7 +27,7 @@ from ..finance import documents as docs
 from ..platform import approval_store
 from ..platform import approvals as ap
 from ..platform.numbering import next_number
-from .procurement import ProcError, _money, _names, _num, _qty, cat_labels, line_rate
+from .procurement import CHARGE_BASES, ProcError, _money, _names, _num, _qty, cat_labels, landed_factor, line_rate
 
 SERIAL_REQUIRED = {"inverter", "battery"}
 SERIAL_ALLOWED = {"inverter", "battery", "module"}
@@ -145,6 +145,7 @@ def record_receipt(s: Session, poster: docs.Poster, oid: Any, body: dict[str, An
     progress = order_progress(s, oid)
     by_line = {x["material_id"]: x for x in o.lines}
     rules = item_rules(s, o.lines)
+    factor = landed_factor(o)
     lines, seen_serials = [], set()
     for i, raw in enumerate(body.get("lines") or [], 1):
         x = by_line.get(str(raw.get("material_id") or ""))
@@ -184,11 +185,12 @@ def record_receipt(s: Session, poster: docs.Poster, oid: Any, body: dict[str, An
                 raise ProcError(f"Serial number {hit.sn} was already received on {hit.ref_number}.")
         lines.append({"material_id": x["material_id"], "item_code": x["item_code"], "name": x["name"], "category": x["category"],
                       "item_type": rule["item_type"],
-                      "unit": x["unit"], "rate": x["rate"], "received": _qty(received), "accepted": _qty(accepted),
+                      "unit": x["unit"], "rate": x["rate"], "landed_rate": _money(Decimal(x["rate"]) * factor),
+                      "received": _qty(received), "accepted": _qty(accepted),
                       "rejected": _qty(rejected), "reject_reason": reason if rejected else "", "serials": serials})
     if not lines:
         raise ProcError("Enter what was received on at least one line.")
-    value = sum((Decimal(x["accepted"]) * Decimal(x["rate"]) for x in lines), Decimal(0)).quantize(CENT, ROUND_HALF_UP)
+    value = sum((Decimal(x["accepted"]) * Decimal(x["landed_rate"]) for x in lines), Decimal(0)).quantize(CENT, ROUND_HALF_UP)
     number = next_number(s, "GRN")
     gid: Any = s.execute(text("SELECT gen_random_uuid()")).scalar_one()
     def to_project(x: dict[str, Any]) -> bool:
@@ -198,7 +200,7 @@ def record_receipt(s: Session, poster: docs.Poster, oid: Any, body: dict[str, An
     by_class: dict[str, Decimal] = {}
     issued_class: dict[str, Decimal] = {}
     for x in lines:
-        v = (Decimal(x["accepted"]) * Decimal(x["rate"])).quantize(CENT, ROUND_HALF_UP)
+        v = (Decimal(x["accepted"]) * Decimal(x["landed_rate"])).quantize(CENT, ROUND_HALF_UP)
         cls = _item_class(x["category"])
         by_class[cls] = by_class.get(cls, Decimal(0)) + v
         if to_project(x):
@@ -218,7 +220,7 @@ def record_receipt(s: Session, poster: docs.Poster, oid: Any, body: dict[str, An
         if Decimal(x["accepted"]) == 0:
             continue
         _move(s, o.project_code if to_project(x) else STORE, x, Decimal(x["accepted"]),
-              (Decimal(x["accepted"]) * Decimal(x["rate"])).quantize(CENT, ROUND_HALF_UP), "receipt", "goods_receipt", gid, number,
+              (Decimal(x["accepted"]) * Decimal(x["landed_rate"])).quantize(CENT, ROUND_HALF_UP), "receipt", "goods_receipt", gid, number,
               o.project_code, x["serials"], email)
     return receipt(s, gid)
 
@@ -370,11 +372,17 @@ def check_bill(s: Session, oid: Any, body: dict[str, Any]) -> dict[str, Any]:
                       "amount": _money(qty * rate), "problems": line_problems})
     if not lines:
         raise ProcError("Enter the quantity billed on at least one line.")
-    total = sum((Decimal(x["qty"]) * Decimal(x["rate"]) for x in lines), Decimal(0)).quantize(CENT, ROUND_HALF_UP)
+    charges, charge_problems, within = _check_charges(s, o, body.get("charges") or [])
+    problems += charge_problems
+    charges_total = sum((Decimal(c["amount"]) for c in charges), Decimal(0))
+    total = (sum((Decimal(x["qty"]) * Decimal(x["rate"]) for x in lines), Decimal(0)) + charges_total).quantize(CENT, ROUND_HALF_UP)
     if abs(total - stated) > Decimal("1"):
-        problems.append(f"The bill's total before GST (₹{_money(stated)}) does not add up to its lines (₹{_money(total)})")
+        problems.append(f"The bill's total before GST (₹{_money(stated)}) does not add up to its lines"
+                        f"{' and charges' if charges else ''} (₹{_money(total)})")
     rates = {Decimal(x["gst_rate"]) for x in lines}
-    expected = sum(((Decimal(x["qty"]) * Decimal(x["rate"]) * Decimal(x["gst_rate"]) / 100) for x in lines), Decimal(0)).quantize(CENT, ROUND_HALF_UP)
+    main_of_order = Decimal(o.gst_rate)
+    expected = (sum(((Decimal(x["qty"]) * Decimal(x["rate"]) * Decimal(x["gst_rate"]) / 100) for x in lines), Decimal(0))
+                + charges_total * main_of_order / 100).quantize(CENT, ROUND_HALF_UP)
     if body.get("gst") not in (None, ""):
         gst = _num(body.get("gst"), "GST on the invoice", allow_zero=True)
         if abs(gst - expected) > Decimal("1"):
@@ -387,11 +395,40 @@ def check_bill(s: Session, oid: Any, body: dict[str, Any]) -> dict[str, Any]:
         elif stated_rate not in rates:
             problems.append(f"GST on the bill is {stated_rate.normalize():f}%, on the order {next(iter(rates)).normalize():f}%")
     main = max(rates, key=lambda r: sum(Decimal(x["amount"]) for x in lines if Decimal(x["gst_rate"]) == r))
-    order_value = order_value_of(lines)
-    return {"lines": lines, "taxable": _money(stated), "gst_rate": f"{main.normalize():f}", "gst": _money(gst),
+    order_value = order_value_of(lines) + within
+    return {"lines": lines, "charges": charges, "charges_within": _money(within), "taxable": _money(stated),
+            "gst_rate": f"{main.normalize():f}", "gst": _money(gst),
             "expected_gst": _money(expected), "rates": sorted(f"{r.normalize():f}" for r in rates),
             "problems": problems, "matches": not problems,
             "order_value": _money(order_value), "price_difference": _money(stated - order_value)}
+
+
+def _check_charges(s: Session, o: Any, raw: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[str], Decimal]:
+    """Charges on the invoice against the order's charges: nothing for charges the order says are included or paid by us,
+    and no more than is left of each. Returns the charges, the problems, and how much of them the order covers."""
+    order_ch = {c["label"].lower(): c for c in o.charges}
+    billed_before: dict[str, Decimal] = {}
+    for m in s.execute(text("SELECT charges FROM bill_matches WHERE order_id = :i AND status <> 'cancelled'"), {"i": o.id}):
+        for c in m.charges:
+            billed_before[c["label"].lower()] = billed_before.get(c["label"].lower(), Decimal(0)) + Decimal(c["amount"])
+    out, problems, within = [], [], Decimal(0)
+    for x in raw:
+        label = " ".join(str(x.get("label") or "").split())[:60]
+        amount = _num(x.get("amount") if x.get("amount") not in (None, "") else 0, f"{label or 'Charge'}: amount billed", allow_zero=True)
+        if amount == 0 or not label:
+            continue
+        c = order_ch.get(label.lower())
+        if c is None:
+            problems.append(f"{label} ₹{_money(amount)} is billed, but the order has no such charge")
+        elif c["basis"] in ("included", "paid_by_us"):
+            problems.append(f"{label} ₹{_money(amount)} is billed, but the order says {CHARGE_BASES[c['basis']].lower()}")
+        else:
+            left = Decimal(c["amount"]) - billed_before.get(label.lower(), Decimal(0))
+            if amount > left + Decimal("1"):
+                problems.append(f"{label}: ₹{_money(amount)} billed, but only ₹{_money(max(left, Decimal(0)))} is left on the order")
+            within += min(amount, max(left, Decimal(0)))
+        out.append({"kind": c["kind"] if c else "other", "label": c["label"] if c else label, "amount": _money(amount)})
+    return out, problems, within.quantize(CENT, ROUND_HALF_UP)
 
 
 def order_value_of(lines: list[dict[str, Any]]) -> Decimal:
@@ -430,17 +467,17 @@ def _post_bill(s: Session, poster: docs.Poster, o: Any, ref: str, on: dt.date, t
 
 
 def _post_groups(s: Session, poster: docs.Poster, o: Any, ref: str, on: dt.date, lines: list[dict[str, Any]], stated: Decimal,
-                 key: str) -> tuple[list[Any], Decimal, str | None, Decimal]:
+                 key: str, charges_within: Decimal = Decimal(0)) -> tuple[list[Any], Decimal, str | None, Decimal]:
     """One Finance bill per GST rate on the invoice. Rounding between the invoice total and its lines goes to the largest part."""
     groups: dict[Decimal, list[dict[str, Any]]] = {}
     for x in lines:
         groups.setdefault(Decimal(x.get("gst_rate") or o.gst_rate), []).append(x)
     values = {r: sum((Decimal(x["qty"]) * Decimal(x["rate"]) for x in ls), Decimal(0)).quantize(CENT, ROUND_HALF_UP) for r, ls in groups.items()}
     main = max(values, key=lambda r: values[r])
-    values[main] += stated - sum(values.values(), Decimal(0))
+    values[main] += stated - sum(values.values(), Decimal(0))      # charges and any rounding go with the main goods
     ids, total_diff, jids, total_ov = [], Decimal(0), [], Decimal(0)
     for r in sorted(groups, key=lambda r: (r != main, r)):
-        ov = order_value_of(groups[r])
+        ov = order_value_of(groups[r]) + (charges_within if r == main else Decimal(0))
         reference = ref if len(groups) == 1 else f"{ref} ({r.normalize():f}%)"
         bill_id, diff, jid = _post_bill(s, poster, o, reference, on, values[r], r, ov, f"{key}-{r.normalize():f}" if len(groups) > 1 else key)
         ids.append(bill_id)
@@ -468,15 +505,17 @@ def match_bill(s: Session, poster: docs.Poster, oid: Any, body: dict[str, Any], 
     ids: list[Any] = []
     diff, diff_jid = None, None
     if status == "matched":
-        ids, diff, diff_jid, _ = _post_groups(s, poster, o, ref, on, chk["lines"], Decimal(chk["taxable"]), str(mid))
+        ids, diff, diff_jid, _ = _post_groups(s, poster, o, ref, on, chk["lines"], Decimal(chk["taxable"]), str(mid),
+                                              Decimal(chk["charges_within"]))
     s.execute(text(
         "INSERT INTO bill_matches (id, tenant_id, order_id, vendor_id, reference, bill_date, lines, gst_rate, taxable, gst, problems, status, "
-        "bill_id, bill_ids, order_value, price_difference, difference_journal_id, created_by) VALUES (:id, current_setting('app.tenant_id')::uuid, "
-        ":o, :v, :r, :d, CAST(:l AS jsonb), :gr, :t, :g, CAST(:p AS jsonb), :st, :b, CAST(:bs AS jsonb), :ov, :pd, :dj, :e)"),
+        "bill_id, bill_ids, order_value, price_difference, difference_journal_id, charges, created_by) VALUES "
+        "(:id, current_setting('app.tenant_id')::uuid, :o, :v, :r, :d, CAST(:l AS jsonb), :gr, :t, :g, CAST(:p AS jsonb), :st, :b, "
+        "CAST(:bs AS jsonb), :ov, :pd, :dj, CAST(:chs AS jsonb), :e)"),
         {"id": mid, "o": o.id, "v": o.vendor_id, "r": ref, "d": on, "l": json.dumps(chk["lines"]), "gr": Decimal(chk["gst_rate"]),
          "t": Decimal(chk["taxable"]), "g": Decimal(chk["gst"]), "p": json.dumps(chk["problems"]), "st": status,
          "b": ids[0] if ids else None, "bs": json.dumps([str(i) for i in ids]),
-         "ov": Decimal(chk["order_value"]), "pd": diff, "dj": diff_jid, "e": email})
+         "ov": Decimal(chk["order_value"]), "pd": diff, "dj": diff_jid, "chs": json.dumps(chk["charges"]), "e": email})
     return match(s, mid, email)
 
 
@@ -499,8 +538,11 @@ def release(s: Session, poster: docs.Poster, mid: Any, email: str, note: str) ->
     if len(note.strip()) < 5:
         raise ProcError("Say why the bill can be paid although it does not match, for the record.")
     o = _order(s, m.order_id)
+    goods_ov = order_value_of(m.lines)
+    within = (m.order_value - goods_ov) if m.order_value is not None else Decimal(0)
     ids, diff, diff_jid, order_value = _post_groups(s, poster, o, m.reference, m.bill_date,
-                                                    [{**x, "gst_rate": x.get("gst_rate") or str(m.gst_rate)} for x in m.lines], m.taxable, str(mid))
+                                                    [{**x, "gst_rate": x.get("gst_rate") or str(m.gst_rate)} for x in m.lines], m.taxable, str(mid),
+                                                    max(within, Decimal(0)))
     s.execute(text("UPDATE bill_matches SET status = 'released', bill_id = :b, bill_ids = CAST(:bs AS jsonb), decided_by = :e, decided_as = :a, "
                    "decided_at = now(), decision_note = :n, order_value = :ov, price_difference = :pd, difference_journal_id = :dj WHERE id = :i"),
               {"b": ids[0], "bs": json.dumps([str(i) for i in ids]), "e": email, "a": acting, "n": note.strip()[:500], "ov": order_value,
@@ -523,7 +565,7 @@ def _match_row(r: Any, names: dict[str, str], viewer: str, can_release: bool) ->
             "bill_date": r.bill_date.isoformat(), "lines": r.lines, "gst_rate": f"{r.gst_rate.normalize():f}", "taxable": _money(r.taxable),
             "gst": _money(r.gst), "total": _money(r.taxable + r.gst), "problems": r.problems, "status": r.status,
             "status_label": MATCH_LABELS[r.status], "bill_number": getattr(r, "bill_numbers", None) or getattr(r, "bill_number", None),
-            "order_value": _money(r.order_value) if r.order_value is not None else None,
+            "order_value": _money(r.order_value) if r.order_value is not None else None, "charges": r.charges,
             "price_difference": _money(r.price_difference) if r.price_difference is not None else None,
             "created_by": names.get(r.created_by, r.created_by), "created_email": r.created_by, "created_at": r.created_at.isoformat(),
             "decided_by": names.get(r.decided_by or "", r.decided_by), "decided_as": r.decided_as, "decision_note": r.decision_note,

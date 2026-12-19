@@ -69,7 +69,7 @@ def test_order_chain_return_and_commit(client):
 
     def order(**over):
         line = {"material_id": inv["id"], "qty": 3, "rate": "190000", "make": "Volta Grid", **over}
-        return client.post(f"{P}/projects/PRJ-002/orders", headers=rohan, json={"vendor_id": deccan["id"], "lines": [line]})
+        return client.post(f"{P}/projects/PRJ-002/orders", headers=rohan, json={"vendor_id": deccan["id"], "lines": [line], "charges": []})
 
     assert order(make="Unknown Brand").status_code == 422
     assert "only 3" in order(qty=4).text
@@ -443,3 +443,42 @@ def test_mixed_gst_rates_on_order_and_bill(client):
     r = client.post(f"{P}/orders/{o['id']}/bills", headers=admin, json={**bill, "gst": "12720"}).json()
     assert r["status"] == "matched" and r["bill_number"].count("BILL-") == 2          # one Finance bill per GST rate
     client.put(f"{P}/item-master/LA", headers=rohan, json={"gst_rate": "18"})
+
+
+def test_charges_landed_cost_and_lead_time(client):
+    rohan, meera, amit, suresh, admin = (login(client, e) for e in ("purchase@iniksa.com", "projects@iniksa.com", "finance@iniksa.com",
+                                                                    "owner@iniksa.com", "demo@iniksa.com"))
+    deccan = _vendor(client, rohan, "Deccan Power Electronics")
+    assert {c["kind"]: c["basis"] for c in deccan["charge_terms"]} == {"freight": "amount", "insurance": "percent"}
+    acdb = _material(client, rohan, "PRJ-002", "ACDB")
+    line = {"material_id": acdb["id"], "qty": 1, "rate": "26000"}
+    url = f"{P}/projects/PRJ-002/orders"
+    past = client.post(url, headers=rohan, json={"vendor_id": deccan["id"], "lines": [{**line, "promised_on": "2020-01-01"}]})
+    assert past.status_code == 422 and "past" in past.text
+    o = client.post(url, headers=rohan, json={"vendor_id": deccan["id"], "lines": [line]}).json()
+    # Vendor defaults: freight 6,000 and insurance 0.5% of 26,000 = 130; both at the goods' GST rate.
+    assert o["goods_value"] == "26000.00" and o["charges_total"] == "6130.00" and o["taxable"] == "32130.00" and o["gst"] == "5783.40"
+    assert o["budget"]["order_value"] == "26000.00" and o["budget"]["charges"] == "6130.00"
+    # The vendor's 14-day lead time for balance of system sets the promised date.
+    import datetime as dt
+    assert o["lines"][0]["promised_on"] == (dt.date.today() + dt.timedelta(days=14)).isoformat() and o["lines"][0]["lead_from"] == "vendor"
+    o = client.put(f"{P}/orders/{o['id']}", headers=rohan, json={"charges": [{"kind": "freight", "basis": "amount", "value": "4000"},
+                                                                            {"kind": "insurance", "basis": "included"}]}).json()
+    assert o["charges_total"] == "4000.00" and o["taxable"] == "30000.00"
+    assert "Name the other charge" in client.put(f"{P}/orders/{o['id']}", headers=rohan, json={"charges": [{"kind": "other", "basis": "amount", "value": "1"}]}).text
+    client.post(f"{P}/orders/{o['id']}/submit", headers=rohan)
+    for h in (meera, amit, suresh):
+        client.post(f"{P}/orders/{o['id']}/decision", headers=h, json={"approve": True})
+    grni0 = _balance(client, amit, GRNI)
+    g = client.post(f"{P}/orders/{o['id']}/receipts", headers=rohan, json={"location": "store", "challan_no": "DPE/9", "lines": [{"material_id": acdb["id"], "received": 1}]}).json()
+    assert g["value"] == "30000.00" and g["lines"][0]["landed_rate"] == "30000.00"          # freight is part of the stock value
+    store = {x["item_code"]: x for x in client.get(f"{P}/stock", headers=rohan).json()["store"]}
+    assert store["ACDB"]["value"] == "30000.00"
+    bill = {"reference": "DPE/INV/301", "bill_date": "2026-12-03", "taxable": "30000", "gst": "5400",
+            "lines": [{"material_id": acdb["id"], "qty": 1, "rate": "26000"}], "charges": [{"label": "Freight", "amount": "4000"}]}
+    held = client.post(f"{P}/orders/{o['id']}/bills/check", headers=admin, json={**bill, "charges": [{"label": "Freight", "amount": "4000"},
+                                                                                                     {"label": "Transit insurance", "amount": "130"}], "taxable": "30130", "gst": "5423.40"}).json()
+    assert any("order says included in rates" in p for p in held["problems"])
+    r = client.post(f"{P}/orders/{o['id']}/bills", headers=admin, json=bill).json()
+    assert r["status"] == "matched" and r["price_difference"] == "0.00" and r["charges"][0]["amount"] == "4000.00"
+    assert _balance(client, amit, GRNI) == grni0                     # receipt (goods + freight) cleared exactly by the bill
